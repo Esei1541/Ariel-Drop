@@ -69,12 +69,24 @@ function DeviceCard({ device, busy, error, onApprove, onRevoke, onDelete }: Devi
         </span>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-[#948590]">
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-[#948590]">
         <span className="font-mono" title={device.fingerprint}>
           {formatShortFingerprint(device.fingerprint)}
         </span>
         <span>등록 {formatDateTime(device.createdAt)}</span>
         {device.lastUsedAt !== null && <span>최근 사용 {formatDateTime(device.lastUsedAt)}</span>}
+        {device.status === 'APPROVED' && (
+          <span
+            data-testid={`device-direct-badge-${device.id}`}
+            className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+              device.directReceiveEnabled
+                ? 'border-[#C9CFA9] bg-[#F5F5E8] text-[#5B6830]'
+                : 'border-[rgba(206,162,78,0.4)] bg-[#FFF8E7] text-[#8A5E14]'
+            }`}
+          >
+            {device.directReceiveEnabled ? '자동 수신 켜짐' : '알림으로 수신'}
+          </span>
+        )}
       </div>
 
       {confirmingDelete && device.status !== 'APPROVED' ? (

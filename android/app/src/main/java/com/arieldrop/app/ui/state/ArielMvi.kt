@@ -5,6 +5,8 @@ import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.TransferProgress
@@ -13,9 +15,51 @@ import com.arieldrop.app.core.model.UploadFileDraft
 enum class ScreenRoute {
     LOBBY,
     CONNECTION,
+    SETTINGS,
     UPLOAD,
     DOWNLOAD,
+    DIRECT_TRANSFER,
+    DIRECT_RECEIVE,
 }
+
+enum class DirectTransferPhase {
+    COMPOSE,
+    SUCCESS,
+    FAILED,
+}
+
+data class SettingsUiState(
+    val directReceiveEnabled: Boolean = false,
+    val saveFolderTreeUri: String? = null,
+    val saveFolderLabel: String? = null,
+    val isSyncingDirectReceive: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class DirectTransferUiState(
+    val step: Int = 1,
+    val phase: DirectTransferPhase = DirectTransferPhase.COMPOSE,
+    val files: List<UploadFileDraft> = emptyList(),
+    val sentFiles: List<UploadFileDraft> = emptyList(),
+    val targets: List<DirectTransferTargetDto> = emptyList(),
+    val isLoadingTargets: Boolean = false,
+    val selectedTargetId: String? = null,
+    val lastTargetName: String? = null,
+    val isSending: Boolean = false,
+    val sendProgress: TransferProgress? = null,
+    val errorMessage: String? = null,
+)
+
+data class DirectReceiveUiState(
+    val transferId: String? = null,
+    val transfer: DirectTransferDto? = null,
+    val effectiveSaveLocationLabel: String = "Download/ArielDrop",
+    val isLoading: Boolean = false,
+    val isProcessing: Boolean = false,
+    val progress: TransferProgress? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
 
 data class ActiveDownload(
     val token: Long,
@@ -79,6 +123,10 @@ data class ArielUiState(
     val errorMessage: String? = null,
     val noticeMessage: String? = null,
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val settings: SettingsUiState = SettingsUiState(),
+    val directTransfer: DirectTransferUiState = DirectTransferUiState(),
+    val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
+    val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
 )
 
 sealed interface ArielIntent {
@@ -128,14 +176,42 @@ sealed interface ArielIntent {
     data object DismissUpdateBanner : ArielIntent
     data object InstallPermissionResult : ArielIntent
     data object ApkInstallerLaunchFailed : ArielIntent
+
+    data class ToggleDirectReceive(val enabled: Boolean) : ArielIntent
+    data object PickDirectReceiveFolder : ArielIntent
+    data class DirectReceiveFolderPicked(val treeUriString: String?, val label: String?) : ArielIntent
+    data class NotificationPermissionResult(val granted: Boolean) : ArielIntent
+
+    data object PickDirectFiles : ArielIntent
+    data object PickDirectMedia : ArielIntent
+    data class DirectFilesPicked(val files: List<UploadFileDraft>) : ArielIntent
+    data class RemoveDirectFile(val uriString: String) : ArielIntent
+    data object ClearDirectFiles : ArielIntent
+    data class SetDirectStep(val step: Int) : ArielIntent
+    data class SelectDirectTarget(val deviceId: String) : ArielIntent
+    data object RefreshDirectTargets : ArielIntent
+    data object SubmitDirectTransfer : ArielIntent
+    data object RetryDirectTransfer : ArielIntent
+    data object CancelDirectTransfer : ArielIntent
+    data object BackToDirectTargetSelect : ArielIntent
+    data object FinishDirectTransfer : ArielIntent
+
+    data class OpenIncomingDirectTransfer(val transferId: String) : ArielIntent
+    data object AcceptIncomingDirectTransfer : ArielIntent
+    data object RejectIncomingDirectTransfer : ArielIntent
+    data object RefreshIncomingDirectTransfer : ArielIntent
 }
 
 sealed interface ArielEffect {
     data object OpenFilePicker : ArielEffect
     data object OpenMediaPicker : ArielEffect
+    data object OpenDirectFilePicker : ArielEffect
+    data object OpenDirectMediaPicker : ArielEffect
     data object RequestLegacyStoragePermission : ArielEffect
     data class LaunchSafCreateDocument(val suggestedName: String) : ArielEffect
     data object LaunchSafOpenDocumentTree : ArielEffect
+    data object LaunchDirectReceiveFolderPicker : ArielEffect
+    data object RequestNotificationPermission : ArielEffect
     data object RequestInstallPackagesPermission : ArielEffect
     data class LaunchApkInstaller(val apkPath: String) : ArielEffect
 }

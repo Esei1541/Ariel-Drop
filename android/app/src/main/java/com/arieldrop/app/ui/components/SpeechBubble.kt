@@ -74,15 +74,16 @@ fun SpeechBubble(
     variant: SpeechBubbleVariant,
     modifier: Modifier = Modifier,
     maxBubbleHeight: Dp? = null,
+    maxBubbleWidth: Dp = 336.dp,
     onClick: (() -> Unit)? = null,
 ) {
     val shape = SpeechBubbleShape(variant)
     val contentPadding = when (variant) {
-        SpeechBubbleVariant.LOBBY -> PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 10.dp + TailSize)
+        SpeechBubbleVariant.LOBBY -> PaddingValues(start = 16.dp, top = 11.dp, end = 16.dp, bottom = 11.dp + TailSize)
         SpeechBubbleVariant.DOCK -> PaddingValues(start = 14.dp + TailSize, top = 8.dp, end = 14.dp, bottom = 8.dp)
     }
     val sizing = when (variant) {
-        SpeechBubbleVariant.LOBBY -> Modifier.widthIn(min = 144.dp, max = 312.dp).heightIn(max = maxBubbleHeight ?: 140.dp)
+        SpeechBubbleVariant.LOBBY -> Modifier.widthIn(min = 144.dp, max = maxBubbleWidth).heightIn(max = maxBubbleHeight ?: 140.dp)
         SpeechBubbleVariant.DOCK -> Modifier.heightIn(min = 62.dp, max = maxBubbleHeight ?: 108.dp)
     }
     Column(

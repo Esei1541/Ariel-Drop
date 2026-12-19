@@ -24,9 +24,19 @@ const registerBodySchema = z.object({
   publicKey: z.string().trim().min(1).max(4096),
 });
 
-const updateDeviceNameBodySchema = z.object({
-  name: z.string().trim().min(1).max(100),
-});
+const updateDeviceMeBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    directReceiveEnabled: z.boolean().optional(),
+    fcmToken: z.string().trim().min(1).max(4096).nullable().optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.directReceiveEnabled !== undefined ||
+      data.fcmToken !== undefined,
+    { message: 'At least one field (name, directReceiveEnabled, fcmToken) must be provided' },
+  );
 
 export async function registerDeviceRoutes(
   app: FastifyInstance,
@@ -102,8 +112,9 @@ export async function registerDeviceRoutes(
         }),
       },
       async (request) => {
-        const body = updateDeviceNameBodySchema.parse(request.body);
-        const updated = db.updateDeviceName(request.authenticatedDevice!.id, body.name);
+        const body = updateDeviceMeBodySchema.parse(request.body);
+        const nowMs = nowProvider ? nowProvider() : Date.now();
+        const updated = db.updateDeviceProfile(request.authenticatedDevice!.id, body, nowMs);
         if (!updated) {
           throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
         }

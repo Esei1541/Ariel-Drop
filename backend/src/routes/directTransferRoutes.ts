@@ -1,0 +1,453 @@
+import fs from 'node:fs';
+import type {} from '@fastify/multipart';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AppConfig } from '../config.js';
+import type { ArielDatabase } from '../db/database.js';
+import {
+  AppError,
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+  PayloadTooLargeError,
+} from '../errors.js';
+import type { DirectEventHub } from '../push/directEventHub.js';
+import type { FcmSender } from '../push/fcmSender.js';
+import type { DirectTransferStorageService } from '../storage/directTransferStorage.js';
+import {
+  buildContentDisposition,
+  parseRangeHeader,
+  sanitizeMimeType,
+} from '../storage/downloadUtils.js';
+import { watchMultipartCompletion } from '../storage/multipartWatch.js';
+import { isThumbnailCandidate } from '../storage/thumbnail.js';
+import {
+  type PushDispatchStatus,
+  type StagingSession,
+  toDirectTransferDto,
+  toDirectTransferTargetDto,
+} from '../types.js';
+
+export interface DirectTransferRoutesDeps {
+  db: ArielDatabase;
+  directStorage: DirectTransferStorageService;
+  fcmSender: FcmSender;
+  eventHub: DirectEventHub;
+  config: AppConfig;
+  nowProvider?: () => number;
+}
+
+type IdParams = { Params: { id: string } };
+type FileParams = { Params: { id: string; fileId: string } };
+
+const ackBodySchema = z.object({
+  verifiedFiles: z
+    .array(
+      z.object({
+        fileId: z.string().trim().min(1).max(128),
+        sha256: z
+          .string()
+          .trim()
+          .regex(/^[0-9a-fA-F]{64}$/, 'sha256 must be a 64-character hex string'),
+      }),
+    )
+    .min(1),
+});
+
+async function statRegularFile(filePath: string): Promise<fs.Stats | null> {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    return stat.isFile() ? stat : null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function requireAuthenticatedDevice(request: FastifyRequest) {
+  const device = request.authenticatedDevice;
+  if (!device) {
+    throw new ForbiddenError(
+      'DEVICE_AUTH_REQUIRED',
+      'This endpoint requires authenticated device credentials',
+    );
+  }
+  return device;
+}
+
+export async function registerDirectTransferRoutes(
+  app: FastifyInstance,
+  deps: DirectTransferRoutesDeps,
+): Promise<void> {
+  const { db, directStorage, fcmSender, eventHub, config } = deps;
+  const now = deps.nowProvider ?? Date.now;
+
+  app.get('/api/v1/direct-transfers/targets', async (request) => {
+    const excludeId = request.authenticatedDevice?.id ?? null;
+    const devices = db.listApprovedDevices(excludeId);
+    return {
+      items: devices.map(toDirectTransferTargetDto),
+    };
+  });
+
+  app.get('/api/v1/direct-transfers/storage', async () => directStorage.getStorageStats());
+
+  app.get('/api/v1/direct-transfers/pending', async (request) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+    const items = db.listPendingDirectTransfersForDevice(device.id, now());
+    return { items: items.map(toDirectTransferDto) };
+  });
+
+  app.get(
+    '/api/v1/direct-transfers/events',
+    { exposeHeadRoute: false },
+    async (request, reply) => {
+      const device = requireAuthenticatedDevice(request);
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      const cleanup = eventHub.subscribe(device.id, reply.raw);
+      reply.raw.once('close', cleanup);
+      request.raw.once('close', () => {
+        if (reply.raw.destroyed || reply.raw.writableEnded || request.raw.socket?.destroyed) {
+          cleanup();
+        }
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/direct-transfers',
+    { config: { allowUnsignedMultipart: true } },
+    async (request, reply) => {
+      if (!request.isMultipart()) {
+        throw new BadRequestError(
+          'INVALID_CONTENT_TYPE',
+          'Content-Type must be multipart/form-data',
+        );
+      }
+
+      const stagingSession: StagingSession = await directStorage.createStagingSession();
+      let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
+
+      try {
+        if (request.raw.destroyed && !request.raw.readableEnded) {
+          throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before upload started');
+        }
+        watcher = watchMultipartCompletion(request);
+
+        let targetDeviceId: string | null = null;
+
+        for await (const part of request.parts()) {
+          if (part.type === 'field') {
+            if (part.fieldname === 'targetDeviceId') {
+              const value = String(part.value ?? '').trim();
+              if (part.valueTruncated || value.length === 0 || value.length > 128) {
+                throw new BadRequestError('INVALID_TARGET_DEVICE', 'Invalid targetDeviceId');
+              }
+              targetDeviceId = value;
+            }
+          } else {
+            const staging = stagingSession.stageFileStream({
+              stream: part.file,
+              originalName: part.filename || 'file',
+              mimeType: part.mimetype || 'application/octet-stream',
+            });
+            try {
+              await Promise.race([staging, watcher.aborted]);
+            } catch (err) {
+              if (!part.file.destroyed) part.file.destroy(err as Error);
+              let timer: NodeJS.Timeout | undefined;
+              await Promise.race([
+                staging.catch(() => {}),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, 5_000);
+                }),
+              ]);
+              clearTimeout(timer);
+              throw err;
+            }
+            if (part.file.truncated) {
+              throw new PayloadTooLargeError(
+                'DIRECT_TRANSFER_STORAGE_EXCEEDED',
+                'Upload exceeds the direct transfer maximum storage size',
+              );
+            }
+          }
+        }
+
+        watcher.assertComplete();
+
+        if (!targetDeviceId) {
+          throw new BadRequestError('MISSING_TARGET_DEVICE', 'targetDeviceId is required');
+        }
+        if (stagingSession.files.length === 0) {
+          throw new BadRequestError('EMPTY_TRANSFER', 'At least one file must be uploaded');
+        }
+
+        const senderDevice = request.authenticatedDevice ?? null;
+        const senderName = senderDevice ? senderDevice.name : 'Web';
+
+        const committed = await directStorage.commitDirectTransfer({
+          stagingSession,
+          targetDeviceId,
+          senderDeviceId: senderDevice?.id ?? null,
+          senderName,
+        });
+
+        const transferDto = toDirectTransferDto(committed.transfer);
+        eventHub.emitDirectTransfer(targetDeviceId, transferDto);
+
+        let pushStatus: PushDispatchStatus;
+        const targetDevice = db.getDeviceById(targetDeviceId);
+        const fcmToken = targetDevice?.fcmToken ?? null;
+
+        if (!fcmSender.enabled) {
+          pushStatus = 'disabled';
+        } else if (!fcmToken) {
+          pushStatus = 'no_token';
+        } else {
+          const remainingTtlSec = Math.max(
+            60,
+            Math.floor((committed.transfer.expiresAt - now()) / 1000),
+          );
+          const fcmResult = await fcmSender.sendDirectTransfer(fcmToken, {
+            transferId: committed.transfer.id,
+            senderName: committed.transfer.senderName,
+            fileCount: committed.transfer.fileCount,
+            totalSize: committed.transfer.totalSize,
+            firstFileName: committed.transfer.files[0]?.originalName ?? 'file',
+            ttlSec: Math.min(config.directTransferTtlSec, remainingTtlSec),
+          });
+          if (fcmResult.status === 'sent') {
+            pushStatus = 'sent';
+          } else if (fcmResult.status === 'disabled') {
+            pushStatus = 'disabled';
+          } else {
+            pushStatus = 'failed';
+            if (fcmResult.invalidToken) {
+              db.clearDeviceFcmToken(targetDeviceId, fcmToken);
+            }
+            request.log.warn(
+              {
+                transferId: committed.transfer.id,
+                targetDeviceId,
+                invalidToken: Boolean(fcmResult.invalidToken),
+                errorMessage: fcmResult.errorMessage,
+              },
+              'direct transfer FCM dispatch failed',
+            );
+          }
+        }
+
+        return reply.code(201).send({
+          transfer: transferDto,
+          pushStatus,
+          directStorage: committed.storage,
+        });
+      } catch (err) {
+        request.raw.unpipe();
+        request.raw.resume();
+        if (
+          err instanceof PayloadTooLargeError ||
+          (typeof (err as { statusCode?: unknown })?.statusCode === 'number' &&
+            (err as { statusCode: number }).statusCode === 413)
+        ) {
+          reply.header('Connection', 'close');
+        }
+        await stagingSession.cleanup();
+        throw err;
+      } finally {
+        watcher?.dispose();
+      }
+    },
+  );
+
+  app.get<IdParams>('/api/v1/direct-transfers/:id', async (request) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+    const transfer = db.getDirectTransferById(request.params.id);
+    if (!transfer || transfer.targetDeviceId !== device.id) {
+      throw new NotFoundError('DIRECT_TRANSFER_NOT_FOUND', 'Direct transfer not found');
+    }
+    return { transfer: toDirectTransferDto(transfer) };
+  });
+
+  app.get<FileParams>('/api/v1/direct-transfers/:id/files/:fileId/download', async (request, reply) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+
+    const transfer = db.getDirectTransferById(request.params.id);
+    if (!transfer || transfer.targetDeviceId !== device.id) {
+      throw new NotFoundError('DIRECT_TRANSFER_NOT_FOUND', 'Direct transfer not found');
+    }
+    if (transfer.status !== 'PENDING') {
+      throw new AppError(
+        410,
+        'DIRECT_TRANSFER_UNAVAILABLE',
+        `Direct transfer is no longer pending (${transfer.status})`,
+      );
+    }
+
+    const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+
+    const filePath = directStorage.resolveFilePath(file.storageKey);
+    const stat = await statRegularFile(filePath);
+    if (!stat) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+
+    const rangeHeader = request.headers.range;
+    const range = rangeHeader ? parseRangeHeader(rangeHeader, stat.size) : 'ignore';
+
+    reply.headers({
+      'Accept-Ranges': 'bytes',
+      ETag: `"${file.sha256}"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+
+    if (range === 'unsatisfiable') {
+      return reply
+        .code(416)
+        .header('Content-Range', `bytes */${stat.size}`)
+        .type('application/json; charset=utf-8')
+        .send({
+          error: { code: 'RANGE_NOT_SATISFIABLE', message: 'Requested range is not satisfiable' },
+        });
+    }
+
+    reply.headers({
+      'Content-Type': sanitizeMimeType(file.mimeType),
+      'Content-Disposition': buildContentDisposition(file.originalName, 'attachment'),
+    });
+
+    if (range !== 'ignore') {
+      const { start, end } = range;
+      return reply
+        .code(206)
+        .headers({
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': String(end - start + 1),
+        })
+        .send(fs.createReadStream(filePath, { start, end }));
+    }
+
+    reply.code(200).header('Content-Length', String(stat.size));
+    if (stat.size === 0) return reply.send(Buffer.alloc(0));
+    return reply.send(fs.createReadStream(filePath));
+  });
+
+  app.get<FileParams>('/api/v1/direct-transfers/:id/files/:fileId/thumb', async (request, reply) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+
+    const transfer = db.getDirectTransferById(request.params.id);
+    if (!transfer || transfer.targetDeviceId !== device.id) {
+      throw new NotFoundError('DIRECT_TRANSFER_NOT_FOUND', 'Direct transfer not found');
+    }
+    if (transfer.status !== 'PENDING') {
+      throw new AppError(
+        410,
+        'DIRECT_TRANSFER_UNAVAILABLE',
+        `Direct transfer is no longer pending (${transfer.status})`,
+      );
+    }
+
+    const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
+    if (!file || !file.thumbKey) {
+      throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
+    }
+
+    const thumbPath = directStorage.resolveThumbPath(file.thumbKey);
+    const thumbStat = await statRegularFile(thumbPath);
+    if (!thumbStat) {
+      throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
+    }
+
+    return reply
+      .code(200)
+      .headers({
+        'Content-Type': 'image/webp',
+        'Content-Length': String(thumbStat.size),
+        ETag: `"dthumb-${file.sha256}"`,
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      .send(fs.createReadStream(thumbPath));
+  });
+
+  app.get<FileParams>('/api/v1/direct-transfers/:id/files/:fileId/preview', async (request, reply) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+
+    const transfer = db.getDirectTransferById(request.params.id);
+    if (!transfer || transfer.targetDeviceId !== device.id) {
+      throw new NotFoundError('DIRECT_TRANSFER_NOT_FOUND', 'Direct transfer not found');
+    }
+    if (transfer.status !== 'PENDING') {
+      throw new AppError(
+        410,
+        'DIRECT_TRANSFER_UNAVAILABLE',
+        `Direct transfer is no longer pending (${transfer.status})`,
+      );
+    }
+
+    const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    if (!isThumbnailCandidate(file.mimeType)) {
+      throw new NotFoundError('PREVIEW_NOT_FOUND', 'Preview not available for this file');
+    }
+
+    const resolved = await directStorage.resolveOrCreatePreview(file);
+    if (!resolved) {
+      throw new NotFoundError('PREVIEW_NOT_FOUND', 'Preview not available for this file');
+    }
+
+    const etag = `"dpreview-${file.sha256}"`;
+    const ifNoneMatch = request.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+      return reply
+        .code(304)
+        .headers({
+          ETag: etag,
+          'Cache-Control': 'private, max-age=3600',
+        })
+        .send();
+    }
+
+    reply.code(200).headers({
+      'Content-Type': resolved.contentType,
+      'Content-Length': String(resolved.size),
+      ETag: etag,
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    if (resolved.size === 0) return reply.send(Buffer.alloc(0));
+    return reply.send(fs.createReadStream(resolved.filePath));
+  });
+
+  app.post<IdParams>('/api/v1/direct-transfers/:id/ack', async (request) => {
+    const device = requireAuthenticatedDevice(request);
+    const body = ackBodySchema.parse(request.body);
+    return directStorage.ackDirectTransfer({
+      transferId: request.params.id,
+      targetDeviceId: device.id,
+      verifiedFiles: body.verifiedFiles,
+    });
+  });
+
+  app.post<IdParams>('/api/v1/direct-transfers/:id/reject', async (request) => {
+    const device = requireAuthenticatedDevice(request);
+    return directStorage.rejectDirectTransfer({
+      transferId: request.params.id,
+      targetDeviceId: device.id,
+    });
+  });
+}

@@ -42,38 +42,59 @@ fun ArielAppRoot(
     onIntent: (ArielIntent) -> Unit,
     loadThumbnail: suspend (String) -> ByteArray?,
     loadPreview: suspend (FileDto) -> ByteArray? = { null },
+    loadDirectThumbnail: suspend (String, String) -> ByteArray? = { _, _ -> null },
+    loadDirectPreview: suspend (String, FileDto) -> ByteArray? = { _, _ -> null },
 ) {
     ArielTheme {
-        BackHandler(enabled = state.route != ScreenRoute.LOBBY) {
+        BackHandler(enabled = state.route != ScreenRoute.LOBBY && state.route != ScreenRoute.DIRECT_TRANSFER) {
             onIntent(ArielIntent.GoHome)
         }
         ArielBackground {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding(),
-            ) {
-                ArielTitleBar(
-                    status = state.deviceStatus,
-                    onHomeClick = {
-                        if (state.route != ScreenRoute.LOBBY) {
-                            onIntent(ArielIntent.GoHome)
-                        }
-                    },
-                    onConnectionClick = {
-                        if (state.route != ScreenRoute.CONNECTION) {
-                            onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION))
-                        }
-                    },
+            if (state.route == ScreenRoute.DIRECT_TRANSFER) {
+                DirectTransferScreen(
+                    state = state,
+                    onIntent = onIntent,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding(),
                 )
-                val body = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                when (state.route) {
-                    ScreenRoute.LOBBY -> LobbyScreen(state, onIntent, body)
-                    ScreenRoute.CONNECTION -> ConnectionScreen(state, onIntent, body)
-                    ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, body)
-                    ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, body, loadPreview)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding(),
+                ) {
+                    ArielTitleBar(
+                        status = state.deviceStatus,
+                        onHomeClick = {
+                            if (state.route != ScreenRoute.LOBBY) {
+                                onIntent(ArielIntent.GoHome)
+                            }
+                        },
+                        onConnectionClick = {
+                            if (state.route != ScreenRoute.CONNECTION) {
+                                onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION))
+                            }
+                        },
+                    )
+                    val body = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                    when (state.route) {
+                        ScreenRoute.LOBBY -> LobbyScreen(state, onIntent, body)
+                        ScreenRoute.CONNECTION -> ConnectionScreen(state, onIntent, body)
+                        ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, body)
+                        ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, body)
+                        ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, body, loadPreview)
+                        ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
+                            state = state,
+                            onIntent = onIntent,
+                            loadDirectThumbnail = loadDirectThumbnail,
+                            loadDirectPreview = loadDirectPreview,
+                            modifier = body,
+                        )
+                        ScreenRoute.DIRECT_TRANSFER -> Unit
+                    }
                 }
             }
         }

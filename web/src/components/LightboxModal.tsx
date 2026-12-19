@@ -17,6 +17,7 @@ interface LightboxModalProps {
   onDownloadFile?: (file: FileDto) => void;
   onRemoveFile?: (file: FileDto) => void;
   removeDisabled?: boolean;
+  readOnly?: boolean;
 }
 
 function buildPreviewSources(file: FileDto): string[] {
@@ -73,7 +74,7 @@ function LightboxImage({
           aria-hidden="true"
           data-testid="lightbox-thumb-placeholder"
           draggable={false}
-          className="pointer-events-none max-h-full max-w-full rounded-xl object-contain opacity-90 select-none"
+          className="pointer-events-none max-h-full max-w-full object-contain opacity-90 select-none"
         />
       )}
       <img
@@ -84,7 +85,7 @@ function LightboxImage({
         draggable={false}
         onLoad={() => setLoadedSrc(src)}
         onError={() => setSourceIndex((prev) => prev + 1)}
-        className={`max-h-full max-w-full rounded-xl object-contain shadow-2xl select-none transition-opacity duration-150 ${
+        className={`max-h-full max-w-full object-contain select-none transition-opacity duration-150 ${
           showThumbPlaceholder ? 'absolute inset-0 m-auto opacity-0' : 'opacity-100'
         }`}
       />
@@ -99,6 +100,7 @@ export function LightboxModal({
   onDownloadFile,
   onRemoveFile,
   removeDisabled = false,
+  readOnly = false,
 }: LightboxModalProps) {
   const [index, setIndex] = useState(initialIndex);
   const [prevInitialIndex, setPrevInitialIndex] = useState(initialIndex);
@@ -351,7 +353,7 @@ export function LightboxModal({
             {safeIndex + 1} / {count}
           </span>
         </div>
-        {onRemoveFile ? (
+        {readOnly ? null : onRemoveFile ? (
           <button
             type="button"
             disabled={removeDisabled}

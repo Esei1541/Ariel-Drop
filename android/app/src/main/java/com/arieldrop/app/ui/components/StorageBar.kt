@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,23 +59,42 @@ fun StorageBar(
         modifier = modifier
             .testTag("storage_bar")
             .semantics(mergeDescendants = true) {}
-            .height(48.dp)
             .frostedPanel(cornerRadius = 16)
-            .padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Text(
-            text = label,
-            color = ArielColors.TextSecondary,
-            maxLines = 1,
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-            modifier = Modifier.align(Alignment.End),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "STORAGE",
+                color = ArielColors.RoyalEnd,
+                maxLines = 1,
+                style = TextStyle(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.4.sp,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
+            )
+            Text(
+                text = label,
+                color = ArielColors.TextSecondary,
+                maxLines = 1,
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
+            )
+        }
         Box(
             modifier = Modifier
-                .padding(top = 3.dp)
                 .fillMaxWidth()
-                .height(7.dp)
+                .height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(ArielColors.GaugeTrack),
         ) {

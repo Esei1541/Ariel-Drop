@@ -60,3 +60,19 @@ export function formatShortFingerprint(fingerprint: string): string {
   if (fingerprint.length <= 16) return fingerprint;
   return `${fingerprint.slice(0, 8)}...${fingerprint.slice(-8)}`;
 }
+
+/** Appends Korean directional particle ('로' / '으로') respecting Hangul final consonant and 'ㄹ' exception. */
+export function withRo(name: string): string {
+  const s = (name || '기기').trim();
+  if (s.length === 0) return '기기로';
+  const last = s[s.length - 1]!;
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const jong = (code - 0xac00) % 28;
+    return jong === 0 || jong === 8 ? `${s}로` : `${s}으로`;
+  }
+  if (/[036mnMN]$/.test(s) || /(phone|tab|book|mac)$/i.test(s)) {
+    return `${s}으로`;
+  }
+  return `${s}로`;
+}

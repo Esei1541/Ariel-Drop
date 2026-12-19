@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ArielExpression, DialogueEntry } from './assets/ariel';
+import { preloadCharacterAssets, type ArielExpression, type DialogueEntry } from './assets/ariel';
 import {
   fetchBundles,
   fetchDevices,
@@ -17,6 +17,7 @@ import {
   PcCharacterStage,
 } from './components/CharacterStage';
 import { DevicesPanel } from './components/DevicesPanel';
+import { DirectTransferPanel } from './components/DirectTransferPanel';
 import { DownloadPanel } from './components/DownloadPanel';
 import { HeaderBar } from './components/HeaderBar';
 import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
@@ -32,6 +33,7 @@ function viewFromPathname(pathname: string): ActiveView {
   if (pathname === '/upload') return 'upload';
   if (pathname === '/download') return 'download';
   if (pathname === '/devices') return 'devices';
+  if (pathname === '/direct') return 'direct';
   return 'lobby';
 }
 
@@ -242,6 +244,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    preloadCharacterAssets();
     void refreshStorage({ allowStorageHighLine: true });
     void refreshBundles();
     void refreshDevices().then((loaded) => {
@@ -279,6 +282,7 @@ export function App() {
           triggerDialogue('enterUpload');
         }
       } else if (view === 'download') triggerDialogue('enterDownload');
+      else if (view === 'direct') triggerDialogue('enterUpload');
       else {
         const hasPending = devices.some((d) => d.status === 'PENDING');
         triggerDialogue(hasPending ? 'pendingDevice' : 'devicesIdle');
@@ -325,6 +329,9 @@ export function App() {
         triggerDialogue('enterDownload');
         void refreshBundles();
         void refreshStorage();
+      } else if (nextView === 'direct') {
+        triggerDialogue('enterUpload');
+        void refreshDevices();
       } else {
         void refreshDevices().then((loaded) => {
           if (activeViewRef.current !== 'devices') return;
@@ -377,92 +384,110 @@ export function App() {
     <div className="ariel-backdrop relative flex min-h-screen flex-col overflow-x-hidden">
       <CelestialBackdrop />
 
-      <HeaderBar
-        storage={storage}
-        pendingCount={pendingCount}
-        onGoHome={() => navigateTo('lobby')}
-        onOpenDevices={() => navigateTo('devices')}
-      />
+      <div className={activeView === 'direct' ? 'hidden md:block' : 'block'}>
+        <HeaderBar
+          storage={storage}
+          pendingCount={pendingCount}
+          onGoHome={() => navigateTo('lobby')}
+          onOpenDevices={() => navigateTo('devices')}
+        />
+      </div>
 
-      <main className="relative z-10 mx-auto flex w-full max-w-[1220px] flex-1 flex-col px-4 pb-5 md:flex-row md:items-start md:gap-6 md:px-7 md:pb-6">
-        <div className="hidden md:block md:sticky md:top-4 md:h-[calc(100vh-96px)] md:min-h-[580px] md:max-h-[760px]">
-          <PcCharacterStage dialogue={dialogue} onTapCharacter={tapAmbient} />
-        </div>
-
-        {/* Mobile lobby layout */}
-        {activeView === 'lobby' && (
-          <div className="flex flex-1 flex-col justify-between md:hidden">
-            <MobileLobbyTop
-              bundleCount={badgeBundleCount}
-              storage={storage}
-              onNavigate={(view) => navigateTo(view)}
-            />
-            <MobileLobbyCharacter dialogue={dialogue} onTapCharacter={tapAmbient} />
+      {activeView === 'direct' ? (
+        <main className="relative z-10 mx-auto flex w-full max-w-[calc(1680px*var(--pc-scale))] flex-1 flex-col md:px-[clamp(28px,3.8vw,calc(76px*var(--pc-scale)))]">
+          <DirectTransferPanel
+            onBackHome={() => navigateTo('lobby')}
+            onOpenDevices={() => navigateTo('devices')}
+            onTriggerDialogue={triggerDialogue}
+            onTapAmbient={tapAmbient}
+            onAnnounceStatus={announceStatus}
+          />
+        </main>
+      ) : (
+        <main className="relative z-10 mx-auto flex w-full max-w-[calc(1680px*var(--pc-scale))] flex-1 flex-col px-4 pb-5 md:grid md:grid-cols-[minmax(420px,41%)_minmax(540px,1fr)] md:items-stretch md:gap-[clamp(32px,4.2vw,calc(72px*var(--pc-scale)))] md:px-[clamp(28px,3.8vw,calc(76px*var(--pc-scale)))] md:pt-2 md:pb-[calc(34px*var(--pc-scale))]">
+          <div className="hidden md:flex md:min-h-[580px] md:items-end md:justify-center">
+            <PcCharacterStage dialogue={dialogue} onTapCharacter={tapAmbient} />
           </div>
-        )}
 
-        {/* PC right panel + Mobile sub-views */}
-        <div
-          className={`min-w-0 flex-1 ${
-            activeView === 'lobby' ? 'hidden md:block' : 'block pb-24 md:pb-0'
-          }`}
-        >
+          {/* Mobile lobby layout */}
           {activeView === 'lobby' && (
-            <PcLobbyPanel
-              bundleCount={badgeBundleCount}
-              pendingCount={pendingCount}
-              onNavigate={(view) => navigateTo(view)}
-            />
+            <div className="flex flex-1 flex-col justify-between md:hidden">
+              <MobileLobbyTop
+                bundleCount={badgeBundleCount}
+                storage={storage}
+                onNavigate={(view) => navigateTo(view)}
+              />
+              <MobileLobbyCharacter
+                dialogue={dialogue}
+                onTapCharacter={tapAmbient}
+                onOpenDirect={() => navigateTo('direct')}
+              />
+            </div>
           )}
 
-          {activeView === 'upload' && (
-            <UploadPanel
-              storage={storage}
-              onBackHome={() => navigateTo('lobby')}
-              onTriggerDialogue={triggerDialogue}
-              onTapAmbient={tapAmbient}
-              onAnnounceStatus={announceStatus}
-              onUploadComplete={handleUploadComplete}
-            />
-          )}
+          {/* PC right panel + Mobile sub-views */}
+          <div
+            className={`min-w-0 flex-1 md:flex md:flex-col md:justify-center ${
+              activeView === 'lobby' ? 'hidden md:flex' : 'block pb-24 md:pb-0'
+            }`}
+          >
+            {activeView === 'lobby' && (
+              <PcLobbyPanel
+                bundleCount={badgeBundleCount}
+                pendingCount={pendingCount}
+                onNavigate={(view) => navigateTo(view)}
+              />
+            )}
 
-          {activeView === 'download' && (
-            <DownloadPanel
-              bundles={bundles}
-              totalBundles={totalBundles}
-              loading={bundlesLoading}
-              loadingMore={bundlesLoadingMore}
-              errorMessage={bundlesError}
-              onBackHome={() => navigateTo('lobby')}
-              onTriggerDialogue={triggerDialogue}
-              onTapAmbient={tapAmbient}
-              onAnnounceStatus={announceStatus}
-              onRefresh={refreshBundles}
-              onLoadMore={loadMoreBundles}
-              onBundleDeleted={handleBundleDeleted}
-            />
-          )}
+            {activeView === 'upload' && (
+              <UploadPanel
+                storage={storage}
+                onBackHome={() => navigateTo('lobby')}
+                onTriggerDialogue={triggerDialogue}
+                onTapAmbient={tapAmbient}
+                onAnnounceStatus={announceStatus}
+                onUploadComplete={handleUploadComplete}
+              />
+            )}
 
-          {activeView === 'devices' && (
-            <DevicesPanel
-              devices={devices}
-              loading={devicesLoading}
-              errorMessage={devicesError}
-              onBackHome={() => navigateTo('lobby')}
-              onTriggerDialogue={triggerDialogue}
-              onTapAmbient={tapAmbient}
-              onAnnounceStatus={announceStatus}
-              onRefresh={async () => {
-                await refreshDevices();
-              }}
-              onDeviceUpdated={handleDeviceUpdated}
-              onDeviceDeleted={handleDeviceDeleted}
-            />
-          )}
-        </div>
-      </main>
+            {activeView === 'download' && (
+              <DownloadPanel
+                bundles={bundles}
+                totalBundles={totalBundles}
+                loading={bundlesLoading}
+                loadingMore={bundlesLoadingMore}
+                errorMessage={bundlesError}
+                onBackHome={() => navigateTo('lobby')}
+                onTriggerDialogue={triggerDialogue}
+                onTapAmbient={tapAmbient}
+                onAnnounceStatus={announceStatus}
+                onRefresh={refreshBundles}
+                onLoadMore={loadMoreBundles}
+                onBundleDeleted={handleBundleDeleted}
+              />
+            )}
 
-      {activeView !== 'lobby' && (
+            {activeView === 'devices' && (
+              <DevicesPanel
+                devices={devices}
+                loading={devicesLoading}
+                errorMessage={devicesError}
+                onBackHome={() => navigateTo('lobby')}
+                onTriggerDialogue={triggerDialogue}
+                onTapAmbient={tapAmbient}
+                onAnnounceStatus={announceStatus}
+                onRefresh={async () => {
+                  await refreshDevices();
+                }}
+                onDeviceUpdated={handleDeviceUpdated}
+                onDeviceDeleted={handleDeviceDeleted}
+              />
+            )}
+          </div>
+        </main>
+      )}
+
+      {activeView !== 'lobby' && activeView !== 'direct' && (
         <MobilePortraitDock dialogue={dialogue} onTapCharacter={tapAmbient} />
       )}
     </div>

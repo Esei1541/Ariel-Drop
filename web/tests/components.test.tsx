@@ -357,11 +357,13 @@ describe('ArielDrop Web UI Components', () => {
       expect(screen.getByTestId('lightbox-filename')).toHaveTextContent('b.jpg');
       expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
 
-      // Resize mobile -> PC -> mobile: lightbox must remain closed
+      // Resize mobile -> PC: PC upload now also supports thumbnail lightbox preview, while mobile bottom sheet stays closed
       act(() => {
         isMobile = false;
         listeners.forEach((fn) => fn());
       });
+      expect(screen.getByTestId('lightbox-modal')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('lightbox-close-btn'));
       expect(screen.queryByTestId('lightbox-modal')).toBeNull();
       act(() => {
         isMobile = true;
@@ -580,11 +582,11 @@ describe('ArielDrop Web UI Components', () => {
 
     const standingBtn = screen.getByTestId('mobile-ariel-standing-btn');
     expect(standingBtn.className).toContain('shrink-0');
-    expect(standingBtn.className).toContain('h-[min(48vh,386px)]');
+    expect(standingBtn.className).toContain('h-[min(50vh,410px)]');
     expect(screen.getByTestId('mobile-ariel-standing-float').className).toContain('ariel-standing-float');
+    expect(screen.getByTestId('pc-ariel-standing-float').className).toContain('ariel-standing-float');
     const pcStandingBtn = screen.getByTestId('pc-ariel-standing-btn');
-    expect(pcStandingBtn.className).toContain('ariel-standing-float');
-    expect(pcStandingBtn.className).toContain('max-h-[calc(100%-132px)]');
+    expect(pcStandingBtn.className).toContain('h-[clamp(500px,68vh,calc(760px*var(--pc-scale)))]');
   });
 
   it('keeps MobileLobbyCharacter standing sizing fixed while preserving flex flow above standing', () => {
@@ -608,7 +610,7 @@ describe('ArielDrop Web UI Components', () => {
     const longClasses = screen.getByTestId('mobile-ariel-standing-btn').className;
     expect(longClasses).toBe(shortClasses);
     expect(longClasses).toContain('shrink-0');
-    expect(longClasses).toContain('h-[min(48vh,386px)]');
+    expect(longClasses).toContain('h-[min(50vh,410px)]');
     expect(longClasses).not.toContain('absolute');
   });
 

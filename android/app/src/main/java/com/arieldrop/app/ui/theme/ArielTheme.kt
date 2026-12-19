@@ -168,6 +168,7 @@ fun ArielButton(
     modifier: Modifier = Modifier,
     style: ArielButtonStyle = ArielButtonStyle.PEARL,
     enabled: Boolean = true,
+    singleLine: Boolean = false,
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(999.dp)
@@ -213,6 +214,7 @@ fun ArielButton(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -223,7 +225,8 @@ fun ArielButton(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = if (singleLine) 1 else 2,
+                softWrap = !singleLine,
                 overflow = TextOverflow.Ellipsis,
             )
         }

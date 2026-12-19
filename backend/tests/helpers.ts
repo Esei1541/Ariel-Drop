@@ -11,6 +11,7 @@ import {
   sha256Hex,
 } from '../src/auth/crypto.js';
 import { type AppConfig, loadConfig } from '../src/config.js';
+import type { FcmSender } from '../src/push/fcmSender.js';
 import { type ArielDropServer, createArielDropServer } from '../src/server.js';
 
 export interface TestContext {
@@ -25,6 +26,7 @@ export interface TestContext {
 
 export async function createTestContext(
   configOverrides: Partial<AppConfig> = {},
+  options?: { fcmSender?: FcmSender },
 ): Promise<TestContext> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-test-'));
   const dataDir = path.join(tempDir, 'data');
@@ -56,7 +58,10 @@ export async function createTestContext(
       configOverrides.apkReleaseDir ?? path.join(configOverrides.dataDir ?? dataDir, 'releases'),
   };
 
-  const server = await createArielDropServer(config, { nowProvider: nowMs });
+  const server = await createArielDropServer(config, {
+    nowProvider: nowMs,
+    fcmSender: options?.fcmSender,
+  });
 
   return {
     tempDir,

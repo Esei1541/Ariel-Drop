@@ -6,6 +6,12 @@ local.properties
 !local.properties.example
 *.keystore
 *.jks
+google-services.json
+firebase-service-account.json
+
+# Local master design mockup and lossless asset backups (excluded from public repo)
+/.design/
+/assets-originals/
 
 # Local agent instructions (excluded from public repository)
 /AGENTS.md

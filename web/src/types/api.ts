@@ -47,6 +47,70 @@ export interface PublicDeviceDto {
   approvedAt: number | null;
   revokedAt: number | null;
   lastUsedAt: number | null;
+  directReceiveEnabled?: boolean;
+  hasFcmToken?: boolean;
+}
+
+export interface DirectTransferTargetDto {
+  id: string;
+  name: string;
+  model: string | null;
+  directReceiveEnabled: boolean;
+  hasFcmToken: boolean;
+  lastUsedAt: number | null;
+}
+
+export interface DirectTransferTargetListResponse {
+  items: DirectTransferTargetDto[];
+}
+
+export interface DirectTransferFileDto {
+  id: string;
+  transferId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  hasThumbnail: boolean;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+  createdAt: number;
+  downloadUrl: string;
+  thumbnailUrl: string | null;
+  previewUrl?: string | null;
+}
+
+export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';
+
+export type PushDispatchStatus = 'sent' | 'no_token' | 'disabled' | 'failed';
+
+export interface DirectTransferDto {
+  id: string;
+  senderDeviceId: string | null;
+  senderName: string;
+  targetDeviceId: string;
+  targetDeviceName: string | null;
+  status: DirectTransferStatus;
+  totalSize: number;
+  fileCount: number;
+  createdAt: number;
+  expiresAt: number;
+  files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferStorageStats {
+  usedBytes: number;
+  maxBytes: number;
+  availableBytes: number;
+  pendingCount: number;
+  ttlSec: number;
+}
+
+export interface CreateDirectTransferResponse {
+  transfer: DirectTransferDto;
+  pushStatus: PushDispatchStatus;
+  directStorage: DirectTransferStorageStats;
 }
 
 export interface BundleListResponse {

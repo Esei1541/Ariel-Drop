@@ -15,6 +15,7 @@ import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
 import { FiligreeCorner } from './CelestialBackdrop';
+import { FileRail } from './FileRail';
 import { LightboxModal } from './LightboxModal';
 import { PanelHeader } from './PanelHeader';
 import type { UploadPanelProps } from './panelTypes';
@@ -80,7 +81,8 @@ function extractExtensionLabel(fileName: string): string {
 
 function UploadMimeIcon({ mimeType }: { mimeType: string }) {
   const mime = mimeType.toLowerCase();
-  const className = 'h-[19px] w-[19px] text-[#9E6D17]';
+  const className =
+    'h-[19px] w-[19px] text-[#9E6D17] md:h-[calc(26px*var(--pc-scale))] md:w-[calc(26px*var(--pc-scale))]';
   if (mime.startsWith('image/')) return <FileImage className={className} />;
   if (mime.startsWith('video/')) return <FileVideo className={className} />;
   if (mime.startsWith('audio/')) return <FileAudio className={className} />;
@@ -120,8 +122,8 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
       }}
       className="-m-1 inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-50"
     >
-      <span className="ariel-block-remove-btn inline-flex h-[30px] w-[30px] items-center justify-center rounded-full">
-        <X className="h-3.5 w-3.5" />
+      <span className="ariel-block-remove-btn inline-flex h-[30px] w-[30px] items-center justify-center rounded-full md:h-[calc(32px*var(--pc-scale))] md:w-[calc(32px*var(--pc-scale))]">
+        <X className="h-3.5 w-3.5 md:h-[calc(16px*var(--pc-scale))] md:w-[calc(16px*var(--pc-scale))]" />
       </span>
     </button>
   );
@@ -130,7 +132,7 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
     return (
       <li
         data-testid={`upload-file-block-${id}`}
-        className="ariel-file-block-photo group relative h-[136px] w-[136px] shrink-0 snap-start overflow-hidden rounded-2xl"
+        className="ariel-file-block-photo ariel-file-card-size group relative shrink-0 snap-start overflow-hidden rounded-2xl md:rounded-[calc(20px*var(--pc-scale))]"
       >
         <button
           type="button"
@@ -142,6 +144,7 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
           <img
             src={previewUrl}
             alt={file.name}
+            draggable={false}
             onError={() => setFailedUrl(previewUrl)}
             className="h-full w-full object-cover"
           />
@@ -150,12 +153,12 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end gap-1 bg-gradient-to-t from-[#1B1319]/88 via-[#1B1319]/52 to-transparent px-2.5 pt-8 pb-1.5 text-left">
           <div className="min-w-0 flex-1 pb-0.5">
             <div
-              className="line-clamp-2 break-all text-[11px] font-semibold leading-tight text-[#FFFDF9]"
+              className="line-clamp-2 break-all text-[11px] font-semibold leading-tight text-[#FFFDF9] md:text-[calc(13.5px*var(--pc-scale))]"
               title={file.name}
             >
               {file.name}
             </div>
-            <div className="mt-0.5 text-[10px] font-medium tabular-nums text-[#F4E3BC]">
+            <div className="mt-0.5 text-[10px] font-medium tabular-nums text-[#F4E3BC] md:text-[calc(11.5px*var(--pc-scale))]">
               {formatBytes(file.size)}
             </div>
           </div>
@@ -168,7 +171,7 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
   return (
     <li
       data-testid={`upload-file-block-${id}`}
-      className="ariel-file-block-doc relative flex h-[136px] w-[136px] shrink-0 snap-start flex-col justify-between gap-1.5 overflow-hidden rounded-2xl p-2.5 text-left"
+      className="ariel-file-block-doc ariel-file-card-size relative flex shrink-0 snap-start flex-col justify-between gap-1.5 overflow-hidden rounded-2xl p-2.5 text-left md:rounded-[calc(20px*var(--pc-scale))] md:p-[calc(16px*var(--pc-scale))]"
     >
       {isImage && (
         <button
@@ -181,17 +184,17 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
       )}
 
       <div className="flex shrink-0 items-center justify-between gap-1.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#DFC48A]/70 bg-white/85">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#DFC48A]/70 bg-white/85 md:h-[calc(48px*var(--pc-scale))] md:w-[calc(48px*var(--pc-scale))] md:rounded-[calc(13px*var(--pc-scale))]">
           <UploadMimeIcon mimeType={file.type} />
         </div>
-        <span className="rounded-md border border-[#DFC48A]/75 bg-[#FFF8E7]/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A5E14]">
+        <span className="rounded-md border border-[#DFC48A]/75 bg-[#FFF8E7]/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A5E14] md:px-[calc(9px*var(--pc-scale))] md:py-[calc(4px*var(--pc-scale))] md:text-[calc(11.5px*var(--pc-scale))]">
           {extLabel}
         </span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <div
-          className="line-clamp-2 break-all text-[12px] font-semibold leading-[1.32] text-[#2E232B]"
+          className="line-clamp-2 break-all text-[12px] font-semibold leading-[1.32] text-[#2E232B] md:text-[calc(14px*var(--pc-scale))]"
           title={file.name}
         >
           {file.name}
@@ -199,7 +202,7 @@ function MobileUploadFileCard({ item, uploading, onPreview, onRemove }: MobileFi
       </div>
 
       <div className="flex shrink-0 items-end justify-between gap-1.5">
-        <span className="truncate pb-0.5 text-[11px] font-medium tabular-nums text-[#7A6A76]">
+        <span className="truncate pb-0.5 text-[11px] font-medium tabular-nums text-[#7A6A76] md:text-[calc(12.5px*var(--pc-scale))]">
           {formatBytes(file.size)}
         </span>
         <div className="relative z-20 shrink-0">{removeButton}</div>
@@ -265,7 +268,6 @@ export function UploadPanel({
   useEffect(() => {
     if (!isMobileViewport) {
       setPickerSheetOpen(false);
-      setPreviewFileId(null);
     } else if (uploading) {
       setPickerSheetOpen(false);
     }
@@ -561,10 +563,7 @@ export function UploadPanel({
                   전체 비우기
                 </button>
               </div>
-              <ul
-                data-testid="upload-file-rail"
-                className="ariel-block-rail m-0 flex list-none snap-x snap-mandatory gap-2.5 overflow-x-auto p-0 pb-1.5"
-              >
+              <FileRail testId="upload-file-rail" itemCount={selected.length}>
                 {selected.map((item) => (
                   <MobileUploadFileCard
                     key={item.id}
@@ -574,7 +573,7 @@ export function UploadPanel({
                     onRemove={removeFile}
                   />
                 ))}
-              </ul>
+              </FileRail>
             </div>
           )}
 
@@ -856,9 +855,9 @@ export function UploadPanel({
       {hiddenInputs}
 
       {selected.length > 0 && (
-        <div className="ariel-card rounded-2xl px-4 py-2">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 text-xs font-semibold tabular-nums text-[#6F5F6B]">
+        <div data-testid="upload-file-list" className="ariel-card rounded-2xl px-4 py-3">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 text-xs font-semibold tabular-nums text-[#6F5F6B] md:text-[calc(13.5px*var(--pc-scale))]">
               <span>{selected.length}개</span>
               <span>{formatBytes(selectedTotalBytes)}</span>
             </div>
@@ -867,33 +866,22 @@ export function UploadPanel({
               data-testid="upload-clear-btn"
               onClick={clearFiles}
               disabled={uploading}
-              className="min-h-9 cursor-pointer rounded-lg px-2.5 text-xs font-semibold text-[#C83E5D] transition-colors hover:bg-[#FFF1F4] disabled:cursor-not-allowed disabled:opacity-50"
+              className="min-h-9 cursor-pointer rounded-lg px-2.5 text-xs font-semibold text-[#C83E5D] transition-colors hover:bg-[#FFF1F4] disabled:cursor-not-allowed disabled:opacity-50 md:text-[calc(13.5px*var(--pc-scale))]"
             >
               전체 비우기
             </button>
           </div>
-          <ul className="m-0 max-h-44 list-none divide-y divide-[#F1EAE0] overflow-y-auto p-0">
-            {selected.map(({ id, file }) => (
-              <li key={id} className="flex items-center gap-3 py-2">
-                <FileIcon className="h-4 w-4 shrink-0 text-[#9E6D17]" />
-                <span className="min-w-0 flex-1 truncate text-sm text-[#2E232B]" title={file.name}>
-                  {file.name}
-                </span>
-                <span className="shrink-0 text-xs tabular-nums text-[#948590]">
-                  {formatBytes(file.size)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => removeFile(id)}
-                  disabled={uploading}
-                  aria-label={`${file.name} 제거`}
-                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#C83E5D] transition-colors hover:bg-[#FFF1F4] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </li>
+          <FileRail testId="upload-file-rail" itemCount={selected.length}>
+            {selected.map((item) => (
+              <MobileUploadFileCard
+                key={item.id}
+                item={item}
+                uploading={uploading}
+                onPreview={(id) => setPreviewFileId(id)}
+                onRemove={removeFile}
+              />
             ))}
-          </ul>
+          </FileRail>
         </div>
       )}
 
@@ -1023,6 +1011,18 @@ export function UploadPanel({
             <span>업로드</span>
           </button>
         )
+      )}
+      {previewIndex >= 0 && (
+        <LightboxModal
+          files={lightboxFiles}
+          initialIndex={previewIndex}
+          onClose={() => setPreviewFileId(null)}
+          onRemoveFile={(file) => {
+            const id = Number(file.id);
+            if (Number.isFinite(id)) removeFile(id, true);
+          }}
+          removeDisabled={uploading}
+        />
       )}
     </section>
   );

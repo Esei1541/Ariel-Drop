@@ -7,6 +7,10 @@ import type {
   BundleWithFiles,
   DeviceRecord,
   DeviceStatus,
+  DirectTransferFileRecord,
+  DirectTransferRecord,
+  DirectTransferStatus,
+  DirectTransferWithFiles,
   FileRecord,
 } from '../types.js';
 
@@ -46,6 +50,38 @@ interface DeviceRow {
   approved_at: number | null;
   revoked_at: number | null;
   last_used_at: number | null;
+  direct_receive_enabled: number;
+  fcm_token: string | null;
+  fcm_token_updated_at: number | null;
+}
+
+interface DirectTransferRow {
+  id: string;
+  sender_device_id: string | null;
+  sender_name: string;
+  target_device_id: string;
+  target_device_name?: string | null;
+  status: DirectTransferStatus;
+  total_size: number;
+  file_count: number;
+  created_at: number;
+  expires_at: number;
+  completed_at: number | null;
+}
+
+interface DirectTransferFileRow {
+  id: string;
+  transfer_id: string;
+  original_name: string;
+  mime_type: string;
+  size: number;
+  sha256: string;
+  storage_key: string;
+  thumb_key: string | null;
+  width: number | null;
+  height: number | null;
+  sort_order: number;
+  created_at: number;
 }
 
 type DeletedBundleKeys = {
@@ -65,9 +101,46 @@ const SCHEMA = `
     created_at INTEGER NOT NULL,
     approved_at INTEGER,
     revoked_at INTEGER,
-    last_used_at INTEGER
+    last_used_at INTEGER,
+    direct_receive_enabled INTEGER NOT NULL DEFAULT 0,
+    fcm_token TEXT,
+    fcm_token_updated_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status);
+
+  CREATE TABLE IF NOT EXISTS direct_transfers (
+    id TEXT PRIMARY KEY,
+    sender_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
+    sender_name TEXT NOT NULL,
+    target_device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'RECEIVED', 'REJECTED', 'EXPIRED')),
+    total_size INTEGER NOT NULL CHECK (total_size >= 0),
+    file_count INTEGER NOT NULL CHECK (file_count > 0),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    completed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_direct_transfers_target_status
+    ON direct_transfers(target_device_id, status, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_direct_transfers_expires
+    ON direct_transfers(status, expires_at ASC);
+
+  CREATE TABLE IF NOT EXISTS direct_transfer_files (
+    id TEXT PRIMARY KEY,
+    transfer_id TEXT NOT NULL REFERENCES direct_transfers(id) ON DELETE CASCADE,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    sha256 TEXT NOT NULL,
+    storage_key TEXT NOT NULL UNIQUE,
+    thumb_key TEXT,
+    width INTEGER,
+    height INTEGER,
+    sort_order INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_direct_transfer_files_transfer
+    ON direct_transfer_files(transfer_id, sort_order ASC);
 
   CREATE TABLE IF NOT EXISTS bundles (
     id TEXT PRIMARY KEY,
@@ -140,6 +213,41 @@ function mapDevice(row: DeviceRow): DeviceRecord {
     approvedAt: row.approved_at,
     revokedAt: row.revoked_at,
     lastUsedAt: row.last_used_at,
+    directReceiveEnabled: Boolean(row.direct_receive_enabled),
+    fcmToken: row.fcm_token ?? null,
+    fcmTokenUpdatedAt: row.fcm_token_updated_at ?? null,
+  };
+}
+
+function mapDirectTransfer(row: DirectTransferRow): DirectTransferRecord {
+  return {
+    id: row.id,
+    senderDeviceId: row.sender_device_id,
+    senderName: row.sender_name,
+    targetDeviceId: row.target_device_id,
+    status: row.status,
+    totalSize: row.total_size,
+    fileCount: row.file_count,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    completedAt: row.completed_at,
+  };
+}
+
+function mapDirectTransferFile(row: DirectTransferFileRow): DirectTransferFileRecord {
+  return {
+    id: row.id,
+    transferId: row.transfer_id,
+    originalName: row.original_name,
+    mimeType: row.mime_type,
+    size: row.size,
+    sha256: row.sha256,
+    storageKey: row.storage_key,
+    thumbKey: row.thumb_key,
+    width: row.width,
+    height: row.height,
+    sortOrder: row.sort_order,
+    createdAt: row.created_at,
   };
 }
 
@@ -156,7 +264,10 @@ export class ArielDatabase {
       this.db.exec('PRAGMA foreign_keys = ON;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
       this.db.exec('PRAGMA busy_timeout = 5000;');
-      this.withTransaction(() => this.db.exec(SCHEMA));
+      this.withTransaction(() => {
+        this.db.exec(SCHEMA);
+        this.migrateDevicesTableUnsafe();
+      });
     } catch (error) {
       this.db.close();
       throw error;
@@ -165,6 +276,23 @@ export class ArielDatabase {
 
   close(): void {
     if (this.db.isOpen) this.db.close();
+  }
+
+  /** Idempotently adds direct transfer columns to pre-existing devices tables. */
+  private migrateDevicesTableUnsafe(): void {
+    const columns = this.db.prepare('PRAGMA table_info(devices)').all() as unknown as Array<{
+      name: string;
+    }>;
+    const names = new Set(columns.map((c) => c.name));
+    if (!names.has('direct_receive_enabled')) {
+      this.db.exec('ALTER TABLE devices ADD COLUMN direct_receive_enabled INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!names.has('fcm_token')) {
+      this.db.exec('ALTER TABLE devices ADD COLUMN fcm_token TEXT');
+    }
+    if (!names.has('fcm_token_updated_at')) {
+      this.db.exec('ALTER TABLE devices ADD COLUMN fcm_token_updated_at INTEGER');
+    }
   }
 
   withTransaction<T>(fn: () => T): T {
@@ -425,6 +553,9 @@ export class ArielDatabase {
           approvedAt: null,
           revokedAt: null,
           lastUsedAt: null,
+          directReceiveEnabled: false,
+          fcmToken: null,
+          fcmTokenUpdatedAt: null,
         },
         alreadyRegistered: false,
       };
@@ -486,6 +617,297 @@ export class ArielDatabase {
       )
       .get(name, id) as unknown as DeviceRow | undefined;
     return row ? mapDevice(row) : null;
+  }
+
+  updateDeviceProfile(
+    id: string,
+    patch: {
+      name?: string;
+      directReceiveEnabled?: boolean;
+      fcmToken?: string | null;
+    },
+    now: number,
+  ): DeviceRecord | null {
+    const setClauses: string[] = [];
+    const params: Array<string | number | null> = [];
+
+    if (patch.name !== undefined) {
+      setClauses.push('name = ?');
+      params.push(patch.name);
+    }
+    if (patch.directReceiveEnabled !== undefined) {
+      setClauses.push('direct_receive_enabled = ?');
+      params.push(patch.directReceiveEnabled ? 1 : 0);
+    }
+    if (patch.fcmToken !== undefined) {
+      setClauses.push('fcm_token = ?', 'fcm_token_updated_at = ?');
+      params.push(patch.fcmToken, patch.fcmToken ? now : null);
+    }
+    if (setClauses.length === 0) {
+      const existing = this.getDeviceById(id);
+      return existing && existing.status === 'APPROVED' ? existing : null;
+    }
+
+    params.push(id);
+    const row = this.db
+      .prepare(
+        `UPDATE devices
+         SET ${setClauses.join(', ')}
+         WHERE id = ? AND status = 'APPROVED'
+         RETURNING *`,
+      )
+      .get(...params) as unknown as DeviceRow | undefined;
+    return row ? mapDevice(row) : null;
+  }
+
+  clearDeviceFcmToken(id: string, expectedToken?: string): boolean {
+    const result =
+      expectedToken !== undefined
+        ? this.db
+            .prepare(
+              `UPDATE devices
+               SET fcm_token = NULL, fcm_token_updated_at = NULL
+               WHERE id = ? AND fcm_token = ?`,
+            )
+            .run(id, expectedToken)
+        : this.db
+            .prepare(
+              `UPDATE devices
+               SET fcm_token = NULL, fcm_token_updated_at = NULL
+               WHERE id = ?`,
+            )
+            .run(id);
+    return Number(result.changes) > 0;
+  }
+
+  listApprovedDevices(excludeDeviceId?: string | null): DeviceRecord[] {
+    const rows =
+      excludeDeviceId
+        ? (this.db
+            .prepare(
+              `SELECT * FROM devices
+               WHERE status = 'APPROVED' AND id <> ?
+               ORDER BY COALESCE(last_used_at, approved_at, created_at) DESC, rowid DESC`,
+            )
+            .all(excludeDeviceId) as unknown as DeviceRow[])
+        : (this.db
+            .prepare(
+              `SELECT * FROM devices
+               WHERE status = 'APPROVED'
+               ORDER BY COALESCE(last_used_at, approved_at, created_at) DESC, rowid DESC`,
+            )
+            .all() as unknown as DeviceRow[]);
+    return rows.map(mapDevice);
+  }
+
+  createDirectTransferWithFiles(
+    transfer: DirectTransferRecord,
+    files: DirectTransferFileRecord[],
+    targetDeviceName: string | null,
+  ): DirectTransferWithFiles {
+    return this.withTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO direct_transfers
+             (id, sender_device_id, sender_name, target_device_id, status,
+              total_size, file_count, created_at, expires_at, completed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          transfer.id,
+          transfer.senderDeviceId,
+          transfer.senderName,
+          transfer.targetDeviceId,
+          transfer.status,
+          transfer.totalSize,
+          transfer.fileCount,
+          transfer.createdAt,
+          transfer.expiresAt,
+          transfer.completedAt,
+        );
+
+      const insertFile = this.db.prepare(
+        `INSERT INTO direct_transfer_files
+           (id, transfer_id, original_name, mime_type, size, sha256, storage_key,
+            thumb_key, width, height, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const file of files) {
+        insertFile.run(
+          file.id,
+          file.transferId,
+          file.originalName,
+          file.mimeType,
+          file.size,
+          file.sha256,
+          file.storageKey,
+          file.thumbKey,
+          file.width,
+          file.height,
+          file.sortOrder,
+          file.createdAt,
+        );
+      }
+
+      return {
+        ...transfer,
+        targetDeviceName,
+        files: files.map((f) => ({ ...f })).sort((a, b) => a.sortOrder - b.sortOrder),
+      };
+    });
+  }
+
+  getDirectTransferById(id: string): DirectTransferWithFiles | null {
+    const row = this.db
+      .prepare(
+        `SELECT dt.*, d.name AS target_device_name
+         FROM direct_transfers dt
+         LEFT JOIN devices d ON d.id = dt.target_device_id
+         WHERE dt.id = ?`,
+      )
+      .get(id) as unknown as DirectTransferRow | undefined;
+    if (!row) return null;
+    const fileRows = this.db
+      .prepare(
+        `SELECT * FROM direct_transfer_files
+         WHERE transfer_id = ?
+         ORDER BY sort_order ASC, rowid ASC`,
+      )
+      .all(id) as unknown as DirectTransferFileRow[];
+    return {
+      ...mapDirectTransfer(row),
+      targetDeviceName: row.target_device_name ?? null,
+      files: fileRows.map(mapDirectTransferFile),
+    };
+  }
+
+  getDirectTransferFile(transferId: string, fileId: string): DirectTransferFileRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM direct_transfer_files
+         WHERE id = ? AND transfer_id = ?`,
+      )
+      .get(fileId, transferId) as unknown as DirectTransferFileRow | undefined;
+    return row ? mapDirectTransferFile(row) : null;
+  }
+
+  listPendingDirectTransfersForDevice(targetDeviceId: string, now: number): DirectTransferWithFiles[] {
+    const rows = this.db
+      .prepare(
+        `SELECT dt.*, d.name AS target_device_name
+         FROM direct_transfers dt
+         LEFT JOIN devices d ON d.id = dt.target_device_id
+         WHERE dt.target_device_id = ? AND dt.status = 'PENDING' AND dt.expires_at > ?
+         ORDER BY dt.created_at ASC, dt.rowid ASC`,
+      )
+      .all(targetDeviceId, now) as unknown as DirectTransferRow[];
+
+    const items: DirectTransferWithFiles[] = rows.map((row) => ({
+      ...mapDirectTransfer(row),
+      targetDeviceName: row.target_device_name ?? null,
+      files: [],
+    }));
+    if (items.length > 0) {
+      const byId = new Map(items.map((item) => [item.id, item]));
+      const placeholders = items.map(() => '?').join(', ');
+      const fileRows = this.db
+        .prepare(
+          `SELECT * FROM direct_transfer_files
+           WHERE transfer_id IN (${placeholders})
+           ORDER BY sort_order ASC, rowid ASC`,
+        )
+        .all(...items.map((item) => item.id)) as unknown as DirectTransferFileRow[];
+      for (const row of fileRows) {
+        byId.get(row.transfer_id)?.files.push(mapDirectTransferFile(row));
+      }
+    }
+    return items;
+  }
+
+  getPendingDirectTransferStorageBytes(): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(total_size), 0) AS value FROM direct_transfers WHERE status = 'PENDING'`)
+      .get() as unknown as { value: number };
+    return row.value;
+  }
+
+  getPendingDirectTransferCount(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS value FROM direct_transfers WHERE status = 'PENDING'`)
+      .get() as unknown as { value: number };
+    return row.value;
+  }
+
+  listAllPendingDirectTransferIds(): Set<string> {
+    const rows = this.db
+      .prepare(`SELECT id FROM direct_transfers WHERE status = 'PENDING'`)
+      .all() as unknown as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  markDirectTransferStatus(
+    id: string,
+    status: Exclude<DirectTransferStatus, 'PENDING'>,
+    completedAt: number,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE direct_transfers
+         SET status = ?, completed_at = ?
+         WHERE id = ? AND status = 'PENDING'`,
+      )
+      .run(status, completedAt, id);
+    return Number(result.changes) > 0;
+  }
+
+  expirePendingDirectTransfers(now: number): string[] {
+    return this.withTransaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM direct_transfers
+           WHERE status = 'PENDING' AND expires_at <= ?`,
+        )
+        .all(now) as unknown as Array<{ id: string }>;
+      if (rows.length === 0) return [];
+      this.db
+        .prepare(
+          `UPDATE direct_transfers
+           SET status = 'EXPIRED', completed_at = ?
+           WHERE status = 'PENDING' AND expires_at <= ?`,
+        )
+        .run(now, now);
+      return rows.map((r) => r.id);
+    });
+  }
+
+  expirePendingDirectTransfersForDevice(targetDeviceId: string, now: number): string[] {
+    return this.withTransaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM direct_transfers
+           WHERE target_device_id = ? AND status = 'PENDING'`,
+        )
+        .all(targetDeviceId) as unknown as Array<{ id: string }>;
+      if (rows.length === 0) return [];
+      this.db
+        .prepare(
+          `UPDATE direct_transfers
+           SET status = 'EXPIRED', completed_at = ?
+           WHERE target_device_id = ? AND status = 'PENDING'`,
+        )
+        .run(now, targetDeviceId);
+      return rows.map((r) => r.id);
+    });
+  }
+
+  purgeOldTerminalDirectTransfers(olderThanMs: number): number {
+    const result = this.db
+      .prepare(
+        `DELETE FROM direct_transfers
+         WHERE status <> 'PENDING' AND completed_at IS NOT NULL AND completed_at <= ?`,
+      )
+      .run(olderThanMs);
+    return Number(result.changes);
   }
 
   deleteDevice(id: string): boolean {

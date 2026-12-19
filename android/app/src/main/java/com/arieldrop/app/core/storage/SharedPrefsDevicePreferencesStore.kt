@@ -9,6 +9,9 @@ import com.arieldrop.app.core.crypto.RequestSigner
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.StoredDeviceRegistration
+import com.arieldrop.app.core.model.VerifiedFileHash
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 
 class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesStore {
     private val prefs: SharedPreferences =
@@ -74,7 +77,12 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
     override fun clearAllDeviceRegistrations() {
         val editor = prefs.edit()
         for (key in prefs.all.keys) {
-            if (key != KEY_SERVER_URL && key != KEY_DEVICE_NAME) {
+            if (key != KEY_SERVER_URL &&
+                key != KEY_DEVICE_NAME &&
+                key != KEY_DIRECT_RECEIVE_ENABLED &&
+                key != KEY_DIRECT_RECEIVE_TREE_URI &&
+                key != KEY_DIRECT_RECEIVE_FOLDER_LABEL
+            ) {
                 editor.remove(key)
             }
         }
@@ -105,19 +113,111 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
             .apply()
     }
 
+    override fun isDirectReceiveEnabled(): Boolean =
+        prefs.getBoolean(KEY_DIRECT_RECEIVE_ENABLED, false)
+
+    override fun setDirectReceiveEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DIRECT_RECEIVE_ENABLED, enabled).apply()
+    }
+
+    override fun getDirectReceiveTreeUri(): String? =
+        prefs.getString(KEY_DIRECT_RECEIVE_TREE_URI, null)?.takeIf { it.isNotBlank() }
+
+    override fun getDirectReceiveFolderLabel(): String? =
+        prefs.getString(KEY_DIRECT_RECEIVE_FOLDER_LABEL, null)?.takeIf { it.isNotBlank() }
+
+    override fun setDirectReceiveFolder(treeUri: String?, label: String?) {
+        prefs.edit().apply {
+            if (treeUri.isNullOrBlank()) {
+                remove(KEY_DIRECT_RECEIVE_TREE_URI)
+                remove(KEY_DIRECT_RECEIVE_FOLDER_LABEL)
+            } else {
+                putString(KEY_DIRECT_RECEIVE_TREE_URI, treeUri)
+                if (label.isNullOrBlank()) {
+                    remove(KEY_DIRECT_RECEIVE_FOLDER_LABEL)
+                } else {
+                    putString(KEY_DIRECT_RECEIVE_FOLDER_LABEL, label.trim())
+                }
+            }
+        }.apply()
+    }
+
+    override fun getLastSyncedFcmToken(serverUrl: String): String? {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return null
+        return prefs.getString(keyPrefix(serverUrl) + FIELD_SYNCED_FCM_TOKEN, null)?.takeIf { it.isNotBlank() }
+    }
+
+    override fun setLastSyncedFcmToken(serverUrl: String, token: String?) {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return
+        val key = keyPrefix(serverUrl) + FIELD_SYNCED_FCM_TOKEN
+        prefs.edit().apply {
+            if (token.isNullOrBlank()) remove(key) else putString(key, token)
+        }.apply()
+    }
+
+    override fun getLastSyncedDirectReceiveEnabled(serverUrl: String): Boolean? {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return null
+        val key = keyPrefix(serverUrl) + FIELD_SYNCED_DIRECT_RECEIVE
+        if (!prefs.contains(key)) return null
+        return prefs.getBoolean(key, false)
+    }
+
+    override fun setLastSyncedDirectReceiveEnabled(serverUrl: String, enabled: Boolean?) {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return
+        val key = keyPrefix(serverUrl) + FIELD_SYNCED_DIRECT_RECEIVE
+        prefs.edit().apply {
+            if (enabled == null) remove(key) else putBoolean(key, enabled)
+        }.apply()
+    }
+
+    override fun getPendingAckVerifiedFiles(transferId: String): List<VerifiedFileHash>? {
+        val raw = prefs.getString(PENDING_ACK_PREFIX + transferId, null)?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            prefsJson.decodeFromString(ListSerializer(VerifiedFileHash.serializer()), raw)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    override fun savePendingAckVerifiedFiles(transferId: String, files: List<VerifiedFileHash>) {
+        val raw = prefsJson.encodeToString(ListSerializer(VerifiedFileHash.serializer()), files)
+        prefs.edit().putString(PENDING_ACK_PREFIX + transferId, raw).apply()
+    }
+
+    override fun getPendingAckSenderName(transferId: String): String? =
+        prefs.getString(PENDING_ACK_SENDER_PREFIX + transferId, null)?.takeIf { it.isNotBlank() }
+
+    override fun savePendingAckSenderName(transferId: String, senderName: String) {
+        if (senderName.isBlank()) return
+        prefs.edit().putString(PENDING_ACK_SENDER_PREFIX + transferId, senderName).apply()
+    }
+
+    override fun clearPendingAck(transferId: String) {
+        prefs.edit()
+            .remove(PENDING_ACK_PREFIX + transferId)
+            .remove(PENDING_ACK_SENDER_PREFIX + transferId)
+            .apply()
+    }
+
     private fun keyPrefix(serverUrl: String): String =
         RequestSigner.sha256Hex(normalizeServerUrl(serverUrl).toByteArray(Charsets.UTF_8)) + "."
 
     private fun normalizeServerUrl(url: String): String = url.trim().trimEnd('/').trim()
 
     private companion object {
+        val prefsJson = Json { ignoreUnknownKeys = true }
         const val PREFS_NAME = "arieldrop_device_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_DEVICE_NAME = "device_name"
+        const val KEY_DIRECT_RECEIVE_ENABLED = "direct_receive_enabled"
+        const val KEY_DIRECT_RECEIVE_TREE_URI = "direct_receive_tree_uri"
+        const val KEY_DIRECT_RECEIVE_FOLDER_LABEL = "direct_receive_folder_label"
         const val FIELD_DEVICE_ID = "deviceId"
         const val FIELD_DEVICE_NAME = "deviceName"
         const val FIELD_FINGERPRINT = "fingerprint"
         const val FIELD_STATUS = "status"
+        const val FIELD_SYNCED_FCM_TOKEN = "syncedFcmToken"
+        const val FIELD_SYNCED_DIRECT_RECEIVE = "syncedDirectReceive"
+        const val PENDING_ACK_PREFIX = "direct_pending_ack."
+        const val PENDING_ACK_SENDER_PREFIX = "direct_pending_ack_sender."
         const val KEY_PENDING_UPDATE_CODE = "pending_update_version_code"
         const val KEY_PENDING_UPDATE_NAME = "pending_update_version_name"
         const val KEY_PENDING_UPDATE_SHA = "pending_update_sha256"

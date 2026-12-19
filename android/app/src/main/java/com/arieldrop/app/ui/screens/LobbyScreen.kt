@@ -14,8 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,28 +36,32 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arieldrop.app.core.model.DeviceStatus
+import com.arieldrop.app.ui.components.ArielSendIcon
+import com.arieldrop.app.ui.components.ArielSettingsIcon
 import com.arieldrop.app.ui.components.ArielStandingCharacter
 import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.SpeechBubble
 import com.arieldrop.app.ui.components.SpeechBubbleVariant
 import com.arieldrop.app.ui.components.StorageBar
-import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.theme.ArielBrushes
-import com.arieldrop.app.ui.theme.ArielButton
-import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 
 private const val LOBBY_AUTO_DIALOGUE_INTERVAL_MS = 10_000L
@@ -134,26 +139,22 @@ fun LobbyScreen(
             )
         }
 
-        if (state.appUpdate.showLobbyBanner) {
-            LobbyUpdateBanner(
-                update = state.appUpdate,
-                onIntent = onIntent,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
-            )
-        }
-
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            val bubbleTopPadding = 14.dp
-            val bubbleSlot = (maxHeight * 0.24f).coerceIn(108.dp, 156.dp)
-            val bubbleMaxHeight = (bubbleSlot - bubbleTopPadding - 8.dp).coerceAtLeast(84.dp)
+            val bubbleTopMargin = 10.dp
+            val bubbleGapAboveStanding = 8.dp
+            val bubbleSlot = (maxHeight * 0.24f).coerceIn(106.dp, 152.dp)
             val standingHeight = minOf(
                 maxHeight - bubbleSlot,
                 maxWidth * 0.78f * (1024f / 700f),
             ).coerceAtLeast(0.dp)
+            val bubbleMaxHeight = (maxHeight - standingHeight - bubbleTopMargin - bubbleGapAboveStanding)
+                .coerceAtLeast(76.dp)
+            val bubbleMaxWidth = (maxWidth - 40.dp).coerceIn(180.dp, 344.dp)
+
             ArielStandingCharacter(
                 expression = state.dialogue.expr,
                 onTap = { onIntent(ArielIntent.TapCharacter) },
@@ -165,114 +166,117 @@ fun LobbyScreen(
                 text = state.dialogue.text,
                 variant = SpeechBubbleVariant.LOBBY,
                 maxBubbleHeight = bubbleMaxHeight,
+                maxBubbleWidth = bubbleMaxWidth,
                 onClick = { onIntent(ArielIntent.TapCharacter) },
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 20.dp, end = 20.dp, top = bubbleTopPadding),
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        bottom = standingHeight + bubbleGapAboveStanding,
+                    ),
             )
+
+            Column(
+                modifier = Modifier
+                    .testTag("lobby_side_actions")
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                LobbySideCircleButton(
+                    label = "직접 전송",
+                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
+                    showBadge = false,
+                    badgeTag = null,
+                    modifier = Modifier.testTag("lobby_direct_button"),
+                ) {
+                    ArielSendIcon(
+                        color = Color(0xFFFFFAF0),
+                        modifier = Modifier.offset(x = (-1).dp, y = 1.dp),
+                    )
+                }
+                LobbySideCircleButton(
+                    label = "설정",
+                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
+                    showBadge = state.appUpdate.hasUpdate,
+                    badgeTag = "settings_update_badge",
+                    modifier = Modifier.testTag("lobby_settings_button"),
+                ) {
+                    ArielSettingsIcon(color = Color(0xFFFFFAF0))
+                }
+            }
         }
     }
 }
 
+private val SideActionCircleBrush = Brush.verticalGradient(
+    listOf(Color(0x8F2E232B), Color(0xAD1C141A)),
+)
+
 @Composable
-private fun LobbyUpdateBanner(
-    update: AppUpdateUiState,
-    onIntent: (ArielIntent) -> Unit,
+private fun LobbySideCircleButton(
+    label: String,
+    onClick: () -> Unit,
+    showBadge: Boolean,
+    badgeTag: String?,
     modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit,
 ) {
-    val release = update.availableRelease ?: return
-    val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier = modifier
-            .testTag("lobby_update_banner")
-            .fillMaxWidth()
-            .clip(shape)
-            .background(ArielColors.PearlMiddle)
-            .border(1.dp, ArielColors.RoyalBorder, shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier.clickable(role = Role.Button, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "새 버전 v${release.versionName}",
-                    color = ArielColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                val subtitle = when {
-                    update.isDownloading -> {
-                        val p = update.downloadProgress
-                        if (p != null && p.totalBytes > 0L) {
-                            val pct = ((p.bytesTransferred * 100L) / p.totalBytes).coerceIn(0L, 100L)
-                            "다운로드 중 $pct%"
-                        } else {
-                            "업데이트 APK를 내려받는 중입니다"
-                        }
-                    }
-                    update.errorMessage != null -> update.errorMessage
-                    !release.changelog.isNullOrBlank() -> release.changelog
-                    else -> "지금 바로 앱을 업데이트할 수 있습니다"
-                }
-                Text(
-                    text = subtitle,
-                    color = if (update.errorMessage != null && !update.isDownloading) {
-                        ArielColors.RoseDeep
-                    } else {
-                        ArielColors.TextSecondary
-                    },
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 2,
-                )
+        Box(modifier = Modifier.size(44.dp)) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .shadow(
+                        elevation = 6.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = Color(0x2E2E232B),
+                        spotColor = Color(0x2E2E232B),
+                    )
+                    .clip(CircleShape)
+                    .background(SideActionCircleBrush)
+                    .border(1.dp, Color(0x7AFFF3D6), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                icon()
             }
-            if (update.isDownloading) {
-                ArielButton(
-                    text = "취소",
-                    onClick = { onIntent(ArielIntent.CancelAppUpdate) },
-                    modifier = Modifier.testTag("lobby_update_cancel_button"),
-                )
-            } else {
-                ArielButton(
-                    text = if (update.readyVersionCode == release.versionCode && update.readyApkPath != null) {
-                        "설치"
-                    } else {
-                        "업데이트"
-                    },
-                    onClick = { onIntent(ArielIntent.StartAppUpdate) },
-                    style = ArielButtonStyle.ROYAL,
-                    enabled = !update.isChecking,
-                    modifier = Modifier.testTag("lobby_update_action_button"),
-                )
-                ArielButton(
-                    text = "닫기",
-                    onClick = { onIntent(ArielIntent.DismissUpdateBanner) },
-                    modifier = Modifier.testTag("lobby_update_dismiss_button"),
-                )
-            }
-        }
-        if (update.isDownloading) {
-            Spacer(Modifier.height(8.dp))
-            val progress = update.downloadProgress
-            if (progress != null && progress.totalBytes > 0L) {
-                LinearProgressIndicator(
-                    progress = { (progress.bytesTransferred.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = ArielColors.RoyalEnd,
-                    trackColor = ArielColors.CardBorder,
-                )
-            } else {
-                ArielIndeterminateBar(
+            if (showBadge) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-1).dp, y = 1.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(ArielColors.RoseDeep)
+                        .border(1.5.dp, Color(0xFFFFFDF8), CircleShape)
+                        .semantics { contentDescription = "새 업데이트 있음" }
+                        .then(if (badgeTag != null) Modifier.testTag(badgeTag) else Modifier),
                 )
             }
         }
+        Text(
+            text = label,
+            color = Color(0xFF3A2D36),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            style = TextStyle(
+                shadow = Shadow(
+                    color = Color(0xF5FFFEFA),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 6f,
+                ),
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
     }
 }
 

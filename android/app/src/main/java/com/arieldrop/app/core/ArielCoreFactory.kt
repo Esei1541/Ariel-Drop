@@ -5,6 +5,8 @@ import com.arieldrop.app.core.contracts.ArielAppDependencies
 import com.arieldrop.app.core.crypto.AndroidDeviceKeyStore
 import com.arieldrop.app.core.dialogue.ArielDialogueEngine
 import com.arieldrop.app.core.dialogue.AssetDialogueRepository
+import com.arieldrop.app.core.direct.AndroidDirectTransferWorkScheduler
+import com.arieldrop.app.core.direct.FirebaseFcmTokenProvider
 import com.arieldrop.app.core.network.OkHttpArielBackendClient
 import com.arieldrop.app.core.storage.ContentResolverUploadSourceReader
 import com.arieldrop.app.core.storage.MediaStoreDownloadDestination
@@ -22,5 +24,7 @@ fun createArielCoreDependencies(context: Context): ArielAppDependencies {
         uploadSourceReader = ContentResolverUploadSourceReader(appContext),
         downloadDestination = MediaStoreDownloadDestination(appContext),
         appUpdateInstaller = AndroidAppUpdateInstaller(appContext),
+        fcmTokenProvider = FirebaseFcmTokenProvider(appContext),
+        directTransferScheduler = AndroidDirectTransferWorkScheduler(appContext),
     )
 }

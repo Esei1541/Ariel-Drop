@@ -2,6 +2,9 @@ import path from 'node:path';
 import { z } from 'zod';
 
 export const DEFAULT_MAX_STORAGE_BYTES = 30 * 1024 * 1024 * 1024; // 30 GiB
+export const DEFAULT_DIRECT_TRANSFER_TTL_SEC = 72 * 60 * 60; // 72 hours
+export const DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
+export const DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS = 60_000;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -42,6 +45,25 @@ const envSchema = z.object({
     .positive()
     .max(Number.MAX_SAFE_INTEGER)
     .default(DEFAULT_MAX_STORAGE_BYTES),
+  DIRECT_TRANSFER_TTL_SEC: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(365 * 24 * 60 * 60)
+    .default(DEFAULT_DIRECT_TRANSFER_TTL_SEC),
+  DIRECT_TRANSFER_MAX_STORAGE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES),
+  DIRECT_TRANSFER_CLEANUP_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(24 * 60 * 60 * 1000)
+    .default(DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS),
+  FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
   WEB_DIST_DIR: z.string().optional().default('../web/dist'),
   AUTH_TIMESTAMP_WINDOW_SEC: z.coerce.number().int().positive().default(60),
   AUTH_NONCE_TTL_SEC: z.coerce.number().int().positive().default(180),
@@ -66,6 +88,10 @@ export interface AppConfig {
   sqlitePath: string;
   apkReleaseDir: string;
   maxStorageBytes: number;
+  directTransferTtlSec: number;
+  directTransferMaxStorageBytes: number;
+  directTransferCleanupIntervalMs: number;
+  fcmServiceAccountPath: string | null;
   webDistDir: string | null;
   authTimestampWindowSec: number;
   authNonceTtlSec: number;
@@ -96,6 +122,10 @@ export function loadConfig(
     parsed.WEB_DIST_DIR && parsed.WEB_DIST_DIR.trim().length > 0
       ? path.resolve(baseDir, parsed.WEB_DIST_DIR)
       : null;
+  const fcmServiceAccountPath =
+    parsed.FCM_SERVICE_ACCOUNT_PATH && parsed.FCM_SERVICE_ACCOUNT_PATH.trim().length > 0
+      ? path.resolve(baseDir, parsed.FCM_SERVICE_ACCOUNT_PATH.trim())
+      : null;
 
   const authNonceTtlSec = Math.max(
     parsed.AUTH_NONCE_TTL_SEC,
@@ -112,6 +142,10 @@ export function loadConfig(
     sqlitePath,
     apkReleaseDir,
     maxStorageBytes: parsed.MAX_STORAGE_BYTES,
+    directTransferTtlSec: parsed.DIRECT_TRANSFER_TTL_SEC,
+    directTransferMaxStorageBytes: parsed.DIRECT_TRANSFER_MAX_STORAGE_BYTES,
+    directTransferCleanupIntervalMs: parsed.DIRECT_TRANSFER_CLEANUP_INTERVAL_MS,
+    fcmServiceAccountPath,
     webDistDir,
     authTimestampWindowSec: parsed.AUTH_TIMESTAMP_WINDOW_SEC,
     authNonceTtlSec,

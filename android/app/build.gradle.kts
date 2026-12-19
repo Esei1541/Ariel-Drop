@@ -64,9 +64,14 @@ val configuredDefaultServerUrl = (
     ).trim().trimEnd('/')
 val hasConfiguredDefaultServerUrl = configuredDefaultServerUrl.isNotEmpty()
 
-val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 8
+val hasGoogleServicesJson = file("google-services.json").isFile
+if (hasGoogleServicesJson) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 9
 val configuredVersionName = providers.gradleProperty("arielVersionName").orNull
-    ?.takeIf { it.isNotBlank() } ?: "1.6.1"
+    ?.takeIf { it.isNotBlank() } ?: "1.7.0"
 
 android {
     namespace = "com.arieldrop.app"
@@ -87,6 +92,11 @@ android {
             "boolean",
             "HAS_DEFAULT_SERVER_URL",
             hasConfiguredDefaultServerUrl.toString(),
+        )
+        buildConfigField(
+            "boolean",
+            "HAS_FIREBASE_CONFIG",
+            hasGoogleServicesJson.toString(),
         )
     }
 
@@ -162,6 +172,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.fragment)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

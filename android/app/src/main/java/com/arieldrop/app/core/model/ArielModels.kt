@@ -22,6 +22,8 @@ data class PublicDeviceDto(
     val approvedAt: Long? = null,
     val revokedAt: Long? = null,
     val lastUsedAt: Long? = null,
+    val directReceiveEnabled: Boolean = false,
+    val hasFcmToken: Boolean = false,
 )
 
 @Serializable
@@ -134,6 +136,145 @@ data class AppUpdateCheckResponse(
     val available: Boolean,
     val release: AppReleaseDto? = null,
 )
+
+@Serializable
+enum class DirectTransferStatus {
+    PENDING,
+    RECEIVED,
+    REJECTED,
+    EXPIRED,
+}
+
+@Serializable
+data class DirectTransferFileDto(
+    val id: String,
+    val transferId: String,
+    val originalName: String,
+    val mimeType: String,
+    val size: Long,
+    val sha256: String,
+    val hasThumbnail: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long = 0L,
+    val downloadUrl: String = "",
+    val thumbnailUrl: String? = null,
+    val previewUrl: String? = null,
+) {
+    fun toFileDto(): FileDto = FileDto(
+        id = id,
+        bundleId = transferId,
+        originalName = originalName,
+        mimeType = mimeType,
+        size = size,
+        sha256 = sha256,
+        hasThumbnail = hasThumbnail,
+        width = width,
+        height = height,
+        sortOrder = sortOrder,
+        createdAt = createdAt,
+        downloadUrl = downloadUrl,
+        thumbnailUrl = thumbnailUrl,
+        previewUrl = previewUrl,
+    )
+}
+
+@Serializable
+data class DirectTransferDto(
+    val id: String,
+    val senderDeviceId: String? = null,
+    val senderName: String,
+    val targetDeviceId: String,
+    val targetDeviceName: String = "",
+    val status: DirectTransferStatus = DirectTransferStatus.PENDING,
+    val totalSize: Long,
+    val fileCount: Int,
+    val createdAt: Long,
+    val expiresAt: Long,
+    val completedAt: Long? = null,
+    val files: List<DirectTransferFileDto> = emptyList(),
+)
+
+@Serializable
+data class DirectTransferTargetDto(
+    val id: String,
+    val name: String,
+    val model: String? = null,
+    val directReceiveEnabled: Boolean = false,
+    val hasFcmToken: Boolean = false,
+    val lastUsedAt: Long? = null,
+)
+
+@Serializable
+data class DirectTransferTargetsResponse(
+    val items: List<DirectTransferTargetDto> = emptyList(),
+)
+
+@Serializable
+data class DirectStorageStatsDto(
+    val usedBytes: Long,
+    val maxBytes: Long,
+    val availableBytes: Long,
+    val pendingCount: Int,
+    val ttlSec: Long,
+)
+
+@Serializable
+data class CreateDirectTransferResponse(
+    val transfer: DirectTransferDto,
+    val pushStatus: String,
+    val directStorage: DirectStorageStatsDto,
+)
+
+@Serializable
+data class PendingDirectTransfersResponse(
+    val items: List<DirectTransferDto> = emptyList(),
+)
+
+@Serializable
+data class DirectTransferDetailResponse(
+    val transfer: DirectTransferDto,
+)
+
+@Serializable
+data class VerifiedFileHash(
+    val fileId: String,
+    val sha256: String,
+)
+
+@Serializable
+data class AckDirectTransferRequest(
+    val verifiedFiles: List<VerifiedFileHash>,
+)
+
+@Serializable
+data class DirectTransferActionResponse(
+    val status: DirectTransferStatus,
+    val alreadyCompleted: Boolean = false,
+)
+
+data class DownloadedCacheFile(
+    val file: java.io.File,
+    val sha256: String,
+    val sizeBytes: Long,
+)
+
+fun formatWithKoreanRo(name: String): String {
+    val trimmed = name.trim().ifEmpty { "기기" }
+    val last = trimmed.last()
+    val code = last.code
+    if (code in 0xAC00..0xD7A3) {
+        val jong = (code - 0xAC00) % 28
+        return if (jong == 0 || jong == 8) "${trimmed}로" else "${trimmed}으로"
+    }
+    if (Regex("[036mnMN]$").containsMatchIn(trimmed) ||
+        Regex("(phone|tab|book|mac)$", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)
+    ) {
+        return "${trimmed}으로"
+    }
+    return "${trimmed}로"
+}
 
 @Serializable
 data class ApiErrorDto(

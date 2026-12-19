@@ -394,7 +394,7 @@ fun ImageLightboxDialog(
     downloadEnabled: Boolean,
     loadPreview: suspend (FileDto) -> ByteArray?,
     loadThumbnail: suspend (String) -> ByteArray?,
-    onDownload: (FileDto) -> Unit,
+    onDownload: ((FileDto) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     if (files.isEmpty()) return
@@ -605,19 +605,21 @@ fun ImageLightboxDialog(
                         )
                     }
 
-                    ArielButton(
-                        text = "다운로드",
-                        onClick = { onDownload(currentFile) },
-                        style = ArielButtonStyle.ROYAL,
-                        enabled = downloadEnabled,
-                        leadingIcon = {
-                            ArielDownloadIcon(
-                                color = ArielColors.RoyalText,
-                                modifier = Modifier.testTag("lightbox_download_icon"),
-                            )
-                        },
-                        modifier = Modifier.testTag("lightbox_save_button"),
-                    )
+                    if (onDownload != null) {
+                        ArielButton(
+                            text = "다운로드",
+                            onClick = { onDownload(currentFile) },
+                            style = ArielButtonStyle.ROYAL,
+                            enabled = downloadEnabled,
+                            leadingIcon = {
+                                ArielDownloadIcon(
+                                    color = ArielColors.RoyalText,
+                                    modifier = Modifier.testTag("lightbox_download_icon"),
+                                )
+                            },
+                            modifier = Modifier.testTag("lightbox_save_button"),
+                        )
+                    }
                 }
             }
         }
@@ -706,7 +708,7 @@ internal fun UploadDraftLightboxDialog(
     drafts: List<UploadFileDraft>,
     initialIndex: Int,
     removeEnabled: Boolean,
-    onRemove: (UploadFileDraft) -> Unit,
+    onRemove: ((UploadFileDraft) -> Unit)?,
     onDismiss: () -> Unit,
     loadThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
     loadMedia: suspend (UploadFileDraft) -> LightboxMedia?,
@@ -893,13 +895,15 @@ internal fun UploadDraftLightboxDialog(
                         )
                     }
 
-                    ArielButton(
-                        text = "목록에서 제거",
-                        onClick = { onRemove(currentDraft) },
-                        style = ArielButtonStyle.ROSE_SOLID,
-                        enabled = removeEnabled,
-                        modifier = Modifier.testTag("upload_lightbox_remove_button"),
-                    )
+                    if (onRemove != null) {
+                        ArielButton(
+                            text = "목록에서 제거",
+                            onClick = { onRemove(currentDraft) },
+                            style = ArielButtonStyle.ROSE_SOLID,
+                            enabled = removeEnabled,
+                            modifier = Modifier.testTag("upload_lightbox_remove_button"),
+                        )
+                    }
                 }
             }
         }

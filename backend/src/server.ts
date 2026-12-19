@@ -9,15 +9,22 @@ import { NonceStore } from './auth/nonceStore.js';
 import type { AppConfig } from './config.js';
 import { ArielDatabase } from './db/database.js';
 import { AppError } from './errors.js';
+import { DirectEventHub } from './push/directEventHub.js';
+import { FcmHttpV1Sender, type FcmSender } from './push/fcmSender.js';
 import { registerAdminRoutes } from './routes/adminRoutes.js';
 import { registerDeviceRoutes } from './routes/deviceRoutes.js';
+import { registerDirectTransferRoutes } from './routes/directTransferRoutes.js';
 import { registerSharedRoutes } from './routes/sharedRoutes.js';
+import { DirectTransferStorageService } from './storage/directTransferStorage.js';
 import { StorageService } from './storage/storageService.js';
 
 export interface ArielDropServer {
   config: AppConfig;
   db: ArielDatabase;
   storage: StorageService;
+  directStorage: DirectTransferStorageService;
+  fcmSender: FcmSender;
+  eventHub: DirectEventHub;
   nonceStore: NonceStore;
   deviceMeNonceStore: NonceStore;
   internalApp: FastifyInstance;
@@ -68,7 +75,7 @@ function multipartOptions(config: AppConfig) {
   return {
     defParamCharset: 'utf8',
     limits: {
-      fileSize: config.maxStorageBytes,
+      fileSize: Math.max(config.maxStorageBytes, config.directTransferMaxStorageBytes),
       files: Infinity,
       // @fastify/multipart defaults this to 1000, which would cap the file count.
       parts: Infinity,
@@ -97,14 +104,23 @@ function isDirectory(dir: string): boolean {
 
 export async function createArielDropServer(
   config: AppConfig,
-  options?: { nowProvider?: () => number },
+  options?: { nowProvider?: () => number; fcmSender?: FcmSender },
 ): Promise<ArielDropServer> {
   const nowProvider = options?.nowProvider;
   const db = new ArielDatabase(config.sqlitePath);
   const apps: FastifyInstance[] = [];
+  let cleanupTimer: NodeJS.Timeout | null = null;
+  const eventHub = new DirectEventHub();
 
   try {
     const storage = new StorageService(config, db);
+    const directStorage = new DirectTransferStorageService(config, db, { nowProvider });
+    const fcmSender =
+      options?.fcmSender ??
+      new FcmHttpV1Sender({
+        serviceAccountPath: config.fcmServiceAccountPath,
+        nowProvider,
+      });
     const nonceStore = new NonceStore({ ttlSec: config.authNonceTtlSec, nowProvider });
     // Separate replay store for /api/v1/devices/me so unapproved PENDING devices
     // cannot contend for capacity with APPROVED devices on shared endpoints.
@@ -112,6 +128,15 @@ export async function createArielDropServer(
 
     await storage.ensureDirectories();
     await storage.cleanupOrphansOnStartup();
+    await directStorage.ensureDirectories();
+    await directStorage.cleanupOrphansOnStartup();
+
+    if (config.directTransferCleanupIntervalMs > 0) {
+      cleanupTimer = setInterval(() => {
+        void directStorage.purgeExpired().catch(() => {});
+      }, config.directTransferCleanupIntervalMs);
+      cleanupTimer.unref();
+    }
 
     const trustProxy = resolveFastifyTrustProxy(config.trustProxy);
 
@@ -125,9 +150,17 @@ export async function createArielDropServer(
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
       await registerSharedRoutes(scope, { db, storage, config });
+      await registerDirectTransferRoutes(scope, {
+        db,
+        directStorage,
+        fcmSender,
+        eventHub,
+        config,
+        nowProvider,
+      });
     });
     await internalApp.register(async (scope) => {
-      await registerAdminRoutes(scope, { db });
+      await registerAdminRoutes(scope, { db, directStorage, eventHub });
     });
 
     const { webDistDir } = config;
@@ -177,6 +210,14 @@ export async function createArielDropServer(
         createDeviceAuthPreHandler({ db, nonceStore, config, allowPending: false, nowProvider }),
       );
       await registerSharedRoutes(protectedApp, { db, storage, config });
+      await registerDirectTransferRoutes(protectedApp, {
+        db,
+        directStorage,
+        fcmSender,
+        eventHub,
+        config,
+        nowProvider,
+      });
     });
 
     let stopping: Promise<void> | null = null;
@@ -184,6 +225,11 @@ export async function createArielDropServer(
     const stop = (): Promise<void> => {
       stopping ??= (async () => {
         try {
+          if (cleanupTimer !== null) {
+            clearInterval(cleanupTimer);
+            cleanupTimer = null;
+          }
+          eventHub.closeAll();
           await Promise.all([internalApp.close(), externalApp.close()]);
         } finally {
           db.close();
@@ -209,8 +255,23 @@ export async function createArielDropServer(
       }
     };
 
-    return { config, db, storage, nonceStore, deviceMeNonceStore, internalApp, externalApp, start, stop };
+    return {
+      config,
+      db,
+      storage,
+      directStorage,
+      fcmSender,
+      eventHub,
+      nonceStore,
+      deviceMeNonceStore,
+      internalApp,
+      externalApp,
+      start,
+      stop,
+    };
   } catch (err) {
+    if (cleanupTimer !== null) clearInterval(cleanupTimer);
+    eventHub.closeAll();
     await Promise.allSettled(apps.map((app) => app.close()));
     db.close();
     throw err;

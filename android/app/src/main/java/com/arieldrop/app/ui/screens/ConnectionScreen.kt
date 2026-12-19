@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,14 +41,12 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.ui.components.ArielChevronDownIcon
 import com.arieldrop.app.ui.components.indicatorColor
 import com.arieldrop.app.ui.components.label
-import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.frostedPanel
-import java.util.Locale
 
 @Composable
 fun ConnectionScreen(
@@ -163,6 +160,7 @@ fun ConnectionScreen(
                             onClick = { onIntent(ArielIntent.RenameDevice) },
                             style = ArielButtonStyle.ROYAL,
                             enabled = canRename,
+                            singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("connection_rename_button"),
@@ -173,6 +171,7 @@ fun ConnectionScreen(
                             onClick = { onIntent(ArielIntent.RegisterDevice) },
                             style = ArielButtonStyle.ROYAL,
                             enabled = !busy && !revokedHere,
+                            singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("connection_register_button"),
@@ -182,6 +181,7 @@ fun ConnectionScreen(
                         text = if (state.isRefreshing) "확인 중" else "상태 새로고침",
                         onClick = { onIntent(ArielIntent.RefreshConnection) },
                         enabled = !busy,
+                        singleLine = true,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("connection_refresh_button"),
@@ -263,13 +263,6 @@ fun ConnectionScreen(
                     )
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
-            AppUpdateCard(
-                update = state.appUpdate,
-                canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
-                onIntent = onIntent,
-            )
         }
     }
 
@@ -299,153 +292,6 @@ fun ConnectionScreen(
             },
         )
     }
-}
-
-@Composable
-private fun AppUpdateCard(
-    update: AppUpdateUiState,
-    canCheck: Boolean,
-    onIntent: (ArielIntent) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .testTag("connection_update_card")
-            .fillMaxWidth()
-            .frostedPanel()
-            .padding(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "앱 업데이트",
-                color = ArielColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "현재 v${update.currentVersionName} (${update.currentVersionCode})",
-                color = ArielColors.TextSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.testTag("connection_current_version"),
-            )
-        }
-
-        val release = update.availableRelease
-        if (release != null && update.hasUpdate) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "최신 버전 v${release.versionName} (${release.versionCode}, ${formatApkSize(release.size)})",
-                color = ArielColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.testTag("connection_update_latest"),
-            )
-            if (!release.changelog.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = release.changelog,
-                    color = ArielColors.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.testTag("connection_update_changelog"),
-                )
-            }
-        }
-
-        if (update.isDownloading) {
-            Spacer(Modifier.height(10.dp))
-            val progress = update.downloadProgress
-            if (progress != null && progress.totalBytes > 0L) {
-                val pct = ((progress.bytesTransferred * 100L) / progress.totalBytes).coerceIn(0L, 100L)
-                LinearProgressIndicator(
-                    progress = { (progress.bytesTransferred.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = ArielColors.RoyalEnd,
-                    trackColor = ArielColors.CardBorder,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "다운로드 중 $pct% (${formatApkSize(progress.bytesTransferred)} / ${formatApkSize(progress.totalBytes)})",
-                    color = ArielColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
-            } else {
-                ArielIndeterminateBar(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                )
-            }
-        }
-
-        update.errorMessage?.let { message ->
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = message,
-                color = ArielColors.RoseDeep,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.testTag("connection_update_error"),
-            )
-        } ?: update.statusMessage?.let { message ->
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = message,
-                color = ArielColors.TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.testTag("connection_update_status"),
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (update.isDownloading) {
-                ArielButton(
-                    text = "다운로드 취소",
-                    onClick = { onIntent(ArielIntent.CancelAppUpdate) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("connection_update_cancel_button"),
-                )
-            } else {
-                ArielButton(
-                    text = if (update.isChecking) "확인 중" else "업데이트 확인",
-                    onClick = { onIntent(ArielIntent.CheckForAppUpdate) },
-                    enabled = canCheck && !update.isChecking,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("connection_update_check_button"),
-                )
-                if (release != null && update.hasUpdate) {
-                    val ready = update.readyVersionCode == release.versionCode && update.readyApkPath != null
-                    ArielButton(
-                        text = if (ready) "설치하기" else "업데이트 설치",
-                        onClick = { onIntent(ArielIntent.StartAppUpdate) },
-                        style = ArielButtonStyle.ROYAL,
-                        enabled = canCheck && !update.isChecking,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("connection_update_install_button"),
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun formatApkSize(bytes: Long): String {
-    if (bytes < 1024L) return "${bytes}B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1fKB", kb)
-    val mb = kb / 1024.0
-    return String.format(Locale.US, "%.1fMB", mb)
 }
 
 @Composable

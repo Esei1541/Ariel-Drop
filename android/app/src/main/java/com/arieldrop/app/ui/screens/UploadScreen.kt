@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,6 +83,7 @@ import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.ui.components.ArielCloseIcon
 import com.arieldrop.app.ui.components.ArielFileKindIcon
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
+import com.arieldrop.app.ui.components.dynamicHorizontalEdgeFade
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
@@ -251,10 +253,13 @@ fun UploadScreen(
                                     )
                                 }
                             }
+                            val railState = rememberLazyListState()
                             LazyRow(
+                                state = railState,
                                 modifier = Modifier
                                     .testTag("upload_file_rail")
-                                    .fillMaxWidth(),
+                                    .fillMaxWidth()
+                                    .dynamicHorizontalEdgeFade(railState),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 itemsIndexed(
@@ -464,62 +469,17 @@ fun UploadScreen(
     }
 
     if (showPickerSheet && !state.isUploading) {
-        ModalBottomSheet(
-            onDismissRequest = { showPickerSheet = false },
-            containerColor = Color(0xFFFFFEFB),
-            dragHandle = {
-                BottomSheetDefaults.DragHandle(color = ArielColors.CardBorder)
+        UploadPickerBottomSheet(
+            onDismiss = { showPickerSheet = false },
+            onPickFiles = {
+                showPickerSheet = false
+                onIntent(ArielIntent.PickFiles)
             },
-        ) {
-            Column(
-                modifier = Modifier
-                    .testTag("upload_picker_sheet")
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "어떤 파일을 올릴래요?",
-                    color = ArielColors.TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("upload_sheet_title"),
-                )
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    UploadSheetMenuTile(
-                        title = "파일",
-                        caption = "FILES",
-                        royal = true,
-                        mimeIcon = "application/octet-stream",
-                        onClick = {
-                            showPickerSheet = false
-                            onIntent(ArielIntent.PickFiles)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("upload_sheet_file_card"),
-                    )
-                    UploadSheetMenuTile(
-                        title = "사진",
-                        caption = "PHOTOS",
-                        royal = false,
-                        mimeIcon = "image/*",
-                        onClick = {
-                            showPickerSheet = false
-                            onIntent(ArielIntent.PickMedia)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("upload_sheet_photo_card"),
-                    )
-                }
-            }
-        }
+            onPickMedia = {
+                showPickerSheet = false
+                onIntent(ArielIntent.PickMedia)
+            },
+        )
     }
 
     val activePreviewUri = previewUri
@@ -548,16 +508,76 @@ fun UploadScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EmptyUploadFilePlaceholder(
+internal fun UploadPickerBottomSheet(
+    onDismiss: () -> Unit,
+    onPickFiles: () -> Unit,
+    onPickMedia: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFFFFFEFB),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = ArielColors.CardBorder)
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .testTag("upload_picker_sheet")
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = "어떤 파일을 올릴래요?",
+                color = ArielColors.TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("upload_sheet_title"),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                UploadSheetMenuTile(
+                    title = "파일",
+                    caption = "FILES",
+                    royal = true,
+                    mimeIcon = "application/octet-stream",
+                    onClick = onPickFiles,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("upload_sheet_file_card"),
+                )
+                UploadSheetMenuTile(
+                    title = "사진",
+                    caption = "PHOTOS",
+                    royal = false,
+                    mimeIcon = "image/*",
+                    onClick = onPickMedia,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("upload_sheet_photo_card"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EmptyUploadFilePlaceholder(
     enabled: Boolean,
     onClick: () -> Unit,
+    tagPrefix: String = "upload",
 ) {
     val shape = RoundedCornerShape(16.dp)
     val dashColor = Color(0x94CEA24E)
     Box(
         modifier = Modifier
-            .testTag("upload_empty_file_placeholder")
+            .testTag("${tagPrefix}_empty_file_placeholder")
             .fillMaxWidth()
             .height(136.dp)
             .clip(shape)
@@ -611,13 +631,14 @@ private fun EmptyUploadFilePlaceholder(
 }
 
 @Composable
-private fun UploadDraftFileBlock(
+internal fun UploadDraftFileBlock(
     index: Int,
     draft: UploadFileDraft,
     enabled: Boolean,
     onPreview: (() -> Unit)?,
-    onRemove: () -> Unit,
+    onRemove: (() -> Unit)?,
     loadThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
+    tagPrefix: String = "upload",
 ) {
     val isImage = draft.isPreviewableImage()
     val bitmap by produceState<ImageBitmap?>(initialValue = null, draft.uriString, isImage) {
@@ -629,7 +650,7 @@ private fun UploadDraftFileBlock(
     val shape = RoundedCornerShape(16.dp)
     val previewModifier = if (onPreview != null) {
         Modifier
-            .testTag("upload_file_preview_$index")
+            .testTag("${tagPrefix}_file_preview_$index")
             .clickable(role = Role.Button, onClick = onPreview)
     } else {
         Modifier
@@ -638,7 +659,7 @@ private fun UploadDraftFileBlock(
     val thumb = bitmap
     Box(
         modifier = Modifier
-            .testTag("upload_file_block_$index")
+            .testTag("${tagPrefix}_file_block_$index")
             .size(136.dp),
     ) {
         if (isImage && thumb != null) {
@@ -693,12 +714,14 @@ private fun UploadDraftFileBlock(
                             )
                         }
                     }
-                    CompactBlockRemoveButton(
-                        fileName = draft.displayName,
-                        enabled = enabled,
-                        onClick = onRemove,
-                        modifier = Modifier.testTag("upload_remove_$index"),
-                    )
+                    if (onRemove != null) {
+                        CompactBlockRemoveButton(
+                            fileName = draft.displayName,
+                            enabled = enabled,
+                            onClick = onRemove,
+                            modifier = Modifier.testTag("${tagPrefix}_remove_$index"),
+                        )
+                    }
                 }
             }
         } else {
@@ -767,7 +790,7 @@ private fun UploadDraftFileBlock(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                modifier = Modifier.testTag("upload_file_ext_$index"),
+                                modifier = Modifier.testTag("${tagPrefix}_file_ext_$index"),
                             )
                         }
                     }
@@ -804,14 +827,16 @@ private fun UploadDraftFileBlock(
                                 .weight(1f)
                                 .padding(bottom = 6.dp, end = 4.dp),
                         )
-                        CompactBlockRemoveButton(
-                            fileName = draft.displayName,
-                            enabled = enabled,
-                            onClick = onRemove,
-                            modifier = Modifier
-                                .offset(x = 4.dp, y = 4.dp)
-                                .testTag("upload_remove_$index"),
-                        )
+                        if (onRemove != null) {
+                            CompactBlockRemoveButton(
+                                fileName = draft.displayName,
+                                enabled = enabled,
+                                onClick = onRemove,
+                                modifier = Modifier
+                                    .offset(x = 4.dp, y = 4.dp)
+                                    .testTag("${tagPrefix}_remove_$index"),
+                            )
+                        }
                     }
                 }
             }

@@ -5,9 +5,15 @@ import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CreateDirectTransferResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectStorageStatsDto
+import com.arieldrop.app.core.model.DirectTransferActionResponse
+import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferTargetDto
+import com.arieldrop.app.core.model.DownloadedCacheFile
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
@@ -18,6 +24,7 @@ import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.model.VerifiedFileHash
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDateTime
@@ -40,6 +47,21 @@ interface DevicePreferencesStore {
     fun getPendingAppUpdateInstall(): PendingAppUpdateInstall? = null
     fun savePendingAppUpdateInstall(pending: PendingAppUpdateInstall) = Unit
     fun clearPendingAppUpdateInstall() = Unit
+
+    fun isDirectReceiveEnabled(): Boolean = false
+    fun setDirectReceiveEnabled(enabled: Boolean) = Unit
+    fun getDirectReceiveTreeUri(): String? = null
+    fun getDirectReceiveFolderLabel(): String? = null
+    fun setDirectReceiveFolder(treeUri: String?, label: String?) = Unit
+    fun getLastSyncedFcmToken(serverUrl: String): String? = null
+    fun setLastSyncedFcmToken(serverUrl: String, token: String?) = Unit
+    fun getLastSyncedDirectReceiveEnabled(serverUrl: String): Boolean? = null
+    fun setLastSyncedDirectReceiveEnabled(serverUrl: String, enabled: Boolean?) = Unit
+    fun getPendingAckVerifiedFiles(transferId: String): List<VerifiedFileHash>? = null
+    fun savePendingAckVerifiedFiles(transferId: String, files: List<VerifiedFileHash>) = Unit
+    fun getPendingAckSenderName(transferId: String): String? = null
+    fun savePendingAckSenderName(transferId: String, senderName: String) = Unit
+    fun clearPendingAck(transferId: String) = Unit
 }
 
 interface UploadSourceReader {
@@ -73,6 +95,83 @@ interface ArielBackendClient {
         deviceId: String,
         deviceName: String,
     ): PublicDeviceDto = throw UnsupportedOperationException("Device rename is not configured")
+
+    suspend fun updateDevicePreferences(
+        serverUrl: String,
+        deviceId: String,
+        name: String? = null,
+        directReceiveEnabled: Boolean? = null,
+        fcmToken: String? = null,
+        includeFcmToken: Boolean = false,
+    ): PublicDeviceDto = throw UnsupportedOperationException("Device preference update is not configured")
+
+    suspend fun listDirectTransferTargets(
+        serverUrl: String,
+        deviceId: String,
+    ): List<DirectTransferTargetDto> = emptyList()
+
+    suspend fun getDirectStorageStats(
+        serverUrl: String,
+        deviceId: String,
+    ): DirectStorageStatsDto = DirectStorageStatsDto(0L, 10L * 1024L * 1024L * 1024L, 10L * 1024L * 1024L * 1024L, 0, 259_200L)
+
+    suspend fun createDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        targetDeviceId: String,
+        files: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit,
+    ): CreateDirectTransferResponse = throw UnsupportedOperationException("Direct transfer upload is not configured")
+
+    suspend fun listPendingDirectTransfers(
+        serverUrl: String,
+        deviceId: String,
+    ): List<DirectTransferDto> = emptyList()
+
+    suspend fun getDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+    ): DirectTransferDto = throw UnsupportedOperationException("Direct transfer fetch is not configured")
+
+    suspend fun downloadDirectTransferFileToCache(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+        expectedSize: Long,
+        destinationFile: File,
+        onProgress: (Long) -> Unit = {},
+    ): DownloadedCacheFile = throw UnsupportedOperationException("Direct transfer file download is not configured")
+
+    suspend fun fetchDirectThumbnailBytes(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+    ): ByteArray? = null
+
+    suspend fun fetchDirectPreviewBytes(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+        maxBytes: Long = DEFAULT_PREVIEW_MAX_BYTES,
+    ): ByteArray? = null
+
+    suspend fun ackDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        verifiedFiles: List<VerifiedFileHash>,
+    ): DirectTransferActionResponse = throw UnsupportedOperationException("Direct transfer ack is not configured")
+
+    suspend fun rejectDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+    ): DirectTransferActionResponse = throw UnsupportedOperationException("Direct transfer reject is not configured")
 
     suspend fun probeExternalListener(serverUrl: String): Boolean = false
 
@@ -187,6 +286,22 @@ interface DialogueEnginePort {
     fun fallbackLine(expr: ArielExpression, text: String): DialogueLine = DialogueLine(expr, text)
 }
 
+interface FcmTokenProvider {
+    suspend fun getToken(): String?
+}
+
+object NoOpFcmTokenProvider : FcmTokenProvider {
+    override suspend fun getToken(): String? = null
+}
+
+interface DirectTransferWorkScheduler {
+    fun enqueueAutoReceive(transferId: String) = Unit
+    fun hasValidDirectReceiveFolder(treeUri: String?): Boolean = !treeUri.isNullOrBlank()
+    fun cancelIncomingNotification(transferId: String) = Unit
+}
+
+object NoOpDirectTransferWorkScheduler : DirectTransferWorkScheduler
+
 data class ArielAppDependencies(
     val keyStore: DeviceKeyStore,
     val preferencesStore: DevicePreferencesStore,
@@ -195,6 +310,8 @@ data class ArielAppDependencies(
     val uploadSourceReader: UploadSourceReader,
     val downloadDestination: DownloadDestination,
     val appUpdateInstaller: AppUpdateInstaller = NoOpAppUpdateInstaller,
+    val fcmTokenProvider: FcmTokenProvider = NoOpFcmTokenProvider,
+    val directTransferScheduler: DirectTransferWorkScheduler = NoOpDirectTransferWorkScheduler,
 )
 
 object ArielDependenciesRegistry {

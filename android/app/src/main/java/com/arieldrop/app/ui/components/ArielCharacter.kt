@@ -47,14 +47,23 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
+enum class DirectPushMood(val assetFileName: String) {
+    COMPOSE("ariel_direct_push_m.webp"),
+    SUCCESS("ariel_direct_push_success_m.webp"),
+    FAILED("ariel_direct_push_failed_m.webp"),
+}
+
 object ArielCharacterAssets {
     private val cache = ConcurrentHashMap<String, ImageBitmap>()
 
     fun standingPath(expr: ArielExpression): String =
-        "character/standing/ariel_standing_${expr.assetSuffix}.png"
+        "character/standing/ariel_standing_${expr.assetSuffix}.webp"
 
     fun portraitPath(expr: ArielExpression): String =
         "character/portraits/ariel_portrait_${expr.assetSuffix}.png"
+
+    fun directPushMobilePath(mood: DirectPushMood): String =
+        "character/direct/${mood.assetFileName}"
 
     fun load(context: Context, path: String): ImageBitmap? {
         cache[path]?.let { return it }

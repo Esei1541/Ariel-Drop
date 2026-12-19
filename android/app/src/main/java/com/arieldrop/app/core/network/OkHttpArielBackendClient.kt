@@ -5,14 +5,24 @@ import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.UploadSourceReader
 import com.arieldrop.app.core.crypto.RequestSigner
+import com.arieldrop.app.core.model.AckDirectTransferRequest
 import com.arieldrop.app.core.model.ApiErrorEnvelope
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CreateDirectTransferResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceMeResponse
+import com.arieldrop.app.core.model.DirectStorageStatsDto
+import com.arieldrop.app.core.model.DirectTransferActionResponse
+import com.arieldrop.app.core.model.DirectTransferDetailResponse
+import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferTargetDto
+import com.arieldrop.app.core.model.DirectTransferTargetsResponse
+import com.arieldrop.app.core.model.DownloadedCacheFile
 import com.arieldrop.app.core.model.HealthzResponse
+import com.arieldrop.app.core.model.PendingDirectTransfersResponse
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.RegisterDeviceRequest
 import com.arieldrop.app.core.model.RegisterDeviceResponse
@@ -23,6 +33,7 @@ import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UpdateDeviceNameRequest
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.model.VerifiedFileHash
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -38,6 +49,9 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -248,15 +262,262 @@ class OkHttpArielBackendClient(
         serverUrl: String,
         deviceId: String,
         deviceName: String,
+    ): PublicDeviceDto = updateDevicePreferences(
+        serverUrl = serverUrl,
+        deviceId = deviceId,
+        name = deviceName,
+    )
+
+    override suspend fun updateDevicePreferences(
+        serverUrl: String,
+        deviceId: String,
+        name: String?,
+        directReceiveEnabled: Boolean?,
+        fcmToken: String?,
+        includeFcmToken: Boolean,
     ): PublicDeviceDto {
-        val payload = apiJson.encodeToString(
-            UpdateDeviceNameRequest.serializer(),
-            UpdateDeviceNameRequest(name = deviceName),
-        )
+        val bodyObject = buildJsonObject {
+            if (name != null) put("name", JsonPrimitive(name))
+            if (directReceiveEnabled != null) put("directReceiveEnabled", JsonPrimitive(directReceiveEnabled))
+            if (includeFcmToken) {
+                put("fcmToken", if (fcmToken == null) JsonNull else JsonPrimitive(fcmToken))
+            }
+        }
+        val payload = bodyObject.toString()
         val request = signedRequest(apiUrl(serverUrl, "devices", "me").build(), deviceId)
             .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         return requestJson(apiClient, request, DeviceMeResponse.serializer()).device
+    }
+
+    override suspend fun listDirectTransferTargets(
+        serverUrl: String,
+        deviceId: String,
+    ): List<DirectTransferTargetDto> {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", "targets").build(), deviceId)
+            .get()
+            .build()
+        return requestJson(apiClient, request, DirectTransferTargetsResponse.serializer()).items
+    }
+
+    override suspend fun getDirectStorageStats(
+        serverUrl: String,
+        deviceId: String,
+    ): DirectStorageStatsDto {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", "storage").build(), deviceId)
+            .get()
+            .build()
+        return requestJson(apiClient, request, DirectStorageStatsDto.serializer())
+    }
+
+    override suspend fun createDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        targetDeviceId: String,
+        files: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit,
+    ): CreateDirectTransferResponse {
+        val normalizedTarget = targetDeviceId.trim()
+        if (normalizedTarget.isEmpty()) {
+            throw ArielApiException(400, "TARGET_DEVICE_REQUIRED", "수신 기기를 선택해 주세요")
+        }
+        if (files.isEmpty()) {
+            throw ArielApiException(400, "EMPTY_DIRECT_TRANSFER", "전송할 파일을 한 개 이상 선택해 주세요")
+        }
+
+        val totalBytes = if (files.all { it.sizeBytes >= 0L }) files.sumOf { it.sizeBytes } else -1L
+        var transferred = 0L
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply {
+                addFormDataPart("targetDeviceId", normalizedTarget)
+                for (draft in files) {
+                    addFormDataPart(
+                        "files",
+                        multipartFilename(draft.displayName),
+                        CountingStreamRequestBody(
+                            draft = draft,
+                            sourceReader = sourceReader,
+                            onBytesWritten = { count ->
+                                transferred += count
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                            onComplete = {
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                        ),
+                    )
+                }
+            }
+            .build()
+
+        val request = signedRequest(
+            apiUrl(serverUrl, "direct-transfers").build(),
+            deviceId,
+            allowUnsignedMultipart = true,
+        ).post(multipart).build()
+        return requestJson(transferClient, request, CreateDirectTransferResponse.serializer())
+    }
+
+    override suspend fun listPendingDirectTransfers(
+        serverUrl: String,
+        deviceId: String,
+    ): List<DirectTransferDto> {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", "pending").build(), deviceId)
+            .get()
+            .build()
+        return requestJson(apiClient, request, PendingDirectTransfersResponse.serializer()).items
+    }
+
+    override suspend fun getDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+    ): DirectTransferDto {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", transferId).build(), deviceId)
+            .get()
+            .build()
+        return requestJson(apiClient, request, DirectTransferDetailResponse.serializer()).transfer
+    }
+
+    override suspend fun downloadDirectTransferFileToCache(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+        expectedSize: Long,
+        destinationFile: File,
+        onProgress: (Long) -> Unit,
+    ): DownloadedCacheFile {
+        val url = apiUrl(serverUrl, "direct-transfers", transferId, "files", fileId, "download").build()
+        val request = signedRequest(url, deviceId)
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+
+        return execute(transferClient, request) { response ->
+            if (!response.isSuccessful) throw response.toApiException()
+            val body = response.body ?: throw IOException("직접 전송 파일 응답이 비어 있습니다")
+            val parent = destinationFile.parentFile
+                ?: throw IOException("임시 캐시 경로를 확인할 수 없습니다")
+            if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                throw IOException("임시 캐시 폴더를 생성할 수 없습니다")
+            }
+
+            val partFile = File(parent, "${destinationFile.name}.part")
+            if (partFile.exists()) partFile.delete()
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalRead = 0L
+            try {
+                body.byteStream().use { input ->
+                    partFile.outputStream().use { output ->
+                        val buffer = ByteArray(COPY_CHUNK_SIZE)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            totalRead += read
+                            onProgress(totalRead)
+                        }
+                        output.flush()
+                    }
+                }
+                if (expectedSize >= 0L && totalRead != expectedSize) {
+                    throw IOException("직접 전송 파일 크기가 일치하지 않습니다 ($totalRead / $expectedSize)")
+                }
+                val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (destinationFile.exists() && !destinationFile.delete()) {
+                    throw IOException("기존 임시 캐시 파일을 교체할 수 없습니다")
+                }
+                if (!partFile.renameTo(destinationFile)) {
+                    partFile.copyTo(destinationFile, overwrite = true)
+                    partFile.delete()
+                }
+                DownloadedCacheFile(destinationFile, sha256, totalRead)
+            } catch (failure: Throwable) {
+                partFile.delete()
+                destinationFile.delete()
+                throw failure
+            }
+        }
+    }
+
+    override suspend fun fetchDirectThumbnailBytes(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+    ): ByteArray? {
+        val url = apiUrl(serverUrl, "direct-transfers", transferId, "files", fileId, "thumb").build()
+        val request = signedRequest(url, deviceId).get().build()
+        return execute(apiClient, request) { response ->
+            when {
+                response.code == 404 -> null
+                !response.isSuccessful -> throw response.toApiException()
+                else -> response.body?.bytes() ?: throw IOException("직접 전송 썸네일 응답이 비어 있습니다")
+            }
+        }
+    }
+
+    override suspend fun fetchDirectPreviewBytes(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        fileId: String,
+        maxBytes: Long,
+    ): ByteArray? {
+        return when (
+            val preview = fetchBoundedBytes(
+                url = apiUrl(serverUrl, "direct-transfers", transferId, "files", fileId, "preview").build(),
+                deviceId = deviceId,
+                maxBytes = maxBytes,
+            )
+        ) {
+            is BoundedFetchResult.Success -> preview.bytes
+            BoundedFetchResult.Rejected -> null
+            BoundedFetchResult.NotFound -> when (
+                val fallback = fetchBoundedBytes(
+                    url = apiUrl(serverUrl, "direct-transfers", transferId, "files", fileId, "download").build(),
+                    deviceId = deviceId,
+                    maxBytes = maxBytes,
+                )
+            ) {
+                is BoundedFetchResult.Success -> fallback.bytes
+                BoundedFetchResult.NotFound, BoundedFetchResult.Rejected -> null
+            }
+        }
+    }
+
+    override suspend fun ackDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+        verifiedFiles: List<VerifiedFileHash>,
+    ): DirectTransferActionResponse {
+        val payload = apiJson.encodeToString(
+            AckDirectTransferRequest.serializer(),
+            AckDirectTransferRequest(verifiedFiles = verifiedFiles),
+        )
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", transferId, "ack").build(), deviceId)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, DirectTransferActionResponse.serializer())
+    }
+
+    override suspend fun rejectDirectTransfer(
+        serverUrl: String,
+        deviceId: String,
+        transferId: String,
+    ): DirectTransferActionResponse {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", transferId, "reject").build(), deviceId)
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, DirectTransferActionResponse.serializer())
     }
 
     override suspend fun probeExternalListener(serverUrl: String): Boolean {

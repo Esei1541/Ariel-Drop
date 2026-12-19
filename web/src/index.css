@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: 'UhBeeHeeyom';
+  src: url('./assets/fonts/UhBeeHeeyom.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --ariel-text: #2e232b;
   --ariel-text-secondary: #6f5f6b;
@@ -7,6 +15,19 @@
   --ariel-rose: #d64e6d;
   --ariel-rose-strong: #c83e5d;
   --ariel-rose-bg: #fff1f4;
+  --pc-scale: 1;
+}
+
+@media (min-width: 1750px) {
+  :root {
+    --pc-scale: 1.08;
+  }
+}
+
+@media (min-width: 2200px) {
+  :root {
+    --pc-scale: 1.32;
+  }
 }
 
 html,
@@ -229,8 +250,13 @@ body {
   scrollbar-color: rgba(206, 162, 78, 0.45) transparent;
 }
 
+.ariel-block-rail::after {
+  content: '';
+  flex: 0 0 4px;
+}
+
 .ariel-block-rail::-webkit-scrollbar {
-  height: 6px;
+  height: 5px;
 }
 
 .ariel-block-rail::-webkit-scrollbar-track {
@@ -240,4 +266,58 @@ body {
 .ariel-block-rail::-webkit-scrollbar-thumb {
   background: rgba(206, 162, 78, 0.42);
   border-radius: 9999px;
+}
+
+.ariel-side-action-circle {
+  background: linear-gradient(180deg, rgba(46, 35, 43, 0.56) 0%, rgba(28, 20, 26, 0.68) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 243, 214, 0.48);
+  box-shadow:
+    0 6px 16px rgba(46, 35, 43, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.ariel-side-action-label {
+  text-shadow:
+    0 1px 4px rgba(255, 254, 250, 0.96),
+    0 0 8px rgba(255, 254, 250, 0.9);
+}
+
+.ariel-pc-rect-btn {
+  background: linear-gradient(155deg, rgba(255, 255, 253, 0.97) 0%, rgba(253, 246, 232, 0.95) 100%);
+  border: 1.25px solid rgba(206, 162, 78, 0.48);
+  box-shadow: 0 8px 22px rgba(150, 108, 36, 0.1);
+}
+
+.ariel-pc-rect-btn:hover {
+  transform: translateY(-2px);
+  border-color: rgba(197, 143, 46, 0.72);
+  box-shadow: 0 12px 26px rgba(150, 108, 36, 0.15);
+}
+
+.ariel-hand-font {
+  font-family: 'UhBeeHeeyom', 'Pretendard', sans-serif;
+  text-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 10px rgba(255, 252, 240, 0.85);
+}
+
+.ariel-thought-dot {
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #fffdf9 0%, #fff6e2 100%);
+  border: 2px solid rgba(206, 162, 78, 0.72);
+  box-shadow: 0 3px 8px rgba(158, 109, 23, 0.14);
+}
+
+.ariel-file-card-size {
+  width: 136px;
+  height: 136px;
+}
+
+@media (min-width: 768px) {
+  .ariel-file-card-size {
+    width: calc(196px * var(--pc-scale));
+    height: calc(196px * var(--pc-scale));
+  }
 }

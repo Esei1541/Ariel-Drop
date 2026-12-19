@@ -37,6 +37,10 @@ import androidx.lifecycle.viewModelScope
 import com.arieldrop.app.core.contracts.ArielAppDependencies
 import com.arieldrop.app.core.createArielCoreDependencies
 import com.arieldrop.app.core.contracts.ArielDependenciesRegistry
+import com.arieldrop.app.core.direct.DirectTransferNotifier
+import com.arieldrop.app.core.direct.DirectTransferSafHelper
+import com.arieldrop.app.core.direct.MediaStoreDirectFileSaver
+import com.arieldrop.app.core.direct.SafFolderDirectFileSaver
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.storage.SafDownloadDestination
 import com.arieldrop.app.core.update.AndroidAppUpdateInstaller
@@ -65,6 +69,37 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(GetMultipleMediaContentContract()) { uris ->
             val vm = viewModel ?: return@registerForActivityResult
             resolveDrafts(vm, uris) { vm.onIntent(ArielIntent.FilesPicked(it)) }
+        }
+
+    private val openDirectDocuments =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            val vm = viewModel ?: return@registerForActivityResult
+            resolveDrafts(vm, uris) { vm.onIntent(ArielIntent.DirectFilesPicked(it)) }
+        }
+
+    private val pickDirectVisualMedia =
+        registerForActivityResult(GetMultipleMediaContentContract()) { uris ->
+            val vm = viewModel ?: return@registerForActivityResult
+            resolveDrafts(vm, uris) { vm.onIntent(ArielIntent.DirectFilesPicked(it)) }
+        }
+
+    private val directReceiveFolderPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val vm = viewModel ?: return@registerForActivityResult
+            if (uri == null) {
+                vm.onIntent(ArielIntent.DirectReceiveFolderPicked(null, null))
+                return@registerForActivityResult
+            }
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+                .onFailure { Log.w(TAG, "Could not persist SAF tree URI permission", it) }
+            val label = DirectTransferSafHelper.resolveFolderLabel(applicationContext, uri)
+            vm.onIntent(ArielIntent.DirectReceiveFolderPicked(uri.toString(), label))
+        }
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel?.onIntent(ArielIntent.NotificationPermissionResult(granted))
         }
 
     private val storagePermission =
@@ -118,6 +153,17 @@ class MainActivity : ComponentActivity() {
                 safTreeDestinationFactory = { uriStr ->
                     SafDownloadDestination(appContext, Uri.parse(uriStr), isTree = true)
                 },
+                directReceiveCacheDir = appContext.cacheDir,
+                directReceiveFileSaverFactory = { isAuto, treeUriStr, folderLabel ->
+                    if (DirectTransferSafHelper.hasValidPersistedTreePermission(appContext, treeUriStr)) {
+                        SafFolderDirectFileSaver(appContext, Uri.parse(treeUriStr!!), folderLabel ?: "지정 폴더")
+                    } else if (!isAuto) {
+                        MediaStoreDirectFileSaver(dependencies.downloadDestination)
+                    } else {
+                        null
+                    }
+                },
+                needsNotificationPermission = { !DirectTransferNotifier.hasNotificationPermission(appContext) },
             ),
         )[ArielViewModel::class.java]
         viewModel = vm
@@ -129,6 +175,8 @@ class MainActivity : ComponentActivity() {
                 onIntent = vm::onIntent,
                 loadThumbnail = vm::loadThumbnail,
                 loadPreview = vm::loadPreviewImage,
+                loadDirectThumbnail = vm::loadDirectThumbnail,
+                loadDirectPreview = vm::loadDirectPreviewImage,
             )
         }
 
@@ -142,18 +190,11 @@ class MainActivity : ComponentActivity() {
                     when (effect) {
                         ArielEffect.OpenFilePicker -> openDocuments.launch(arrayOf("*/*"))
                         ArielEffect.OpenMediaPicker -> {
-                            val canHandle = GetMultipleMediaContentContract.hasMediaContentHandler(packageManager)
-                            if (canHandle) {
-                                try {
-                                    pickVisualMedia.launch(Unit)
-                                } catch (e: ActivityNotFoundException) {
-                                    Log.w(TAG, "Media chooser unavailable; falling back to OpenMultipleDocuments", e)
-                                    openDocuments.launch(MEDIA_MIME_TYPES)
-                                }
-                            } else {
-                                Log.w(TAG, "No ACTION_GET_CONTENT handler found; falling back to OpenMultipleDocuments")
-                                openDocuments.launch(MEDIA_MIME_TYPES)
-                            }
+                            launchMediaPicker(pickVisualMedia, openDocuments)
+                        }
+                        ArielEffect.OpenDirectFilePicker -> openDirectDocuments.launch(arrayOf("*/*"))
+                        ArielEffect.OpenDirectMediaPicker -> {
+                            launchMediaPicker(pickDirectVisualMedia, openDirectDocuments)
                         }
                         ArielEffect.RequestLegacyStoragePermission ->
                             storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -161,6 +202,13 @@ class MainActivity : ComponentActivity() {
                             safCreateDocument.launch(effect.suggestedName)
                         ArielEffect.LaunchSafOpenDocumentTree ->
                             safOpenTree.launch(null)
+                        ArielEffect.LaunchDirectReceiveFolderPicker ->
+                            directReceiveFolderPicker.launch(null)
+                        ArielEffect.RequestNotificationPermission -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
                         ArielEffect.RequestInstallPackagesPermission -> {
                             try {
                                 unknownSourcesSettings.launch(updateInstaller.createUnknownSourcesSettingsIntent())
@@ -184,13 +232,43 @@ class MainActivity : ComponentActivity() {
 
         val replayedFromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (savedInstanceState == null && !replayedFromHistory) {
-            handleShareIntent(intent)
+            handleIncomingIntent(intent)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun launchMediaPicker(
+        mediaLauncher: androidx.activity.result.ActivityResultLauncher<Unit>,
+        docLauncher: androidx.activity.result.ActivityResultLauncher<Array<String>>,
+    ) {
+        val canHandle = GetMultipleMediaContentContract.hasMediaContentHandler(packageManager)
+        if (canHandle) {
+            try {
+                mediaLauncher.launch(Unit)
+            } catch (e: ActivityNotFoundException) {
+                Log.w(TAG, "Media chooser unavailable; falling back to OpenMultipleDocuments", e)
+                docLauncher.launch(MEDIA_MIME_TYPES)
+            }
+        } else {
+            Log.w(TAG, "No ACTION_GET_CONTENT handler found; falling back to OpenMultipleDocuments")
+            docLauncher.launch(MEDIA_MIME_TYPES)
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent) {
+        val transferId = intent.getStringExtra(DirectTransferNotifier.EXTRA_INCOMING_TRANSFER_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (transferId != null) {
+            intent.removeExtra(DirectTransferNotifier.EXTRA_INCOMING_TRANSFER_ID)
+            viewModel?.onIntent(ArielIntent.OpenIncomingDirectTransfer(transferId))
+            return
+        }
         handleShareIntent(intent)
     }
 

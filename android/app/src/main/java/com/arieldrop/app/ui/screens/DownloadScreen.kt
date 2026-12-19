@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -63,6 +64,7 @@ import com.arieldrop.app.ui.components.ArielTrashIcon
 import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.ThumbnailByteCache
+import com.arieldrop.app.ui.components.dynamicHorizontalEdgeFade
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.state.ActiveDownload
 import com.arieldrop.app.ui.state.ArielIntent
@@ -342,10 +344,13 @@ private fun BundleCard(
 
         if (sortedFiles.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
+            val railState = rememberLazyListState()
             LazyRow(
+                state = railState,
                 modifier = Modifier
                     .testTag("bundle_file_rail_${bundle.id}")
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .dynamicHorizontalEdgeFade(railState),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sortedFiles, key = { it.id }) { file ->

@@ -32,12 +32,12 @@ class AppUpdateScreenTest {
     val composeRule = createComposeRule()
 
     private val release = AppReleaseDto(
-        versionCode = 2,
-        versionName = "1.1.0",
-        fileName = "arieldrop-v2-1.1.0.apk",
+        versionCode = 9,
+        versionName = "1.7.0",
+        fileName = "arieldrop-v9-1.7.0.apk",
         sha256 = "a".repeat(64),
         size = 5_700_000L,
-        changelog = "인앱 자동 업데이트 추가",
+        changelog = "디바이스 간 직접 전송과 설정 화면 추가",
         publishedAt = 1_766_000_000_000L,
     )
 
@@ -56,15 +56,15 @@ class AppUpdateScreenTest {
     )
 
     @Test
-    fun lobbyBannerShowsUpdateActionsAndDispatchesIntents() {
+    fun lobbyShowsSettingsUpdateBadgeInsteadOfInlineBanner() {
         val intents = mutableListOf<ArielIntent>()
         composeRule.setContent {
             ArielAppRoot(
                 state = uiState(
                     ScreenRoute.LOBBY,
                     AppUpdateUiState(
-                        currentVersionCode = 1,
-                        currentVersionName = "1.0.0",
+                        currentVersionCode = 8,
+                        currentVersionName = "1.6.1",
                         availableRelease = release,
                     ),
                 ),
@@ -74,26 +74,23 @@ class AppUpdateScreenTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("lobby_update_banner").assertIsDisplayed()
-        composeRule.onNodeWithTag("lobby_update_action_button").performClick()
-        composeRule.onNodeWithTag("lobby_update_dismiss_button").performClick()
+        composeRule.onNodeWithTag("lobby_update_banner", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_update_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("lobby_settings_button").performClick()
 
-        assertEquals(
-            listOf(ArielIntent.StartAppUpdate, ArielIntent.DismissUpdateBanner),
-            intents,
-        )
+        assertEquals(listOf(ArielIntent.Navigate(ScreenRoute.SETTINGS)), intents)
     }
 
     @Test
-    fun lobbyBannerShowsCancelActionWhileDownloading() {
+    fun settingsScreenUpdateCardShowsCancelActionWhileDownloading() {
         val intents = mutableListOf<ArielIntent>()
         composeRule.setContent {
             ArielAppRoot(
                 state = uiState(
-                    ScreenRoute.LOBBY,
+                    ScreenRoute.SETTINGS,
                     AppUpdateUiState(
-                        currentVersionCode = 1,
-                        currentVersionName = "1.0.0",
+                        currentVersionCode = 8,
+                        currentVersionName = "1.6.1",
                         availableRelease = release,
                         isDownloading = true,
                         downloadProgress = TransferProgress(release.fileName, 2_850_000L, release.size),
@@ -105,22 +102,22 @@ class AppUpdateScreenTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("lobby_update_cancel_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_update_cancel_button").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf(ArielIntent.CancelAppUpdate), intents)
     }
 
     @Test
-    fun connectionScreenUpdateCardDispatchesManualCheckAndInstall() {
+    fun settingsScreenUpdateCardDispatchesManualCheckAndInstall() {
         val intents = mutableListOf<ArielIntent>()
         composeRule.setContent {
             ArielAppRoot(
                 state = uiState(
-                    ScreenRoute.CONNECTION,
+                    ScreenRoute.SETTINGS,
                     AppUpdateUiState(
-                        currentVersionCode = 1,
-                        currentVersionName = "1.0.0",
+                        currentVersionCode = 8,
+                        currentVersionName = "1.6.1",
                         availableRelease = release,
-                        statusMessage = "새 버전 v1.1.0 (2)이 있습니다",
+                        statusMessage = "새 버전 v1.7.0 (9)이 있습니다",
                     ),
                 ),
                 onIntent = { intents += it },
@@ -129,16 +126,38 @@ class AppUpdateScreenTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("connection_update_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("connection_current_version").assertIsDisplayed()
-        composeRule.onNodeWithTag("connection_update_latest").assertIsDisplayed()
-        composeRule.onNodeWithTag("connection_update_changelog").assertIsDisplayed()
-        composeRule.onNodeWithTag("connection_update_check_button").performScrollTo().performClick()
-        composeRule.onNodeWithTag("connection_update_install_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_update_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_current_version").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_update_latest").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_update_changelog").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_update_check_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_update_install_button").performScrollTo().performClick()
 
         assertEquals(
             listOf(ArielIntent.CheckForAppUpdate, ArielIntent.StartAppUpdate),
             intents,
         )
+    }
+
+    @Test
+    fun connectionScreenDoesNotShowAppUpdateCard() {
+        composeRule.setContent {
+            ArielAppRoot(
+                state = uiState(
+                    ScreenRoute.CONNECTION,
+                    AppUpdateUiState(
+                        currentVersionCode = 8,
+                        currentVersionName = "1.6.1",
+                        availableRelease = release,
+                    ),
+                ),
+                onIntent = {},
+                loadThumbnail = { null },
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("connection_update_card", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_update_card", useUnmergedTree = true).assertDoesNotExist()
     }
 }

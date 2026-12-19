@@ -44,6 +44,9 @@ export interface DeviceRecord {
   approvedAt: number | null;
   revokedAt: number | null;
   lastUsedAt: number | null;
+  directReceiveEnabled: boolean;
+  fcmToken: string | null;
+  fcmTokenUpdatedAt: number | null;
 }
 
 export interface PublicDeviceDto {
@@ -56,6 +59,93 @@ export interface PublicDeviceDto {
   approvedAt: number | null;
   revokedAt: number | null;
   lastUsedAt: number | null;
+  directReceiveEnabled: boolean;
+  hasFcmToken: boolean;
+}
+
+export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';
+
+export type PushDispatchStatus = 'sent' | 'no_token' | 'disabled' | 'failed';
+
+export interface DirectTransferFileRecord {
+  id: string;
+  transferId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  storageKey: string;
+  thumbKey: string | null;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+  createdAt: number;
+}
+
+export interface DirectTransferRecord {
+  id: string;
+  senderDeviceId: string | null;
+  senderName: string;
+  targetDeviceId: string;
+  status: DirectTransferStatus;
+  totalSize: number;
+  fileCount: number;
+  createdAt: number;
+  expiresAt: number;
+  completedAt: number | null;
+}
+
+export interface DirectTransferWithFiles extends DirectTransferRecord {
+  targetDeviceName: string | null;
+  files: DirectTransferFileRecord[];
+}
+
+export interface DirectTransferFileDto {
+  id: string;
+  transferId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  hasThumbnail: boolean;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+  createdAt: number;
+  downloadUrl: string;
+  thumbnailUrl: string | null;
+  previewUrl: string | null;
+}
+
+export interface DirectTransferDto {
+  id: string;
+  senderDeviceId: string | null;
+  senderName: string;
+  targetDeviceId: string;
+  targetDeviceName: string | null;
+  status: DirectTransferStatus;
+  totalSize: number;
+  fileCount: number;
+  createdAt: number;
+  expiresAt: number;
+  files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferTargetDto {
+  id: string;
+  name: string;
+  model: string | null;
+  directReceiveEnabled: boolean;
+  hasFcmToken: boolean;
+  lastUsedAt: number | null;
+}
+
+export interface DirectTransferStorageStats {
+  usedBytes: number;
+  maxBytes: number;
+  availableBytes: number;
+  pendingCount: number;
+  ttlSec: number;
 }
 
 export interface FileDto {
@@ -179,5 +269,58 @@ export function toPublicDeviceDto(device: DeviceRecord): PublicDeviceDto {
     approvedAt: device.approvedAt,
     revokedAt: device.revokedAt,
     lastUsedAt: device.lastUsedAt,
+    directReceiveEnabled: device.directReceiveEnabled,
+    hasFcmToken: device.fcmToken !== null && device.fcmToken.length > 0,
+  };
+}
+
+export function toDirectTransferTargetDto(device: DeviceRecord): DirectTransferTargetDto {
+  return {
+    id: device.id,
+    name: device.name,
+    model: device.model,
+    directReceiveEnabled: device.directReceiveEnabled,
+    hasFcmToken: device.fcmToken !== null && device.fcmToken.length > 0,
+    lastUsedAt: device.lastUsedAt,
+  };
+}
+
+export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectTransferFileDto {
+  return {
+    id: file.id,
+    transferId: file.transferId,
+    originalName: file.originalName,
+    mimeType: file.mimeType,
+    size: file.size,
+    sha256: file.sha256,
+    hasThumbnail: file.thumbKey !== null,
+    width: file.width,
+    height: file.height,
+    sortOrder: file.sortOrder,
+    createdAt: file.createdAt,
+    downloadUrl: `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/download`,
+    thumbnailUrl:
+      file.thumbKey !== null
+        ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/thumb`
+        : null,
+    previewUrl: isThumbnailCandidate(file.mimeType)
+      ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/preview`
+      : null,
+  };
+}
+
+export function toDirectTransferDto(transfer: DirectTransferWithFiles): DirectTransferDto {
+  return {
+    id: transfer.id,
+    senderDeviceId: transfer.senderDeviceId,
+    senderName: transfer.senderName,
+    targetDeviceId: transfer.targetDeviceId,
+    targetDeviceName: transfer.targetDeviceName,
+    status: transfer.status,
+    totalSize: transfer.totalSize,
+    fileCount: transfer.fileCount,
+    createdAt: transfer.createdAt,
+    expiresAt: transfer.expiresAt,
+    files: transfer.files.map(toDirectTransferFileDto),
   };
 }

@@ -371,3 +371,138 @@ fun ArielFileKindIcon(
         }
     }
 }
+
+@Composable
+fun ArielSendIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(19.dp)) {
+        val unit = size.minDimension / 24f
+        val stroke = Stroke(width = 1.95f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val plane = Path().apply {
+            moveTo(21.5f * unit, 2.5f * unit)
+            lineTo(15f * unit, 21.5f * unit)
+            lineTo(11f * unit, 13f * unit)
+            lineTo(2.5f * unit, 9f * unit)
+            close()
+        }
+        drawPath(plane, color, style = stroke)
+        drawLine(
+            color = color,
+            start = Offset(21.5f * unit, 2.5f * unit),
+            end = Offset(11f * unit, 13f * unit),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun ArielSettingsIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(19.dp)) {
+        val unit = size.minDimension / 24f
+        val stroke = Stroke(width = 1.9f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val cx = 12f * unit
+        val cy = 12f * unit
+        drawCircle(color = color, radius = 3.2f * unit, center = Offset(cx, cy), style = stroke)
+        drawCircle(color = color, radius = 7.4f * unit, center = Offset(cx, cy), style = stroke)
+        for (i in 0 until 8) {
+            val angleRad = Math.toRadians(i * 45.0)
+            val cos = kotlin.math.cos(angleRad).toFloat()
+            val sin = kotlin.math.sin(angleRad).toFloat()
+            drawLine(
+                color = color,
+                start = Offset(cx + cos * 7.6f * unit, cy + sin * 7.6f * unit),
+                end = Offset(cx + cos * 10.2f * unit, cy + sin * 10.2f * unit),
+                strokeWidth = 2.1f * unit,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun ArielArrowRightIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(18.dp)) {
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val midY = size.height * 0.5f
+        val leftX = size.width * 0.18f
+        val rightX = size.width * 0.80f
+        drawLine(color, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        val head = Path().apply {
+            moveTo(size.width * 0.52f, size.height * 0.22f)
+            lineTo(rightX, midY)
+            lineTo(size.width * 0.52f, size.height * 0.78f)
+        }
+        drawPath(head, color, style = stroke)
+    }
+}
+
+@Composable
+fun ArielFolderIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(18.dp)) {
+        val unit = size.minDimension / 24f
+        val stroke = Stroke(width = 1.9f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val folder = Path().apply {
+            moveTo(3f * unit, 6f * unit)
+            lineTo(3f * unit, 19f * unit)
+            lineTo(21f * unit, 19f * unit)
+            lineTo(21f * unit, 8f * unit)
+            lineTo(11.5f * unit, 8f * unit)
+            lineTo(9.5f * unit, 5f * unit)
+            lineTo(4f * unit, 5f * unit)
+            close()
+        }
+        drawPath(folder, color, style = stroke)
+    }
+}
+
+@Composable
+fun ArielSmartphoneIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(20.dp)) {
+        val unit = size.minDimension / 24f
+        val stroke = Stroke(width = 1.9f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(5.5f * unit, 2.5f * unit),
+            size = Size(13f * unit, 19f * unit),
+            cornerRadius = CornerRadius(2.4f * unit, 2.4f * unit),
+            style = stroke,
+        )
+        drawCircle(
+            color = color,
+            radius = 1f * unit,
+            center = Offset(12f * unit, 18f * unit),
+        )
+    }
+}
+
+@Composable
+fun ArielCheckIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(13.dp)) {
+        val unit = size.minDimension / 24f
+        val stroke = Stroke(width = 2.6f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val path = Path().apply {
+            moveTo(5f * unit, 12.5f * unit)
+            lineTo(10f * unit, 17.5f * unit)
+            lineTo(19f * unit, 7f * unit)
+        }
+        drawPath(path, color, style = stroke)
+    }
+}

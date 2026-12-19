@@ -13,9 +13,17 @@ import com.arieldrop.app.core.contracts.ArielBackendClient
 import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DialogueEnginePort
+import com.arieldrop.app.core.contracts.DirectTransferWorkScheduler
 import com.arieldrop.app.core.contracts.DownloadDestination
+import com.arieldrop.app.core.contracts.FcmTokenProvider
 import com.arieldrop.app.core.contracts.NoOpAppUpdateInstaller
+import com.arieldrop.app.core.contracts.NoOpDirectTransferWorkScheduler
+import com.arieldrop.app.core.contracts.NoOpFcmTokenProvider
 import com.arieldrop.app.core.contracts.UploadSourceReader
+import com.arieldrop.app.core.direct.DirectFileSaver
+import com.arieldrop.app.core.direct.DirectTransferReceiveExecutor
+import com.arieldrop.app.core.direct.DirectTransferReceiveResult
+import com.arieldrop.app.core.direct.MediaStoreDirectFileSaver
 import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
@@ -23,12 +31,14 @@ import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import java.io.File
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -73,6 +83,11 @@ class ArielViewModel(
     private val fallbackPorts: List<Int> = DEFAULT_FALLBACK_PORTS,
     private val defaultServerUrl: String = BuildConfig.DEFAULT_SERVER_URL,
     private val hasDefaultServerUrl: Boolean = defaultServerUrl.isNotBlank(),
+    private val fcmTokenProvider: FcmTokenProvider = NoOpFcmTokenProvider,
+    private val directTransferScheduler: DirectTransferWorkScheduler = NoOpDirectTransferWorkScheduler,
+    private val directReceiveCacheDir: File = File(System.getProperty("java.io.tmpdir", "."), "ariel_direct_cache"),
+    private val directReceiveFileSaverFactory: ((isAutoReceive: Boolean, treeUri: String?, folderLabel: String?) -> DirectFileSaver?)? = null,
+    private val needsNotificationPermission: () -> Boolean = { false },
 ) : ViewModel() {
 
     private sealed interface DownloadRequest {
@@ -94,15 +109,25 @@ class ArielViewModel(
     private var uploadJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var directTargetsJob: Job? = null
+    private var directSendJob: Job? = null
+    private var directReceiveJob: Job? = null
+    private var directSyncJob: Job? = null
+    private var directReceiveToggleJob: Job? = null
     private var statusDialogueRevertJob: Job? = null
     private var fallbackDialogue: DialogueLine? = null
     private var uploadToken = 0L
+    private var directSendToken = 0L
     private var loadGeneration = 0L
     private var downloadToken = 0L
     private var updateCheckGeneration = 0L
     private var updateDownloadToken = 0L
     private var autoUpdateCheckedKey: String? = null
     private var pendingDownload: DownloadRequest? = null
+    private var pendingEnableDirectReceiveAfterFolder = false
+    private var pendingLegacyDirectReceive = false
+    private var pendingAcceptDirectReceiveAfterFolder = false
+    private var pendingIncomingTransferIdToOpen: String? = null
     private var hostActive = true
 
     init {
@@ -134,6 +159,11 @@ class ArielViewModel(
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
                 ),
+                settings = SettingsUiState(
+                    directReceiveEnabled = preferencesStore.isDirectReceiveEnabled(),
+                    saveFolderTreeUri = preferencesStore.getDirectReceiveTreeUri(),
+                    saveFolderLabel = preferencesStore.getDirectReceiveFolderLabel(),
+                ),
             ),
         )
         state = _state.asStateFlow()
@@ -154,6 +184,7 @@ class ArielViewModel(
                 ) {
                     loadData(allowStorageHighLine = true)
                     maybeAutoCheckAppUpdate()
+                    syncDirectTransferState()
                 }
             }
         }
@@ -175,6 +206,9 @@ class ArielViewModel(
             ArielIntent.HostStarted -> {
                 hostActive = true
                 updatePolling()
+                if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+                    syncDirectTransferState()
+                }
             }
             ArielIntent.HostStopped -> {
                 hostActive = false
@@ -248,6 +282,86 @@ class ArielViewModel(
             }
             ArielIntent.InstallPermissionResult -> onInstallPermissionResult()
             ArielIntent.ApkInstallerLaunchFailed -> onApkInstallerLaunchFailed()
+
+            is ArielIntent.ToggleDirectReceive -> toggleDirectReceive(intent.enabled)
+            ArielIntent.PickDirectReceiveFolder -> {
+                pendingEnableDirectReceiveAfterFolder = false
+                effectChannel.trySend(ArielEffect.LaunchDirectReceiveFolderPicker)
+            }
+            is ArielIntent.DirectReceiveFolderPicked -> onDirectReceiveFolderPicked(intent.treeUriString, intent.label)
+            is ArielIntent.NotificationPermissionResult -> Unit
+
+            ArielIntent.PickDirectFiles -> {
+                if (!_state.value.directTransfer.isSending) effectChannel.trySend(ArielEffect.OpenDirectFilePicker)
+            }
+            ArielIntent.PickDirectMedia -> {
+                if (!_state.value.directTransfer.isSending) effectChannel.trySend(ArielEffect.OpenDirectMediaPicker)
+            }
+            is ArielIntent.DirectFilesPicked -> onDirectFilesPicked(intent.files)
+            is ArielIntent.RemoveDirectFile -> _state.update { current ->
+                if (current.directTransfer.isSending) {
+                    current
+                } else {
+                    current.copy(
+                        directTransfer = current.directTransfer.copy(
+                            files = current.directTransfer.files.filterNot { it.uriString == intent.uriString },
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
+            ArielIntent.ClearDirectFiles -> _state.update { current ->
+                if (current.directTransfer.isSending) {
+                    current
+                } else {
+                    current.copy(
+                        directTransfer = current.directTransfer.copy(
+                            files = emptyList(),
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
+            is ArielIntent.SetDirectStep -> {
+                val targetStep = intent.step.coerceIn(1, 2)
+                _state.update { it.copy(directTransfer = it.directTransfer.copy(step = targetStep, errorMessage = null)) }
+                if (targetStep == 2 && _state.value.directTransfer.targets.isEmpty()) {
+                    refreshDirectTargets()
+                }
+            }
+            is ArielIntent.SelectDirectTarget -> _state.update {
+                it.copy(directTransfer = it.directTransfer.copy(selectedTargetId = intent.deviceId, errorMessage = null))
+            }
+            ArielIntent.RefreshDirectTargets -> refreshDirectTargets()
+            ArielIntent.SubmitDirectTransfer -> submitDirectTransfer()
+            ArielIntent.RetryDirectTransfer -> submitDirectTransfer()
+            ArielIntent.CancelDirectTransfer -> cancelDirectTransfer()
+            ArielIntent.BackToDirectTargetSelect -> _state.update {
+                it.copy(
+                    directTransfer = it.directTransfer.copy(
+                        phase = DirectTransferPhase.COMPOSE,
+                        step = 2,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            ArielIntent.FinishDirectTransfer -> {
+                _state.update {
+                    it.copy(
+                        directTransfer = DirectTransferUiState(
+                            targets = it.directTransfer.targets,
+                            selectedTargetId = it.directTransfer.selectedTargetId,
+                        ),
+                    )
+                }
+                goHome()
+            }
+            is ArielIntent.OpenIncomingDirectTransfer -> openIncomingDirectTransfer(intent.transferId)
+            ArielIntent.AcceptIncomingDirectTransfer -> acceptIncomingDirectTransfer()
+            ArielIntent.RejectIncomingDirectTransfer -> rejectIncomingDirectTransfer()
+            ArielIntent.RefreshIncomingDirectTransfer -> {
+                _state.value.directReceive.transferId?.let { openIncomingDirectTransfer(it) }
+            }
         }
     }
 
@@ -315,6 +429,38 @@ class ArielViewModel(
         }
     }
 
+    suspend fun loadDirectThumbnail(transferId: String, fileId: String): ByteArray? {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return null
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return null
+        return try {
+            withContext(ioDispatcher) {
+                backendClient.fetchDirectThumbnailBytes(snapshot.serverUrl, deviceId, transferId, fileId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
+            null
+        }
+    }
+
+    suspend fun loadDirectPreviewImage(transferId: String, file: FileDto): ByteArray? {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return null
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return null
+        return try {
+            withContext(ioDispatcher) {
+                backendClient.fetchDirectPreviewBytes(snapshot.serverUrl, deviceId, transferId, file.id)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
+            null
+        }
+    }
+
     private fun line(action: DialogueAction) = dialogueEngine.actionLine(action)
 
     private fun clearStatusDialogueRevert() {
@@ -369,17 +515,35 @@ class ArielViewModel(
                         if (isStorageHigh) DialogueAction.STORAGE_HIGH else DialogueAction.ENTER_UPLOAD,
                     )
                     ScreenRoute.DOWNLOAD -> line(DialogueAction.ENTER_DOWNLOAD)
+                    ScreenRoute.SETTINGS -> DialogueLine(
+                        ArielExpression.DEFAULT,
+                        if (it.settings.directReceiveEnabled) {
+                            "자동 수신 켜 뒀어요. 파일이 오면 내가 바로 받아 둘게요."
+                        } else {
+                            "자동 수신 켜 두면 내가 알아서 바로 받아 둘게요."
+                        },
+                    )
                     else -> it.dialogue
                 },
                 emptyUploadWarning = false,
                 confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
+                directTransfer = if (route == ScreenRoute.DIRECT_TRANSFER && it.directTransfer.phase != DirectTransferPhase.COMPOSE) {
+                    DirectTransferUiState(
+                        targets = it.directTransfer.targets,
+                        selectedTargetId = it.directTransfer.selectedTargetId,
+                    )
+                } else {
+                    it.directTransfer
+                },
             )
         }
         setRoute(route)
         if (route == ScreenRoute.DOWNLOAD && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             loadData(allowStorageHighLine = false)
+        } else if (route == ScreenRoute.DIRECT_TRANSFER && _state.value.deviceStatus == DeviceStatus.APPROVED) {
+            refreshDirectTargets()
         }
     }
 
@@ -498,6 +662,12 @@ class ArielViewModel(
         if (hasShared) setRoute(ScreenRoute.UPLOAD)
         loadData(allowStorageHighLine = false)
         maybeAutoCheckAppUpdate()
+        syncDirectTransferState()
+        val deferredIncoming = pendingIncomingTransferIdToOpen
+        if (deferredIncoming != null) {
+            pendingIncomingTransferIdToOpen = null
+            openIncomingDirectTransfer(deferredIncoming)
+        }
     }
 
     private fun handleRevoked(error: Throwable): Boolean {
@@ -545,6 +715,7 @@ class ArielViewModel(
         pendingDownload = null
         clearStatusDialogueRevert()
         resetAppUpdate()
+        cancelAndClearDirectTransferState()
         _state.update {
             it.copy(
                 deviceStatus = DeviceStatus.REVOKED,
@@ -558,6 +729,32 @@ class ArielViewModel(
             )
         }
         setRoute(ScreenRoute.CONNECTION)
+    }
+
+    private fun cancelAndClearDirectTransferState() {
+        directTargetsJob?.cancel()
+        directTargetsJob = null
+        directSendJob?.cancel()
+        directSendJob = null
+        directSendToken++
+        directReceiveJob?.cancel()
+        directReceiveJob = null
+        directSyncJob?.cancel()
+        directSyncJob = null
+        directReceiveToggleJob?.cancel()
+        directReceiveToggleJob = null
+        pendingEnableDirectReceiveAfterFolder = false
+        pendingLegacyDirectReceive = false
+        pendingAcceptDirectReceiveAfterFolder = false
+        pendingIncomingTransferIdToOpen = null
+        _state.update {
+            it.copy(
+                directTransfer = DirectTransferUiState(),
+                directReceive = DirectReceiveUiState(),
+                pendingIncomingTransfers = emptyList(),
+                settings = it.settings.copy(isSyncingDirectReceive = false, errorMessage = null),
+            )
+        }
     }
 
     private fun loadData(allowStorageHighLine: Boolean) {
@@ -660,6 +857,7 @@ class ArielViewModel(
         pendingDownload = null
         clearStatusDialogueRevert()
         resetAppUpdate()
+        cancelAndClearDirectTransferState()
         val registration = preferencesStore.getDeviceRegistration(serverUrl)
         _state.update {
             it.copy(
@@ -913,6 +1111,7 @@ class ArielViewModel(
             preferencesStore.clearAllDeviceRegistrations()
             switchServer(serverUrl)
             resetAppUpdate()
+            cancelAndClearDirectTransferState()
             _state.update {
                 it.copy(
                     deviceId = null,
@@ -1149,6 +1348,16 @@ class ArielViewModel(
     }
 
     private fun onLegacyPermissionResult(granted: Boolean) {
+        if (pendingLegacyDirectReceive) {
+            pendingLegacyDirectReceive = false
+            if (granted) {
+                acceptIncomingDirectTransfer(skipLegacyPermissionCheck = true)
+            } else {
+                pendingAcceptDirectReceiveAfterFolder = true
+                effectChannel.trySend(ArielEffect.LaunchDirectReceiveFolderPicker)
+            }
+            return
+        }
         val request = pendingDownload ?: return
         if (granted) {
             pendingDownload = null
@@ -1908,6 +2117,663 @@ class ArielViewModel(
         else -> "요청을 처리하지 못했습니다"
     }
 
+    private fun toggleDirectReceive(enabled: Boolean) {
+        if (enabled) {
+            val treeUri = _state.value.settings.saveFolderTreeUri
+            if (treeUri.isNullOrBlank() || !directTransferScheduler.hasValidDirectReceiveFolder(treeUri)) {
+                pendingEnableDirectReceiveAfterFolder = true
+                effectChannel.trySend(ArielEffect.LaunchDirectReceiveFolderPicker)
+                return
+            }
+            if (needsNotificationPermission()) {
+                effectChannel.trySend(ArielEffect.RequestNotificationPermission)
+            }
+        } else {
+            pendingEnableDirectReceiveAfterFolder = false
+        }
+        applyDirectReceiveEnabled(enabled)
+    }
+
+    private fun onDirectReceiveFolderPicked(treeUriString: String?, label: String?) {
+        if (treeUriString.isNullOrBlank()) {
+            pendingEnableDirectReceiveAfterFolder = false
+            pendingAcceptDirectReceiveAfterFolder = false
+            return
+        }
+        val resolvedLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: "지정 폴더"
+        preferencesStore.setDirectReceiveFolder(treeUriString, resolvedLabel)
+        _state.update {
+            it.copy(
+                settings = it.settings.copy(
+                    saveFolderTreeUri = treeUriString,
+                    saveFolderLabel = resolvedLabel,
+                    errorMessage = null,
+                ),
+                directReceive = it.directReceive.copy(
+                    effectiveSaveLocationLabel = resolvedLabel,
+                ),
+            )
+        }
+        if (pendingEnableDirectReceiveAfterFolder) {
+            pendingEnableDirectReceiveAfterFolder = false
+            if (needsNotificationPermission()) {
+                effectChannel.trySend(ArielEffect.RequestNotificationPermission)
+            }
+            applyDirectReceiveEnabled(true)
+        } else if (pendingAcceptDirectReceiveAfterFolder) {
+            pendingAcceptDirectReceiveAfterFolder = false
+            acceptIncomingDirectTransfer(skipLegacyPermissionCheck = true)
+        } else {
+            showTemporaryStatusDialogue("저장 폴더를 $resolvedLabel 쪽으로 바꿔 뒀어요.", ArielExpression.SMILE)
+        }
+    }
+
+    private fun resolveEffectiveDirectReceiveLocationLabel(): String {
+        val treeUri = preferencesStore.getDirectReceiveTreeUri()
+        return if (directTransferScheduler.hasValidDirectReceiveFolder(treeUri)) {
+            preferencesStore.getDirectReceiveFolderLabel()?.takeIf { it.isNotBlank() } ?: "지정 폴더"
+        } else {
+            "Download/ArielDrop"
+        }
+    }
+
+    private fun applyDirectReceiveEnabled(enabled: Boolean) {
+        preferencesStore.setDirectReceiveEnabled(enabled)
+        val snapshot = _state.value
+        val activeServer = snapshot.serverUrl
+        preferencesStore.setLastSyncedDirectReceiveEnabled(activeServer, null)
+        _state.update {
+            it.copy(
+                settings = it.settings.copy(
+                    directReceiveEnabled = enabled,
+                    isSyncingDirectReceive = it.deviceStatus == DeviceStatus.APPROVED,
+                    errorMessage = null,
+                ),
+            )
+        }
+        val deviceId = snapshot.deviceId
+        if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            return
+        }
+        directReceiveToggleJob?.cancel()
+        directReceiveToggleJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val fcmToken = withContext(ioDispatcher) { fcmTokenProvider.getToken() }
+                val shouldSendToken = !fcmToken.isNullOrBlank() &&
+                    fcmToken != preferencesStore.getLastSyncedFcmToken(activeUrl)
+                val (resolvedUrl, _) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) {
+                        backendClient.updateDevicePreferences(
+                            serverUrl = url,
+                            deviceId = deviceId,
+                            directReceiveEnabled = enabled,
+                            fcmToken = if (shouldSendToken) fcmToken else null,
+                            includeFcmToken = shouldSendToken,
+                        )
+                    }
+                }
+                activeUrl = resolvedUrl
+                if (shouldSendToken && !fcmToken.isNullOrBlank()) {
+                    preferencesStore.setLastSyncedFcmToken(activeUrl, fcmToken)
+                }
+                preferencesStore.setLastSyncedDirectReceiveEnabled(activeUrl, enabled)
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                _state.update {
+                    it.copy(settings = it.settings.copy(isSyncingDirectReceive = false, errorMessage = null))
+                }
+                showTemporaryStatusDialogue(
+                    if (enabled) "자동 수신 켜 뒀어요. 파일이 오면 내가 바로 받아 둘게요." else "자동 수신 꺼 뒀어요. 올 때마다 먼저 물어볼게요.",
+                    ArielExpression.SMILE,
+                )
+                if (enabled) {
+                    syncPendingDirectTransfers()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    _state.update {
+                        it.copy(
+                            settings = it.settings.copy(
+                                isSyncingDirectReceive = false,
+                                errorMessage = describeError(e),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncDirectTransferState() {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        directSyncJob?.cancel()
+        directSyncJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val token = withContext(ioDispatcher) { fcmTokenProvider.getToken() }
+                val lastToken = preferencesStore.getLastSyncedFcmToken(activeUrl)
+                val shouldUpdateToken = !token.isNullOrBlank() && token != lastToken
+                val localAutoEnabled = preferencesStore.isDirectReceiveEnabled()
+                val lastSyncedAuto = preferencesStore.getLastSyncedDirectReceiveEnabled(activeUrl)
+                val shouldUpdateAuto = lastSyncedAuto != localAutoEnabled
+                if (shouldUpdateToken || shouldUpdateAuto) {
+                    val (resolvedUrl, _) = executeWithPortFallback(
+                        initialUrl = activeUrl,
+                        onSwitched = { activeUrl = it },
+                    ) { url ->
+                        withContext(ioDispatcher) {
+                            backendClient.updateDevicePreferences(
+                                serverUrl = url,
+                                deviceId = deviceId,
+                                directReceiveEnabled = localAutoEnabled,
+                                fcmToken = if (shouldUpdateToken) token else null,
+                                includeFcmToken = shouldUpdateToken,
+                            )
+                        }
+                    }
+                    activeUrl = resolvedUrl
+                    if (shouldUpdateToken && !token.isNullOrBlank()) {
+                        preferencesStore.setLastSyncedFcmToken(activeUrl, token)
+                    }
+                    preferencesStore.setLastSyncedDirectReceiveEnabled(activeUrl, localAutoEnabled)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent best-effort sync; next HostStarted or worker will retry.
+            }
+            syncPendingDirectTransfers()
+        }
+    }
+
+    private suspend fun syncPendingDirectTransfers() {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        var activeUrl = snapshot.serverUrl
+        try {
+            val (resolvedUrl, items) = executeWithPortFallback(
+                initialUrl = activeUrl,
+                onSwitched = { activeUrl = it },
+            ) { url ->
+                withContext(ioDispatcher) { backendClient.listPendingDirectTransfers(url, deviceId) }
+            }
+            activeUrl = resolvedUrl
+            if (!isCurrent(activeUrl, deviceId)) return
+            _state.update { it.copy(pendingIncomingTransfers = items) }
+            val autoEnabled = preferencesStore.isDirectReceiveEnabled()
+            val treeUri = preferencesStore.getDirectReceiveTreeUri()
+            if (autoEnabled && directTransferScheduler.hasValidDirectReceiveFolder(treeUri)) {
+                items.forEach { transfer ->
+                    directTransferScheduler.enqueueAutoReceive(transfer.id)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(activeUrl, deviceId)) {
+                handleRevoked(e)
+            }
+        }
+    }
+
+    private fun onDirectFilesPicked(files: List<UploadFileDraft>) {
+        if (files.isEmpty()) return
+        _state.update { current ->
+            if (current.directTransfer.isSending) {
+                current
+            } else {
+                current.copy(
+                    directTransfer = current.directTransfer.copy(
+                        phase = DirectTransferPhase.COMPOSE,
+                        files = mergeDrafts(current.directTransfer.files, files),
+                        errorMessage = null,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun refreshDirectTargets() {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        directTargetsJob?.cancel()
+        _state.update {
+            it.copy(directTransfer = it.directTransfer.copy(isLoadingTargets = true, errorMessage = null))
+        }
+        directTargetsJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, targets) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) { backendClient.listDirectTransferTargets(url, deviceId) }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                _state.update { current ->
+                    val existingSelected = current.directTransfer.selectedTargetId
+                    val nextSelected = if (existingSelected != null && targets.any { it.id == existingSelected }) {
+                        existingSelected
+                    } else {
+                        targets.firstOrNull()?.id
+                    }
+                    current.copy(
+                        directTransfer = current.directTransfer.copy(
+                            targets = targets,
+                            selectedTargetId = nextSelected,
+                            isLoadingTargets = false,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    _state.update {
+                        it.copy(
+                            directTransfer = it.directTransfer.copy(
+                                isLoadingTargets = false,
+                                errorMessage = describeError(e),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun submitDirectTransfer() {
+        val snapshot = _state.value
+        val dt = snapshot.directTransfer
+        if (dt.isSending) return
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            _state.update { it.copy(directTransfer = it.directTransfer.copy(errorMessage = "기기 승인이 필요합니다")) }
+            return
+        }
+        if (dt.files.isEmpty()) {
+            _state.update {
+                it.copy(
+                    directTransfer = it.directTransfer.copy(
+                        phase = DirectTransferPhase.COMPOSE,
+                        step = 1,
+                        errorMessage = "전송할 파일을 먼저 선택해 주세요.",
+                    ),
+                )
+            }
+            return
+        }
+        val targetId = dt.selectedTargetId
+        val target = dt.targets.firstOrNull { it.id == targetId }
+        if (targetId == null || target == null) {
+            _state.update {
+                it.copy(
+                    directTransfer = it.directTransfer.copy(
+                        phase = DirectTransferPhase.COMPOSE,
+                        step = 2,
+                        errorMessage = "파일을 받을 기기를 선택해 주세요.",
+                    ),
+                )
+            }
+            return
+        }
+
+        val filesSnapshot = dt.files
+        val token = ++directSendToken
+        directSendJob?.cancel()
+        _state.update {
+            it.copy(
+                directTransfer = it.directTransfer.copy(
+                    isSending = true,
+                    sendProgress = TransferProgress(
+                        label = filesSnapshot.first().displayName,
+                        bytesTransferred = 0L,
+                        totalBytes = if (filesSnapshot.all { f -> f.sizeBytes >= 0L }) filesSnapshot.sumOf { f -> f.sizeBytes } else -1L,
+                    ),
+                    lastTargetName = target.name,
+                    errorMessage = null,
+                ),
+            )
+        }
+        directSendJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, response) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) {
+                        backendClient.createDirectTransfer(
+                            serverUrl = url,
+                            deviceId = deviceId,
+                            targetDeviceId = targetId,
+                            files = filesSnapshot,
+                            sourceReader = uploadSourceReader,
+                            onProgress = { progress ->
+                                if (token == directSendToken) {
+                                    _state.update { cur ->
+                                        cur.copy(directTransfer = cur.directTransfer.copy(sendProgress = progress))
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                activeUrl = resolvedUrl
+                if (token != directSendToken || !isCurrent(activeUrl, deviceId)) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        directTransfer = cur.directTransfer.copy(
+                            phase = DirectTransferPhase.SUCCESS,
+                            sentFiles = filesSnapshot,
+                            files = emptyList(),
+                            lastTargetName = response.transfer.targetDeviceName.ifBlank { target.name },
+                            isSending = false,
+                            sendProgress = null,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (token == directSendToken) {
+                    _state.update { cur ->
+                        cur.copy(directTransfer = cur.directTransfer.copy(isSending = false, sendProgress = null))
+                    }
+                }
+                throw e
+            } catch (e: Exception) {
+                if (token != directSendToken || !isCurrent(activeUrl, deviceId)) return@launch
+                if (handleRevoked(e)) return@launch
+                handlePendingForbidden(e)
+                val message = when {
+                    e is ArielApiException && e.statusCode == 413 ->
+                        "직접 전송 임시 저장소 용량(10GB)이 부족해서 보낼 수 없어요."
+                    e is ArielApiException && e.statusCode == 400 ->
+                        e.message
+                    else -> describeError(e, FailureContext.UPLOAD)
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        directTransfer = cur.directTransfer.copy(
+                            phase = DirectTransferPhase.FAILED,
+                            isSending = false,
+                            sendProgress = null,
+                            lastTargetName = target.name,
+                            errorMessage = message,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelDirectTransfer() {
+        if (!_state.value.directTransfer.isSending) return
+        directSendToken++
+        directSendJob?.cancel()
+        directSendJob = null
+        _state.update {
+            it.copy(directTransfer = it.directTransfer.copy(isSending = false, sendProgress = null))
+        }
+    }
+
+    private fun openIncomingDirectTransfer(transferId: String) {
+        val cleaned = transferId.trim()
+        if (cleaned.isEmpty()) return
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId
+        if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            pendingIncomingTransferIdToOpen = cleaned
+            setRoute(ScreenRoute.CONNECTION)
+            return
+        }
+        clearStatusDialogueRevert()
+        _state.update {
+            it.copy(
+                directReceive = DirectReceiveUiState(
+                    transferId = cleaned,
+                    effectiveSaveLocationLabel = resolveEffectiveDirectReceiveLocationLabel(),
+                    isLoading = true,
+                ),
+                errorMessage = null,
+                noticeMessage = null,
+            )
+        }
+        setRoute(ScreenRoute.DIRECT_RECEIVE)
+        directReceiveJob?.cancel()
+        directReceiveJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, transfer) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) { backendClient.getDirectTransfer(url, deviceId, cleaned) }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                val statusMsg = when (transfer.status) {
+                    DirectTransferStatus.PENDING -> null
+                    DirectTransferStatus.RECEIVED -> "이미 수신을 마친 전송입니다."
+                    DirectTransferStatus.REJECTED -> "이미 거절한 전송입니다."
+                    DirectTransferStatus.EXPIRED -> "보관 기간(72시간)이 지나 만료된 전송입니다."
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        directReceive = cur.directReceive.copy(
+                            transfer = transfer,
+                            isLoading = false,
+                            statusMessage = statusMsg,
+                            errorMessage = null,
+                        ),
+                        dialogue = if (transfer.status == DirectTransferStatus.PENDING) {
+                            DialogueLine(
+                                ArielExpression.SURPRISED,
+                                "${transfer.senderName}에서 파일이 왔어요. 받을 건가요, 치워 버릴까요?",
+                            )
+                        } else {
+                            DialogueLine(ArielExpression.DEFAULT, statusMsg ?: "이미 끝난 전송이에요.")
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return@launch
+                val msg = if (e is ArielApiException && (e.statusCode == 404 || e.statusCode == 410)) {
+                    "이미 처리되었거나 만료된 전송입니다."
+                } else {
+                    describeError(e)
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        directReceive = cur.directReceive.copy(
+                            isLoading = false,
+                            errorMessage = msg,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun acceptIncomingDirectTransfer(skipLegacyPermissionCheck: Boolean = false) {
+        val snapshot = _state.value
+        val dr = snapshot.directReceive
+        val transferId = dr.transferId ?: return
+        val deviceId = snapshot.deviceId ?: return
+        if (dr.isProcessing || snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        val treeUri = preferencesStore.getDirectReceiveTreeUri()
+        val hasValidSafFolder = directTransferScheduler.hasValidDirectReceiveFolder(treeUri)
+        if (!hasValidSafFolder && !skipLegacyPermissionCheck && needsLegacyStoragePermission()) {
+            pendingLegacyDirectReceive = true
+            effectChannel.trySend(ArielEffect.RequestLegacyStoragePermission)
+            return
+        }
+        val senderName = dr.transfer?.senderName ?: "다른 기기"
+
+        _state.update {
+            it.copy(
+                directReceive = it.directReceive.copy(
+                    effectiveSaveLocationLabel = resolveEffectiveDirectReceiveLocationLabel(),
+                    isProcessing = true,
+                    progress = TransferProgress("수신 준비 중", 0L, dr.transfer?.totalSize ?: -1L),
+                    errorMessage = null,
+                    statusMessage = null,
+                ),
+            )
+        }
+        directReceiveJob?.cancel()
+        directReceiveJob = viewModelScope.launch {
+            val folderLabel = preferencesStore.getDirectReceiveFolderLabel()
+            val executor = DirectTransferReceiveExecutor(
+                backendClient = backendClient,
+                preferencesStore = preferencesStore,
+                cacheRootDir = directReceiveCacheDir,
+                resolveFileSaver = { isAuto ->
+                    directReceiveFileSaverFactory?.invoke(isAuto, treeUri, folderLabel)
+                        ?: MediaStoreDirectFileSaver(downloadDestination)
+                },
+            )
+            val result = withContext(ioDispatcher) {
+                executor.execute(
+                    serverUrl = snapshot.serverUrl,
+                    deviceId = deviceId,
+                    transferId = transferId,
+                    isAutoReceive = false,
+                    fallbackSenderName = senderName,
+                    onProgress = { progress ->
+                        _state.update { cur ->
+                            cur.copy(directReceive = cur.directReceive.copy(progress = progress))
+                        }
+                    },
+                )
+            }
+            when (result) {
+                is DirectTransferReceiveResult.Completed -> {
+                    directTransferScheduler.cancelIncomingNotification(transferId)
+                    _state.update { cur ->
+                        cur.copy(
+                            pendingIncomingTransfers = cur.pendingIncomingTransfers.filterNot { it.id == transferId },
+                            directReceive = DirectReceiveUiState(),
+                        )
+                    }
+                    goHome()
+                    showTemporaryStatusDialogue(
+                        "${result.fileCount}개 파일 다 받아 뒀어요. 저장 폴더를 확인해 봐요.",
+                        ArielExpression.SMILE,
+                    )
+                }
+                is DirectTransferReceiveResult.AlreadyFinished -> {
+                    directTransferScheduler.cancelIncomingNotification(transferId)
+                    _state.update { cur ->
+                        cur.copy(
+                            pendingIncomingTransfers = cur.pendingIncomingTransfers.filterNot { it.id == transferId },
+                            directReceive = cur.directReceive.copy(
+                                isProcessing = false,
+                                progress = null,
+                                statusMessage = "이미 처리되었거나 만료된 전송입니다.",
+                            ),
+                        )
+                    }
+                }
+                is DirectTransferReceiveResult.FolderPermissionRequired -> {
+                    _state.update { cur ->
+                        cur.copy(
+                            directReceive = cur.directReceive.copy(
+                                isProcessing = false,
+                                progress = null,
+                                errorMessage = "저장 폴더 권한을 확인할 수 없습니다.",
+                            ),
+                        )
+                    }
+                }
+                is DirectTransferReceiveResult.RetryableFailure -> {
+                    _state.update { cur ->
+                        cur.copy(
+                            directReceive = cur.directReceive.copy(
+                                isProcessing = false,
+                                progress = null,
+                                errorMessage = result.reason,
+                            ),
+                        )
+                    }
+                }
+                is DirectTransferReceiveResult.PermanentFailure -> {
+                    if (result.cause != null) handleRevoked(result.cause)
+                    _state.update { cur ->
+                        cur.copy(
+                            directReceive = cur.directReceive.copy(
+                                isProcessing = false,
+                                progress = null,
+                                errorMessage = result.reason,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rejectIncomingDirectTransfer() {
+        val snapshot = _state.value
+        val dr = snapshot.directReceive
+        val transferId = dr.transferId ?: return
+        val deviceId = snapshot.deviceId ?: return
+        if (dr.isProcessing || snapshot.deviceStatus != DeviceStatus.APPROVED) return
+
+        _state.update {
+            it.copy(directReceive = it.directReceive.copy(isProcessing = true, errorMessage = null))
+        }
+        directReceiveJob?.cancel()
+        directReceiveJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, _) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) { backendClient.rejectDirectTransfer(url, deviceId, transferId) }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                preferencesStore.clearPendingAck(transferId)
+                directTransferScheduler.cancelIncomingNotification(transferId)
+                _state.update { cur ->
+                    cur.copy(
+                        pendingIncomingTransfers = cur.pendingIncomingTransfers.filterNot { it.id == transferId },
+                        directReceive = DirectReceiveUiState(),
+                    )
+                }
+                goHome()
+                showTemporaryStatusDialogue("거절하고 서버 임시 파일도 바로 지워 뒀어요.", ArielExpression.SMILE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        directReceive = cur.directReceive.copy(
+                            isProcessing = false,
+                            errorMessage = describeError(e),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     companion object {
         const val POLL_INTERVAL_MS = 5_000L
         const val STATUS_DIALOGUE_DURATION_MS = 4_000L
@@ -1924,6 +2790,9 @@ class ArielViewModel(
             needsLegacyStoragePermission: () -> Boolean,
             safDocumentDestinationFactory: ((String) -> DownloadDestination)? = null,
             safTreeDestinationFactory: ((String) -> DownloadDestination)? = null,
+            directReceiveCacheDir: File = File(System.getProperty("java.io.tmpdir", "."), "ariel_direct_cache"),
+            directReceiveFileSaverFactory: ((isAutoReceive: Boolean, treeUri: String?, folderLabel: String?) -> DirectFileSaver?)? = null,
+            needsNotificationPermission: () -> Boolean = { false },
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 ArielViewModel(
@@ -1937,6 +2806,11 @@ class ArielViewModel(
                     safDocumentDestinationFactory = safDocumentDestinationFactory,
                     safTreeDestinationFactory = safTreeDestinationFactory,
                     appUpdateInstaller = dependencies.appUpdateInstaller,
+                    fcmTokenProvider = dependencies.fcmTokenProvider,
+                    directTransferScheduler = dependencies.directTransferScheduler,
+                    directReceiveCacheDir = directReceiveCacheDir,
+                    directReceiveFileSaverFactory = directReceiveFileSaverFactory,
+                    needsNotificationPermission = needsNotificationPermission,
                 )
             }
         }

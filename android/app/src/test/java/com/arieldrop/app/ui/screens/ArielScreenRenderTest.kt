@@ -44,17 +44,26 @@ import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferFileDto
+import com.arieldrop.app.core.model.DirectTransferStatus
+import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.ui.components.ArielCharacterAssets
+import com.arieldrop.app.ui.components.DirectPushMood
 import com.arieldrop.app.ui.components.PreviewByteCache
 import com.arieldrop.app.ui.components.decodeSampledUriBitmapLegacy
 import com.arieldrop.app.ui.components.isPotentiallyAnimatedImage
 import com.arieldrop.app.ui.state.ActiveDownload
 import com.arieldrop.app.ui.state.ArielUiState
+import com.arieldrop.app.ui.state.DirectReceiveUiState
+import com.arieldrop.app.ui.state.DirectTransferPhase
+import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.SettingsUiState
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -195,8 +204,15 @@ class ArielScreenRenderTest {
             val path = ArielCharacterAssets.standingPath(expression)
             val bitmap = context.assets.open(path).use { BitmapFactory.decodeStream(it) }
             assertNotNull(path, bitmap)
-            assertEquals(path, 700, bitmap.width)
-            assertEquals(path, 1024, bitmap.height)
+            assertEquals(path, 1400, bitmap.height)
+            assertTrue(path, abs(bitmap.width.toFloat() / bitmap.height.toFloat() - 700f / 1024f) < 0.01f)
+            assertNotNull(path, ArielCharacterAssets.load(context, path))
+        }
+        DirectPushMood.entries.forEach { mood ->
+            val path = ArielCharacterAssets.directPushMobilePath(mood)
+            val bitmap = context.assets.open(path).use { BitmapFactory.decodeStream(it) }
+            assertNotNull(path, bitmap)
+            assertTrue(path, bitmap.width > 0 && bitmap.height > 0)
             assertNotNull(path, ArielCharacterAssets.load(context, path))
         }
     }
@@ -257,16 +273,18 @@ class ArielScreenRenderTest {
         listOf(
             "storage_bar", "lobby_menu_grid", "upload_tile", "download_tile",
             "download_count_badge", "speech_bubble", "ariel_standing", "title_logo", "header_connection_button",
+            "lobby_direct_button", "lobby_settings_button",
         ).forEach { composeRule.onNodeWithTag(it, useUnmergedTree = true).assertIsDisplayed() }
 
         composeRule.onNodeWithTag("funnel_badge", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("lobby_update_banner", useUnmergedTree = true).assertDoesNotExist()
         val storage = bounds("storage_bar")
         val menuGrid = bounds("lobby_menu_grid")
         assertTrue(
             "Storage bar must span full lobby width: storage=${storage.width}, grid=${menuGrid.width}",
             abs((storage.width - menuGrid.width).value) <= 33f,
         )
-        composeRule.onNodeWithTag("storage_bar").assertTextEquals("1.2 GB / 30 GB")
+        composeRule.onNodeWithTag("storage_bar").assertTextEquals("STORAGE", "1.2 GB / 30 GB")
 
         val upload = bounds("upload_tile")
         val download = bounds("download_tile")
@@ -351,7 +369,7 @@ class ArielScreenRenderTest {
                 errorMessage = "네트워크 오류가 발생했습니다",
             ),
         )
-        composeRule.onNodeWithTag("storage_bar").assertTextEquals("용량 미확인")
+        composeRule.onNodeWithTag("storage_bar").assertTextEquals("STORAGE", "용량 미확인")
         assertCleanText()
     }
 
@@ -1079,6 +1097,172 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("key_rotation_confirm_button").assertIsDisplayed()
         composeRule.onNodeWithTag("key_rotation_cancel_button").assertIsDisplayed()
         assertCleanText()
+    }
+
+    // Settings, Direct Transfer, Direct Receive
+
+    @Test
+    fun settingsScreenRendersWithoutForbiddenTexts() {
+        render(
+            baseState(ScreenRoute.SETTINGS).copy(
+                settings = SettingsUiState(
+                    directReceiveEnabled = true,
+                    saveFolderTreeUri = "content://tree/ariel",
+                    saveFolderLabel = "Download/ArielDrop",
+                ),
+            ),
+        )
+        assertPortraitDock()
+        composeRule.onNodeWithTag("settings_direct_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_auto_receive_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_folder_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_update_card").performScrollTo().assertIsDisplayed()
+
+        val allTexts = collectTexts()
+        assertFalse("Must not contain FCM badge", allTexts.any { it.contains("FCM 연결됨") })
+        assertFalse("Must not contain (1), (2) filename hint", allTexts.any { it.contains("(1), (2)") })
+        assertCleanText()
+        capture("settings")
+    }
+
+    @Test
+    fun directTransferStep1RendersCleanly() {
+        val sampleFiles = listOf(
+            UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L),
+            UploadFileDraft("content://test/2", "notes.pdf", "application/pdf", 420_000L),
+        )
+        val targets = listOf(
+            DirectTransferTargetDto("dev-2", "Galaxy Tab S9", "SM-X710", directReceiveEnabled = true, hasFcmToken = true),
+            DirectTransferTargetDto("dev-3", "Work Phone", "Pixel 9", directReceiveEnabled = false, hasFcmToken = true),
+        )
+        render(
+            baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                directTransfer = DirectTransferUiState(
+                    step = 1,
+                    phase = DirectTransferPhase.COMPOSE,
+                    files = sampleFiles,
+                    targets = targets,
+                    selectedTargetId = "dev-2",
+                ),
+            ),
+        )
+        composeRule.onNodeWithTag("direct_step1_title", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_file_rail").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_thought_dots", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_character_image", useUnmergedTree = true).assertIsDisplayed()
+        assertFalse("Must not contain recent list", collectTexts().any { it.contains("최근 직접 전송") })
+        assertCleanText()
+        capture("direct_step1")
+    }
+
+    @Test
+    fun directTransferStep2RendersCleanly() {
+        val sampleFiles = listOf(
+            UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L),
+            UploadFileDraft("content://test/2", "notes.pdf", "application/pdf", 420_000L),
+        )
+        val targets = listOf(
+            DirectTransferTargetDto("dev-2", "Galaxy Tab S9", "SM-X710", directReceiveEnabled = true, hasFcmToken = true),
+            DirectTransferTargetDto("dev-3", "Work Phone", "Pixel 9", directReceiveEnabled = false, hasFcmToken = true),
+        )
+        render(
+            baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                directTransfer = DirectTransferUiState(
+                    step = 2,
+                    phase = DirectTransferPhase.COMPOSE,
+                    files = sampleFiles,
+                    targets = targets,
+                    selectedTargetId = "dev-2",
+                ),
+            ),
+        )
+        composeRule.onNodeWithTag("direct_step2_title", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_target_dev-2").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_submit_button").assertIsDisplayed()
+        assertCleanText()
+        capture("direct_step2")
+    }
+
+    @Test
+    fun directTransferSuccessStateMatchesSpec() {
+        val sampleFiles = listOf(
+            UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L),
+        )
+        render(
+            baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                directTransfer = DirectTransferUiState(
+                    phase = DirectTransferPhase.SUCCESS,
+                    sentFiles = sampleFiles,
+                    lastTargetName = "Galaxy Tab S9",
+                ),
+            ),
+        )
+        composeRule.onNodeWithTag("direct_success_title", useUnmergedTree = true)
+            .assertTextEquals("Galaxy Tab S9로 파일을 보냈어요.")
+        composeRule.onNodeWithTag("direct_success_confirm_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_thought_dots", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertDoesNotExist()
+        assertFalse("Must not show '더 보내기' button", collectTexts().any { it.contains("더 보내기") })
+        assertCleanText()
+        capture("direct_success")
+    }
+
+    @Test
+    fun directTransferFailedStateMatchesSpec() {
+        val sampleFiles = listOf(
+            UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L),
+        )
+        render(
+            baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                directTransfer = DirectTransferUiState(
+                    phase = DirectTransferPhase.FAILED,
+                    files = sampleFiles,
+                    lastTargetName = "Galaxy Tab S9",
+                    errorMessage = "네트워크 연결이 불안정하거나 서버 응답이 지연됐어요.",
+                ),
+            ),
+        )
+        composeRule.onNodeWithTag("direct_failed_title", useUnmergedTree = true)
+            .assertTextEquals("전송 요청이 실패했어요...")
+        composeRule.onNodeWithTag("direct_failed_device_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_failed_retry_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_thought_dots", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertDoesNotExist()
+        assertCleanText()
+        capture("direct_failed")
+    }
+
+    @Test
+    fun directReceiveScreenRendersTopAlignedCard() {
+        val transfer = DirectTransferDto(
+            id = "tr-1",
+            senderName = "Galaxy Tab S9",
+            targetDeviceId = "device-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 6_400_000L,
+            fileCount = 2,
+            createdAt = 1_797_553_800_000L,
+            expiresAt = 1_797_813_000_000L,
+            files = listOf(
+                DirectTransferFileDto("f1", "tr-1", "photo.jpg", "image/jpeg", 4_000_000L, "a".repeat(64), sortOrder = 0),
+                DirectTransferFileDto("f2", "tr-1", "schedule.pdf", "application/pdf", 2_400_000L, "b".repeat(64), sortOrder = 1),
+            ),
+        )
+        render(
+            baseState(ScreenRoute.DIRECT_RECEIVE).copy(
+                settings = SettingsUiState(saveFolderLabel = "Download/ArielDrop"),
+                directReceive = DirectReceiveUiState(transferId = "tr-1", transfer = transfer),
+            ),
+        )
+        assertPortraitDock()
+        composeRule.onNodeWithTag("direct_receive_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_receive_accept_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("direct_receive_reject_button").assertIsDisplayed()
+        val cardBounds = bounds("direct_receive_card")
+        assertTrue("Receive card must be top-aligned, top=${cardBounds.top}", cardBounds.top <= 160.dp)
+        assertCleanText()
+        capture("direct_receive")
     }
 
     private companion object {

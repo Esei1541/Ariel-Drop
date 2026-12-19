@@ -2,7 +2,7 @@ import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
 import type { BundleDto, PublicDeviceDto, StorageStats } from '../types/api';
 
-export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices';
+export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct';
 
 export type DialogueEvent =
   | { kind: 'action'; action: WebDialogueAction }
@@ -44,7 +44,12 @@ export interface DevicesPanelProps extends PanelCommonProps {
   onDeviceDeleted: (deviceId: string) => void;
 }
 
+export interface DirectTransferPanelProps extends PanelCommonProps {
+  onOpenDevices: () => void;
+}
+
 export interface CharacterStageProps {
   dialogue: DialogueEntry;
   onTapCharacter: () => void;
+  onOpenDirect?: () => void;
 }

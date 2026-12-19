@@ -15,6 +15,7 @@ import type { ArielExpression } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
 import type { BundleDto, FileDto, StorageStats } from '../types/api';
 import { formatBytes, formatDateTime, isImageMimeType } from '../utils/format';
+import { FileRail } from './FileRail';
 import { LightboxModal } from './LightboxModal';
 import { PanelHeader } from './PanelHeader';
 import type { DownloadPanelProps } from './panelTypes';
@@ -31,7 +32,8 @@ function extractExtensionLabel(fileName: string): string {
 
 function MimeIcon({ mimeType }: { mimeType: string }) {
   const mime = mimeType.toLowerCase();
-  const className = 'h-[19px] w-[19px] text-[#9E6D17]';
+  const className =
+    'h-[19px] w-[19px] text-[#9E6D17] md:h-[calc(26px*var(--pc-scale))] md:w-[calc(26px*var(--pc-scale))]';
   if (mime.startsWith('image/')) return <FileImage className={className} />;
   if (mime.startsWith('video/')) return <FileVideo className={className} />;
   if (mime.startsWith('audio/')) return <FileAudio className={className} />;
@@ -81,8 +83,8 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
       }}
       className="-m-1 inline-flex h-10 w-10 shrink-0 items-center justify-center no-underline"
     >
-      <span className="ariel-block-dl-btn inline-flex h-8 w-8 items-center justify-center rounded-full">
-        <Download className="h-3.5 w-3.5" />
+      <span className="ariel-block-dl-btn inline-flex h-8 w-8 items-center justify-center rounded-full md:h-[calc(32px*var(--pc-scale))] md:w-[calc(32px*var(--pc-scale))]">
+        <Download className="h-3.5 w-3.5 md:h-[calc(16px*var(--pc-scale))] md:w-[calc(16px*var(--pc-scale))]" />
       </span>
     </a>
   );
@@ -91,7 +93,7 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
     return (
       <li
         data-testid={`file-block-${file.id}`}
-        className="ariel-file-block-photo group relative h-[136px] w-[136px] shrink-0 snap-start overflow-hidden rounded-2xl sm:h-[146px] sm:w-[146px]"
+        className="ariel-file-block-photo ariel-file-card-size group relative shrink-0 snap-start overflow-hidden rounded-2xl md:rounded-[calc(20px*var(--pc-scale))]"
       >
         <button
           type="button"
@@ -104,6 +106,7 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
             src={thumbnailUrl}
             alt={file.originalName}
             loading="lazy"
+            draggable={false}
             onError={() => setFailedThumbnailUrl(thumbnailUrl)}
             className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
           />
@@ -112,12 +115,12 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end gap-1.5 bg-gradient-to-t from-[#1B1319]/88 via-[#1B1319]/52 to-transparent px-2.5 pt-8 pb-2 text-left">
           <div className="min-w-0 flex-1">
             <div
-              className="line-clamp-2 break-all text-[11px] font-semibold leading-tight text-[#FFFDF9]"
+              className="line-clamp-2 break-all text-[11px] font-semibold leading-tight text-[#FFFDF9] md:text-[calc(13.5px*var(--pc-scale))]"
               title={file.originalName}
             >
               {file.originalName}
             </div>
-            <div className="mt-0.5 text-[10px] font-medium tabular-nums text-[#F4E3BC]">
+            <div className="mt-0.5 text-[10px] font-medium tabular-nums text-[#F4E3BC] md:text-[calc(11.5px*var(--pc-scale))]">
               {formatBytes(file.size)}
             </div>
           </div>
@@ -130,7 +133,7 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
   return (
     <li
       data-testid={`file-block-${file.id}`}
-      className="ariel-file-block-doc relative flex h-[136px] w-[136px] shrink-0 snap-start flex-col justify-between gap-1.5 overflow-hidden rounded-2xl p-2.5 text-left transition-colors sm:h-[146px] sm:w-[146px]"
+      className="ariel-file-block-doc ariel-file-card-size relative flex shrink-0 snap-start flex-col justify-between gap-1.5 overflow-hidden rounded-2xl p-2.5 text-left transition-colors md:rounded-[calc(20px*var(--pc-scale))] md:p-[calc(16px*var(--pc-scale))]"
     >
       {isImage && (
         <button
@@ -143,12 +146,12 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
       )}
 
       <div className="flex shrink-0 items-center justify-between gap-1.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#DFC48A]/70 bg-white/85">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#DFC48A]/70 bg-white/85 md:h-[calc(48px*var(--pc-scale))] md:w-[calc(48px*var(--pc-scale))] md:rounded-[calc(13px*var(--pc-scale))]">
           <MimeIcon mimeType={file.mimeType} />
         </div>
         <span
           data-testid={`file-ext-${file.id}`}
-          className="rounded-md border border-[#DFC48A]/75 bg-[#FFF8E7]/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A5E14]"
+          className="rounded-md border border-[#DFC48A]/75 bg-[#FFF8E7]/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A5E14] md:px-[calc(9px*var(--pc-scale))] md:py-[calc(4px*var(--pc-scale))] md:text-[calc(11.5px*var(--pc-scale))]"
         >
           {extLabel}
         </span>
@@ -156,7 +159,7 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <div
-          className="line-clamp-2 break-all text-[12px] font-semibold leading-[1.32] text-[#2E232B]"
+          className="line-clamp-2 break-all text-[12px] font-semibold leading-[1.32] text-[#2E232B] md:text-[calc(14px*var(--pc-scale))]"
           title={file.originalName}
         >
           {file.originalName}
@@ -164,7 +167,7 @@ function FileBlock({ file, onPreview, onTriggerDialogue, onAnnounceStatus }: Fil
       </div>
 
       <div className="flex shrink-0 items-end justify-between gap-1.5">
-        <span className="truncate pb-0.5 text-[11px] font-medium tabular-nums text-[#7A6A76]">
+        <span className="truncate pb-0.5 text-[11px] font-medium tabular-nums text-[#7A6A76] md:text-[calc(12.5px*var(--pc-scale))]">
           {formatBytes(file.size)}
         </span>
         <div className="relative z-20 shrink-0">{downloadButton}</div>
@@ -316,9 +319,10 @@ function BundleCard({
       )}
 
       {bundle.files.length > 0 && (
-        <ul
-          data-testid={`bundle-file-rail-${bundle.id}`}
-          className="ariel-block-rail -mx-1 m-0 mt-3 flex list-none snap-x gap-2.5 overflow-x-auto px-1 pb-1.5"
+        <FileRail
+          testId={`bundle-file-rail-${bundle.id}`}
+          itemCount={bundle.files.length}
+          className="-mx-1 mt-3 px-1"
         >
           {bundle.files.map((file) => (
             <FileBlock
@@ -329,7 +333,7 @@ function BundleCard({
               onAnnounceStatus={onAnnounceStatus}
             />
           ))}
-        </ul>
+        </FileRail>
       )}
 
       <div

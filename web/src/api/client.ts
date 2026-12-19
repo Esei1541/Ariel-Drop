@@ -1,10 +1,13 @@
 import type {
   ApiErrorBody,
   BundleListResponse,
+  CreateDirectTransferResponse,
   DeleteBundleResponse,
   DeleteDeviceResponse,
   DeviceActionResponse,
   DeviceListResponse,
+  DirectTransferStorageStats,
+  DirectTransferTargetListResponse,
   StorageStats,
   UploadBundleResponse,
 } from '../types/api';
@@ -42,6 +45,13 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   BUNDLE_NOT_FOUND: '묶음을 찾을 수 없습니다.',
   FILE_NOT_FOUND: '파일을 찾을 수 없습니다.',
   DEVICE_NOT_FOUND: '기기를 찾을 수 없습니다.',
+  DIRECT_TRANSFER_STORAGE_EXCEEDED:
+    '직접 전송 임시 저장 공간(10GB)이 부족해 전송할 수 없습니다.',
+  TARGET_DEVICE_NOT_FOUND: '선택한 기기를 찾을 수 없습니다.',
+  TARGET_DEVICE_NOT_APPROVED: '승인된 기기로만 직접 전송할 수 있습니다.',
+  CANNOT_SEND_TO_SELF: '같은 기기로는 직접 전송할 수 없습니다.',
+  EMPTY_TRANSFER: '보낼 파일을 한 개 이상 선택해 주세요.',
+  MISSING_TARGET_DEVICE: '보낼 기기를 선택해 주세요.',
   INCOMPLETE_UPLOAD: '업로드 전송이 중간에 끊어졌습니다.',
   REQUEST_ERROR: '요청 처리 중 오류가 발생했습니다.',
 };
@@ -121,6 +131,146 @@ export function deleteDevice(deviceId: string): Promise<DeleteDeviceResponse> {
     `/api/v1/admin/devices/${encodeURIComponent(deviceId)}`,
     { method: 'DELETE' },
   );
+}
+
+export function fetchDirectTransferTargets(
+  signal?: AbortSignal,
+): Promise<DirectTransferTargetListResponse> {
+  return requestJson<DirectTransferTargetListResponse>('/api/v1/direct-transfers/targets', {
+    signal,
+  });
+}
+
+export function fetchDirectTransferStorage(
+  signal?: AbortSignal,
+): Promise<DirectTransferStorageStats> {
+  return requestJson<DirectTransferStorageStats>('/api/v1/direct-transfers/storage', { signal });
+}
+
+export function sendDirectTransferWithProgress(input: {
+  targetDeviceId: string;
+  files: File[];
+  onProgress?: (progress: UploadProgress) => void;
+  signal?: AbortSignal;
+}): Promise<CreateDirectTransferResponse> {
+  return new Promise((resolve, reject) => {
+    if (!input.targetDeviceId.trim()) {
+      reject(
+        new ApiClientError(
+          400,
+          'MISSING_TARGET_DEVICE',
+          resolveErrorMessage('MISSING_TARGET_DEVICE', 'Target device is required'),
+        ),
+      );
+      return;
+    }
+    if (input.files.length === 0) {
+      reject(
+        new ApiClientError(
+          400,
+          'EMPTY_TRANSFER',
+          resolveErrorMessage('EMPTY_TRANSFER', 'At least one file is required'),
+        ),
+      );
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('targetDeviceId', input.targetDeviceId);
+    for (const file of input.files) {
+      formData.append('files', file, file.name);
+    }
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanupSignal = () => {
+      if (input.signal) {
+        input.signal.removeEventListener('abort', onAbortSignal);
+      }
+    };
+
+    const failWith = (err: ApiClientError) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      reject(err);
+    };
+
+    const onAbortSignal = () => {
+      xhr.abort();
+    };
+
+    if (input.signal) {
+      if (input.signal.aborted) {
+        failWith(new ApiClientError(0, 'UPLOAD_ABORTED', '직접 전송을 취소했습니다.'));
+        return;
+      }
+      input.signal.addEventListener('abort', onAbortSignal, { once: true });
+    }
+
+    xhr.open('POST', '/api/v1/direct-transfers', true);
+
+    xhr.upload.onprogress = (event) => {
+      if (!input.onProgress) return;
+      const total = event.lengthComputable && event.total > 0 ? event.total : 0;
+      const percent = total > 0 ? Math.min(100, Math.round((event.loaded / total) * 100)) : 0;
+      input.onProgress({ loaded: event.loaded, total, percent });
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+
+      let parsed: unknown = null;
+      if (xhr.responseText.length > 0) {
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed !== null) {
+        resolve(parsed as CreateDirectTransferResponse);
+        return;
+      }
+
+      const errBody = parsed as ApiErrorBody | null;
+      const code =
+        errBody?.error?.code ??
+        (xhr.status === 413 ? 'DIRECT_TRANSFER_STORAGE_EXCEEDED' : `HTTP_${xhr.status}`);
+      const fallback =
+        xhr.status === 413
+          ? DEFAULT_ERROR_MESSAGES.DIRECT_TRANSFER_STORAGE_EXCEEDED!
+          : errBody?.error?.message ?? `직접 전송에 실패했습니다 (${xhr.status})`;
+      reject(
+        new ApiClientError(
+          xhr.status,
+          code,
+          resolveErrorMessage(code, fallback),
+          errBody?.error?.details,
+        ),
+      );
+    };
+
+    xhr.onerror = () => {
+      failWith(
+        new ApiClientError(
+          0,
+          'NETWORK_ERROR',
+          '네트워크 연결이 불안정하거나 서버 응답이 지연됐어요.',
+        ),
+      );
+    };
+
+    xhr.onabort = () => {
+      failWith(new ApiClientError(0, 'UPLOAD_ABORTED', '직접 전송을 취소했습니다.'));
+    };
+
+    xhr.send(formData);
+  });
 }
 
 export function uploadBundleWithProgress(input: {

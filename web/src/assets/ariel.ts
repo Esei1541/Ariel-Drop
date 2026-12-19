@@ -1,16 +1,22 @@
 import dialoguesRaw from '@assets/character/dialogues.json';
+import directPushFailed from '@assets/character/direct/ariel_direct_push_failed.webp';
+import directPushFailedMobile from '@assets/character/direct/ariel_direct_push_failed_m.webp';
+import directPush from '@assets/character/direct/ariel_direct_push.webp';
+import directPushMobile from '@assets/character/direct/ariel_direct_push_m.webp';
+import directPushSuccess from '@assets/character/direct/ariel_direct_push_success.webp';
+import directPushSuccessMobile from '@assets/character/direct/ariel_direct_push_success_m.webp';
 import portraitDefault from '@assets/character/portraits/ariel_portrait_default.png';
 import portraitDumbfounded from '@assets/character/portraits/ariel_portrait_dumbfounded.png';
 import portraitSleepy from '@assets/character/portraits/ariel_portrait_sleepy.png';
 import portraitSmile from '@assets/character/portraits/ariel_portrait_smile.png';
 import portraitSurprised from '@assets/character/portraits/ariel_portrait_surprised.png';
 import portraitYandere from '@assets/character/portraits/ariel_portrait_yandere.png';
-import standingDefault from '@assets/character/standing/ariel_standing_default.png';
-import standingDumbfounded from '@assets/character/standing/ariel_standing_dumbfounded.png';
-import standingSleepy from '@assets/character/standing/ariel_standing_sleepy.png';
-import standingSmile from '@assets/character/standing/ariel_standing_smile.png';
-import standingSurprised from '@assets/character/standing/ariel_standing_surprised.png';
-import standingYandere from '@assets/character/standing/ariel_standing_yandere.png';
+import standingDefault from '@assets/character/standing/ariel_standing_default.webp';
+import standingDumbfounded from '@assets/character/standing/ariel_standing_dumbfounded.webp';
+import standingSleepy from '@assets/character/standing/ariel_standing_sleepy.webp';
+import standingSmile from '@assets/character/standing/ariel_standing_smile.webp';
+import standingSurprised from '@assets/character/standing/ariel_standing_surprised.webp';
+import standingYandere from '@assets/character/standing/ariel_standing_yandere.webp';
 
 export type ArielExpression =
   | 'default'
@@ -102,5 +108,36 @@ export const PORTRAIT_ASSETS: Record<ArielExpression, string> = {
   yandere: portraitYandere,
   sleepy: portraitSleepy,
 };
+
+export const DIRECT_PUSH_ASSETS = {
+  desktop: {
+    compose: directPush,
+    success: directPushSuccess,
+    failed: directPushFailed,
+  },
+  mobile: {
+    compose: directPushMobile,
+    success: directPushSuccessMobile,
+    failed: directPushFailedMobile,
+  },
+} as const;
+
+let preloadedOnce = false;
+
+export function preloadCharacterAssets(): void {
+  if (preloadedOnce || typeof Image === 'undefined') return;
+  preloadedOnce = true;
+  const urls = [
+    ...Object.values(STANDING_ASSETS),
+    ...Object.values(PORTRAIT_ASSETS),
+    ...Object.values(DIRECT_PUSH_ASSETS.desktop),
+    ...Object.values(DIRECT_PUSH_ASSETS.mobile),
+  ];
+  for (const src of urls) {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = src;
+  }
+}
 
 export const DIALOGUE_BOOK = dialoguesRaw as DialogueBook;
