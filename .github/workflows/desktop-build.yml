@@ -1,0 +1,307 @@
+name: Desktop Build (macOS & Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_target:
+        description: "macOS Rust/Tauri build target"
+        type: choice
+        default: aarch64-apple-darwin
+        options:
+          - aarch64-apple-darwin
+          - universal-apple-darwin
+      build_profile:
+        description: "Build profile (ignored on desktop-v* tags, which always build release)"
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+            rust_target: ${{ inputs.macos_target || 'aarch64-apple-darwin' }}
+          - platform: windows
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect desktop app build mode
+        id: detect
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ -f desktop/package.json && -f desktop/src-tauri/tauri.conf.json ]]; then
+            echo "mode=build" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
+              echo "Error: desktop/package.json and desktop/src-tauri/tauri.conf.json are required for release tag builds." >&2
+              exit 1
+            fi
+            echo "mode=verify-env" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24 (verify-env mode)
+        if: steps.detect.outputs.mode != 'build'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Node.js 24 (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust targets
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUST_TARGET" == "universal-apple-darwin" ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          else
+            rustup target add "$RUST_TARGET"
+          fi
+
+      - name: Restore Rust cache (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Verify Tauri v2 build toolchain (pre-scaffold mode)
+        if: steps.detect.outputs.mode == 'verify-env'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist-artifacts/${PLATFORM}"
+          mkdir -p "$OUT_DIR"
+          REPORT="${OUT_DIR}/env-check-${PLATFORM}.txt"
+
+          {
+            echo "ArielDrop Desktop Build Environment Check"
+            echo "platform=${PLATFORM}"
+            echo "rust_target=${RUST_TARGET}"
+            echo "node=$(node -v)"
+            echo "pnpm=$(pnpm -v)"
+            echo "rustc=$(rustc --version)"
+            echo "cargo=$(cargo --version)"
+            echo "targets:"
+            rustup target list --installed
+          } > "$REPORT"
+
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR" || true' EXIT
+          cat > "${SMOKE_DIR}/smoke.rs" <<'EOF'
+          fn main() {
+              println!("arieldrop-toolchain-ok");
+          }
+          EOF
+
+          if [[ "$RUST_TARGET" == "universal-apple-darwin" ]]; then
+            rustc --target aarch64-apple-darwin "${SMOKE_DIR}/smoke.rs" -o "${SMOKE_DIR}/smoke-arm64"
+            rustc --target x86_64-apple-darwin "${SMOKE_DIR}/smoke.rs" -o "${SMOKE_DIR}/smoke-x64"
+            lipo -create "${SMOKE_DIR}/smoke-arm64" "${SMOKE_DIR}/smoke-x64" -output "${SMOKE_DIR}/smoke-universal"
+            file "${SMOKE_DIR}/smoke-universal" >> "$REPORT"
+            xcodebuild -version >> "$REPORT"
+          elif [[ "$PLATFORM" == "macos" ]]; then
+            rustc --target "$RUST_TARGET" "${SMOKE_DIR}/smoke.rs" -o "${SMOKE_DIR}/smoke"
+            file "${SMOKE_DIR}/smoke" >> "$REPORT"
+            xcodebuild -version >> "$REPORT"
+          else
+            WIN_SMOKE_DIR="$(cygpath -m "$SMOKE_DIR")"
+            rustc --target "$RUST_TARGET" "${WIN_SMOKE_DIR}/smoke.rs" -o "${WIN_SMOKE_DIR}/smoke.exe"
+            "${SMOKE_DIR}/smoke.exe" >> "$REPORT"
+          fi
+
+          cat "$REPORT"
+
+      - name: Install workspace dependencies (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f web/pnpm-lock.yaml ]]; then
+            pnpm --dir web install --frozen-lockfile
+          fi
+          pnpm --dir desktop install --frozen-lockfile
+
+      - name: Build Tauri v2 desktop app
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        env:
+          CI: "true"
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_PROFILE: ${{ inputs.build_profile }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          PROFILE="release"
+          if [[ "$GITHUB_REF" != refs/tags/desktop-v* && "$INPUT_PROFILE" == "debug" ]]; then
+            PROFILE="debug"
+          fi
+
+          TAURI_ARGS=(build --target "$RUST_TARGET")
+          if [[ "$PROFILE" == "debug" ]]; then
+            TAURI_ARGS+=(--debug)
+          fi
+
+          pnpm --dir desktop exec tauri "${TAURI_ARGS[@]}"
+
+      - name: Collect desktop installers and checksums (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_PROFILE: ${{ inputs.build_profile }}
+          PLATFORM: ${{ matrix.platform }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          PROFILE="release"
+          if [[ "$GITHUB_REF" != refs/tags/desktop-v* && "$INPUT_PROFILE" == "debug" ]]; then
+            PROFILE="debug"
+          fi
+
+          BUNDLE_ROOT="desktop/src-tauri/target/${RUST_TARGET}/${PROFILE}/bundle"
+          OUT_DIR="dist-artifacts/${PLATFORM}"
+          mkdir -p "$OUT_DIR"
+
+          shopt -s nullglob
+          COPIED=0
+          if [[ "$PLATFORM" == "macos" ]]; then
+            for f in "$BUNDLE_ROOT"/dmg/*.dmg "$BUNDLE_ROOT"/macos/*.tar.gz "$BUNDLE_ROOT"/macos/*.tar.gz.sig; do
+              cp "$f" "$OUT_DIR/"
+              COPIED=$((COPIED + 1))
+            done
+          else
+            for f in "$BUNDLE_ROOT"/nsis/*.exe "$BUNDLE_ROOT"/nsis/*.sig "$BUNDLE_ROOT"/msi/*.msi "$BUNDLE_ROOT"/msi/*.sig; do
+              cp "$f" "$OUT_DIR/"
+              COPIED=$((COPIED + 1))
+            done
+          fi
+          shopt -u nullglob
+
+          if [[ "$COPIED" -eq 0 ]]; then
+            echo "Error: no desktop bundle files found under ${BUNDLE_ROOT}" >&2
+            find "$BUNDLE_ROOT" -maxdepth 3 2>/dev/null || true
+            exit 1
+          fi
+
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outDir = process.argv[1];
+            const platform = process.argv[2];
+            const files = fs.readdirSync(outDir).filter((f) => !f.startsWith("SHA256SUMS")).sort();
+            const lines = files.map((file) => {
+              const hash = crypto.createHash("sha256").update(fs.readFileSync(path.join(outDir, file))).digest("hex");
+              return `${hash}  ${file}`;
+            });
+            fs.writeFileSync(path.join(outDir, `SHA256SUMS-${platform}.txt`), lines.join("\n") + "\n", "utf8");
+          ' "$OUT_DIR" "$PLATFORM"
+
+          ls -lh "$OUT_DIR"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arieldrop-desktop-${{ matrix.platform }}-${{ steps.detect.outputs.mode }}
+          path: dist-artifacts/${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Create Draft GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download desktop build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arieldrop-desktop-*-build
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          SUM_FILES=(release-assets/SHA256SUMS-*.txt)
+          if [[ "${#SUM_FILES[@]}" -gt 0 ]]; then
+            cat "${SUM_FILES[@]}" | sort -k2 > release-assets/SHA256SUMS.txt
+            rm -f "${SUM_FILES[@]}"
+          fi
+          shopt -u nullglob
+          ls -lh release-assets
+
+      - name: Create or update Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(release-assets/*)
+          shopt -u nullglob
+          if [[ "${#FILES[@]}" -eq 0 ]]; then
+            echo "Error: no release assets found to upload." >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --repo "$REPO" \
+              --draft \
+              --title "$TAG" \
+              --generate-notes
+          fi
