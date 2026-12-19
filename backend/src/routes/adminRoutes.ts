@@ -5,7 +5,7 @@ import { toPublicDeviceDto } from '../types.js';
 
 type IdParams = { Params: { id: string } };
 
-/** Unauthenticated: mount only on the internal (Tailnet) listener. */
+/** Unauthenticated: mount only on the internal (private network) listener. */
 export async function registerAdminRoutes(
   app: FastifyInstance,
   deps: { db: ArielDatabase },

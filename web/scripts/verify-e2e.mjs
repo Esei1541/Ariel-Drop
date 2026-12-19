@@ -392,19 +392,19 @@ async function run() {
     await mPage.waitForSelector('[data-testid="mobile-lobby-top"]');
 
     const mobileLobbyMetrics = await mPage.evaluate(() => {
-      const tailnet = document.querySelector('[data-testid="mobile-tailnet-badge"]').getBoundingClientRect();
+      const privateBadge = document.querySelector('[data-testid="mobile-private-badge"]').getBoundingClientRect();
       const gauge = document.querySelector('[data-testid="mobile-storage-gauge"]').getBoundingClientRect();
       const upload = document.querySelector('[data-testid="mobile-nav-upload"]').getBoundingClientRect();
       const download = document.querySelector('[data-testid="mobile-nav-download"]').getBoundingClientRect();
       const dlBadge = document.querySelector('[data-testid="mobile-download-badge"]').getBoundingClientRect();
       const bubble = document.querySelector('[data-testid="mobile-lobby-bubble"]').getBoundingClientRect();
       const standing = document.querySelector('[data-testid="mobile-ariel-standing-btn"]').getBoundingClientRect();
-      return { tailnet, gauge, upload, download, dlBadge, bubble, standing };
+      return { privateBadge, gauge, upload, download, dlBadge, bubble, standing };
     });
 
     assert.ok(
-      mobileLobbyMetrics.tailnet.right <= mobileLobbyMetrics.gauge.left,
-      'Mobile lobby: Tailnet must be left of storage gauge',
+      mobileLobbyMetrics.privateBadge.right <= mobileLobbyMetrics.gauge.left,
+      'Mobile lobby: Private badge must be left of storage gauge',
     );
     assert.ok(
       Math.abs(mobileLobbyMetrics.upload.top - mobileLobbyMetrics.download.top) < 4 &&
