@@ -1,0 +1,801 @@
+package com.arieldrop.app.core.network
+
+import com.arieldrop.app.core.contracts.ArielBackendClient
+import com.arieldrop.app.core.contracts.DeviceKeyStore
+import com.arieldrop.app.core.contracts.DownloadDestination
+import com.arieldrop.app.core.contracts.UploadSourceReader
+import com.arieldrop.app.core.crypto.RequestSigner
+import com.arieldrop.app.core.model.ApiErrorEnvelope
+import com.arieldrop.app.core.model.AppUpdateCheckResponse
+import com.arieldrop.app.core.model.ArielApiException
+import com.arieldrop.app.core.model.BundleDto
+import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.DeleteBundleResponse
+import com.arieldrop.app.core.model.DeviceMeResponse
+import com.arieldrop.app.core.model.HealthzResponse
+import com.arieldrop.app.core.model.PublicDeviceDto
+import com.arieldrop.app.core.model.RegisterDeviceRequest
+import com.arieldrop.app.core.model.RegisterDeviceResponse
+import com.arieldrop.app.core.model.SaveAllReport
+import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateDeviceNameRequest
+import com.arieldrop.app.core.model.UploadBundleResponse
+import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.storage.DownloadFilenameHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
+import okio.BufferedSink
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+class DeviceAuthTag(
+    val deviceId: String,
+    val allowUnsignedMultipart: Boolean = false,
+)
+
+private const val TITLE_MAX_LENGTH = 200
+private const val MEMO_MAX_LENGTH = 4000
+private const val REGISTER_PATH = "/api/v1/devices/register"
+private const val COPY_CHUNK_SIZE = 64 * 1024
+private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
+private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
+private const val OCTET_STREAM = "application/octet-stream"
+
+internal class DestinationIOException(cause: IOException) : IOException(cause.message, cause)
+
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+@OptIn(ExperimentalSerializationApi::class)
+private val apiJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+@Serializable
+private data class BundleEnvelope(val bundle: BundleDto)
+
+/**
+ * 네트워크 인터셉터로 동작하므로 실제로 전송되는 시도마다 새 timestamp와 nonce로 서명된다.
+ */
+internal class DeviceSigningInterceptor(
+    private val keyStore: DeviceKeyStore,
+    private val clockSeconds: () -> Long,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val url = request.url
+        if (request.method == "POST" && url.encodedPath == REGISTER_PATH) {
+            return chain.proceed(request)
+        }
+        val tag = request.tag(DeviceAuthTag::class.java) ?: return chain.proceed(request)
+
+        val builder = request.newBuilder()
+        val body = request.body
+        val bodySha256 = when {
+            request.method == "GET" || request.method == "HEAD" || body == null ->
+                RequestSigner.EMPTY_BODY_SHA256
+
+            request.method == "POST" &&
+                tag.allowUnsignedMultipart &&
+                body.contentType().isMultipartFormData() ->
+                RequestSigner.UNSIGNED_PAYLOAD_MARKER
+
+            else -> {
+                // 해시한 바이트와 전송하는 바이트가 같도록 한 번만 읽고 그 사본을 전송한다.
+                val bytes = Buffer().also { body.writeTo(it) }.readByteString()
+                builder.method(request.method, bytes.toRequestBody(body.contentType()))
+                RequestSigner.sha256Hex(bytes.toByteArray())
+            }
+        }
+
+        val pathAndQuery = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+        val headers = try {
+            RequestSigner.signRequestHeaders(
+                method = request.method,
+                urlPathAndQuery = pathAndQuery,
+                bodySha256 = bodySha256,
+                deviceId = tag.deviceId,
+                keyStore = keyStore,
+                timestampSec = clockSeconds(),
+            )
+        } catch (failure: Exception) {
+            throw IOException("요청 서명에 실패했습니다", failure)
+        }
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        return chain.proceed(builder.build())
+    }
+
+    private fun MediaType?.isMultipartFormData(): Boolean =
+        this != null &&
+            type.equals("multipart", ignoreCase = true) &&
+            subtype.equals("form-data", ignoreCase = true)
+}
+
+internal class CountingStreamRequestBody(
+    private val draft: UploadFileDraft,
+    private val sourceReader: UploadSourceReader,
+    private val onBytesWritten: (Long) -> Unit,
+    private val onComplete: () -> Unit,
+) : RequestBody() {
+    override fun contentType(): MediaType =
+        draft.mimeType.toMediaTypeOrNull() ?: OCTET_STREAM.toMediaType()
+
+    override fun contentLength(): Long = draft.sizeBytes.takeIf { it >= 0L } ?: -1L
+
+    override fun isOneShot(): Boolean = true
+
+    override fun writeTo(sink: BufferedSink) {
+        val declared = contentLength()
+        val input = try {
+            sourceReader.openInputStream(draft)
+        } catch (failure: IOException) {
+            throw failure
+        } catch (failure: Exception) {
+            throw IOException("파일을 열 수 없습니다: ${draft.displayName}", failure)
+        }
+
+        input.use { stream ->
+            val buffer = ByteArray(COPY_CHUNK_SIZE)
+            var total = 0L
+            while (true) {
+                val read = try {
+                    stream.read(buffer)
+                } catch (failure: IOException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    throw IOException("파일을 읽을 수 없습니다: ${draft.displayName}", failure)
+                }
+                if (read < 0) break
+                if (read == 0) continue
+                if (declared >= 0L && total + read > declared) {
+                    throw IOException("전송 중 파일 크기가 늘어났습니다: ${draft.displayName}")
+                }
+                sink.write(buffer, 0, read)
+                total += read
+                onBytesWritten(read.toLong())
+            }
+            if (declared >= 0L && total != declared) {
+                throw IOException("전송 중 파일 크기가 줄어들었습니다: ${draft.displayName}")
+            }
+        }
+        onComplete()
+    }
+}
+
+class OkHttpArielBackendClient(
+    keyStore: DeviceKeyStore,
+    baseClient: OkHttpClient = OkHttpClient(),
+    clockSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ArielBackendClient {
+
+    // 리다이렉트를 따라가면 서명 헤더가 다른 주소로 전송될 수 있으므로 끈다.
+    internal val apiClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addNetworkInterceptor(DeviceSigningInterceptor(keyStore, clockSeconds))
+        .build()
+
+    internal val transferClient: OkHttpClient = apiClient.newBuilder()
+        .readTimeout(10, TimeUnit.MINUTES)
+        .writeTimeout(10, TimeUnit.MINUTES)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    internal val probeClient: OkHttpClient = apiClient.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    override suspend fun registerDevice(
+        serverUrl: String,
+        deviceName: String,
+        model: String?,
+        publicKeyBase64: String,
+    ): PublicDeviceDto {
+        val payload = apiJson.encodeToString(
+            RegisterDeviceRequest.serializer(),
+            RegisterDeviceRequest(name = deviceName, model = model, publicKey = publicKeyBase64),
+        )
+        val request = Request.Builder()
+            .url(apiUrl(serverUrl, "devices", "register").build())
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, RegisterDeviceResponse.serializer()).device
+    }
+
+    override suspend fun getDeviceMe(serverUrl: String, deviceId: String): PublicDeviceDto {
+        val request = signedRequest(apiUrl(serverUrl, "devices", "me").build(), deviceId).get().build()
+        return requestJson(apiClient, request, DeviceMeResponse.serializer()).device
+    }
+
+    override suspend fun updateDeviceName(
+        serverUrl: String,
+        deviceId: String,
+        deviceName: String,
+    ): PublicDeviceDto {
+        val payload = apiJson.encodeToString(
+            UpdateDeviceNameRequest.serializer(),
+            UpdateDeviceNameRequest(name = deviceName),
+        )
+        val request = signedRequest(apiUrl(serverUrl, "devices", "me").build(), deviceId)
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, DeviceMeResponse.serializer()).device
+    }
+
+    override suspend fun probeExternalListener(serverUrl: String): Boolean {
+        val base = serverUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return false
+        val url = base.newBuilder()
+            .query(null)
+            .fragment(null)
+            .addPathSegment("healthz")
+            .build()
+        val request = Request.Builder().url(url).get().build()
+        return try {
+            execute(probeClient, request) { response ->
+                if (!response.isSuccessful) return@execute false
+                val text = try {
+                    response.peekBody(MAX_PROBE_BODY_BYTES).string()
+                } catch (_: IOException) {
+                    return@execute false
+                }
+                val health = try {
+                    apiJson.decodeFromString(HealthzResponse.serializer(), text)
+                } catch (_: IllegalArgumentException) {
+                    return@execute false
+                }
+                health.ok && health.listener == "external"
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto {
+        val request = signedRequest(apiUrl(serverUrl, "storage").build(), deviceId).get().build()
+        return requestJson(apiClient, request, StorageStatsDto.serializer())
+    }
+
+    override suspend fun listBundles(
+        serverUrl: String,
+        deviceId: String,
+        limit: Int,
+        offset: Int,
+    ): BundleListResponse {
+        val url = apiUrl(serverUrl, "bundles")
+            .addQueryParameter("limit", limit.toString())
+            .addQueryParameter("offset", offset.toString())
+            .build()
+        val request = signedRequest(url, deviceId).get().build()
+        return requestJson(apiClient, request, BundleListResponse.serializer())
+    }
+
+    override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto {
+        val request = signedRequest(apiUrl(serverUrl, "bundles", bundleId).build(), deviceId).get().build()
+        return requestJson(apiClient, request, BundleEnvelope.serializer()).bundle
+    }
+
+    override suspend fun uploadBundle(
+        serverUrl: String,
+        deviceId: String,
+        title: String?,
+        memo: String?,
+        files: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit,
+    ): UploadBundleResponse {
+        val normalizedTitle = title?.trim().orEmpty()
+        if (normalizedTitle.length > TITLE_MAX_LENGTH) {
+            throw ArielApiException(400, "TITLE_TOO_LONG", "제목은 ${TITLE_MAX_LENGTH}자까지 입력할 수 있습니다")
+        }
+        val normalizedMemo = memo?.trim().orEmpty()
+        if (normalizedMemo.length > MEMO_MAX_LENGTH) {
+            throw ArielApiException(400, "MEMO_TOO_LONG", "메모는 ${MEMO_MAX_LENGTH}자까지 입력할 수 있습니다")
+        }
+        if (files.isEmpty()) {
+            throw ArielApiException(400, "EMPTY_BUNDLE", "업로드할 파일을 한 개 이상 선택해 주세요")
+        }
+
+        val totalBytes = if (files.all { it.sizeBytes >= 0L }) files.sumOf { it.sizeBytes } else -1L
+        var transferred = 0L
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply {
+                if (normalizedTitle.isNotEmpty()) addFormDataPart("title", normalizedTitle)
+                if (normalizedMemo.isNotEmpty()) addFormDataPart("memo", normalizedMemo)
+                for (draft in files) {
+                    addFormDataPart(
+                        "files",
+                        multipartFilename(draft.displayName),
+                        CountingStreamRequestBody(
+                            draft = draft,
+                            sourceReader = sourceReader,
+                            onBytesWritten = { count ->
+                                transferred += count
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                            onComplete = {
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                        ),
+                    )
+                }
+            }
+            .build()
+
+        val request = signedRequest(
+            apiUrl(serverUrl, "bundles").build(),
+            deviceId,
+            allowUnsignedMultipart = true,
+        ).post(multipart).build()
+        return requestJson(transferClient, request, UploadBundleResponse.serializer())
+    }
+
+    override suspend fun deleteBundle(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+    ): DeleteBundleResponse {
+        val request = signedRequest(apiUrl(serverUrl, "bundles", bundleId).build(), deviceId)
+            .delete(null)
+            .build()
+        return requestJson(apiClient, request, DeleteBundleResponse.serializer())
+    }
+
+    override suspend fun downloadFile(
+        serverUrl: String,
+        deviceId: String,
+        fileId: String,
+        fallbackFileName: String,
+        fallbackMimeType: String,
+        expectedSize: Long,
+        destination: DownloadDestination,
+        onProgress: (TransferProgress) -> Unit,
+    ): SavedFileResult = download(
+        url = apiUrl(serverUrl, "files", fileId, "download").build(),
+        deviceId = deviceId,
+        fallbackFileName = fallbackFileName,
+        fallbackMimeType = fallbackMimeType,
+        expectedSize = expectedSize,
+        destination = destination,
+        onProgress = onProgress,
+    )
+
+    override suspend fun downloadArchive(
+        serverUrl: String,
+        deviceId: String,
+        bundle: BundleDto,
+        destination: DownloadDestination,
+        onProgress: (TransferProgress) -> Unit,
+    ): SavedFileResult {
+        val baseName = bundle.title?.trim()?.takeIf { it.isNotEmpty() } ?: "bundle-${bundle.id.take(8)}"
+        val fallbackName = if (baseName.endsWith(".zip", ignoreCase = true)) baseName else "$baseName.zip"
+        return download(
+            url = apiUrl(serverUrl, "bundles", bundle.id, "archive").build(),
+            deviceId = deviceId,
+            fallbackFileName = fallbackName,
+            fallbackMimeType = "application/zip",
+            expectedSize = -1L,
+            destination = destination,
+            onProgress = onProgress,
+        )
+    }
+
+    override suspend fun downloadAllFiles(
+        serverUrl: String,
+        deviceId: String,
+        bundle: BundleDto,
+        destination: DownloadDestination,
+        onProgress: (TransferProgress) -> Unit,
+    ): SaveAllReport {
+        val files = bundle.files.sortedBy { it.sortOrder }
+        val totalBytes = files.sumOf { it.size }
+        val savedNames = mutableListOf<String>()
+        val failedFiles = mutableListOf<Pair<String, String>>()
+        var processedBytes = 0L
+        var reportedBytes = 0L
+
+        fun report(label: String, bytes: Long) {
+            reportedBytes = maxOf(reportedBytes, bytes)
+            onProgress(TransferProgress(label, reportedBytes, totalBytes))
+        }
+
+        for (file in files) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val saved = downloadFile(
+                    serverUrl = serverUrl,
+                    deviceId = deviceId,
+                    fileId = file.id,
+                    fallbackFileName = file.originalName,
+                    fallbackMimeType = file.mimeType,
+                    expectedSize = file.size,
+                    destination = destination,
+                    onProgress = { progress ->
+                        report(file.originalName, processedBytes + minOf(progress.bytesTransferred, file.size))
+                    },
+                )
+                savedNames += saved.fileName
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: ArielApiException) {
+                if (failure.stopsBatchDownload()) throw failure
+                failedFiles += file.originalName to failure.message
+            } catch (failure: IOException) {
+                if (savedNames.isEmpty() && failedFiles.isEmpty() &&
+                    failure !is java.io.FileNotFoundException &&
+                    failure !is DestinationIOException
+                ) {
+                    throw failure
+                }
+                failedFiles += file.originalName to (failure.message ?: "파일을 다운로드하지 못했습니다")
+            } catch (failure: Exception) {
+                failedFiles += file.originalName to (failure.message ?: "파일을 다운로드하지 못했습니다")
+            }
+            processedBytes += file.size
+            report(file.originalName, processedBytes)
+        }
+
+        return SaveAllReport(
+            totalCount = files.size,
+            savedCount = savedNames.size,
+            savedNames = savedNames,
+            failedFiles = failedFiles,
+        )
+    }
+
+    override suspend fun fetchThumbnailBytes(
+        serverUrl: String,
+        deviceId: String,
+        fileId: String,
+    ): ByteArray? {
+        val request = signedRequest(apiUrl(serverUrl, "files", fileId, "thumb").build(), deviceId).get().build()
+        return execute(apiClient, request) { response ->
+            when {
+                response.code == 404 -> null
+                !response.isSuccessful -> throw response.toApiException()
+                else -> response.body?.bytes() ?: throw IOException("미리보기 응답이 비어 있습니다")
+            }
+        }
+    }
+
+    private sealed interface BoundedFetchResult {
+        data class Success(val bytes: ByteArray) : BoundedFetchResult
+        data object NotFound : BoundedFetchResult
+        data object Rejected : BoundedFetchResult
+    }
+
+    override suspend fun fetchFilePreviewBytes(
+        serverUrl: String,
+        deviceId: String,
+        fileId: String,
+        maxBytes: Long,
+    ): ByteArray? {
+        // Prefer the lightweight /preview endpoint (1600px WebP for static images, original
+        // stream for animated GIF/WebP), falling back to /download only when /preview returns 404.
+        return when (
+            val preview = fetchBoundedBytes(
+                url = apiUrl(serverUrl, "files", fileId, "preview").build(),
+                deviceId = deviceId,
+                maxBytes = maxBytes,
+            )
+        ) {
+            is BoundedFetchResult.Success -> preview.bytes
+            BoundedFetchResult.Rejected -> null
+            BoundedFetchResult.NotFound -> when (
+                val fallback = fetchBoundedBytes(
+                    url = apiUrl(serverUrl, "files", fileId, "download").build(),
+                    deviceId = deviceId,
+                    maxBytes = maxBytes,
+                )
+            ) {
+                is BoundedFetchResult.Success -> fallback.bytes
+                BoundedFetchResult.NotFound, BoundedFetchResult.Rejected -> null
+            }
+        }
+    }
+
+    private suspend fun fetchBoundedBytes(
+        url: HttpUrl,
+        deviceId: String,
+        maxBytes: Long,
+    ): BoundedFetchResult {
+        val request = signedRequest(url, deviceId)
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+        return execute(transferClient, request) { response ->
+            when {
+                response.code == 404 -> BoundedFetchResult.NotFound
+                !response.isSuccessful -> throw response.toApiException()
+                else -> {
+                    val body = response.body ?: return@execute BoundedFetchResult.Rejected
+                    val declaredLength = body.contentLength()
+                    if (declaredLength > maxBytes) return@execute BoundedFetchResult.Rejected
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0L
+                    body.byteStream().use { stream ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > maxBytes) return@execute BoundedFetchResult.Rejected
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    val bytes = output.toByteArray()
+                    if (bytes.isEmpty()) BoundedFetchResult.Rejected else BoundedFetchResult.Success(bytes)
+                }
+            }
+        }
+    }
+
+    override suspend fun checkAppUpdate(
+        serverUrl: String,
+        deviceId: String,
+    ): AppUpdateCheckResponse {
+        val request = signedRequest(apiUrl(serverUrl, "app", "update").build(), deviceId).get().build()
+        return requestJson(apiClient, request, AppUpdateCheckResponse.serializer())
+    }
+
+    override suspend fun downloadAppUpdateApk(
+        serverUrl: String,
+        deviceId: String,
+        expectedSha256: String,
+        expectedSize: Long,
+        destinationFile: File,
+        onProgress: (TransferProgress) -> Unit,
+    ): File {
+        val normalizedExpectedSha = expectedSha256.trim().lowercase()
+        if (normalizedExpectedSha.length != 64 || !normalizedExpectedSha.all { it in '0'..'9' || it in 'a'..'f' }) {
+            throw IOException("업데이트 APK 해시 정보가 올바르지 않습니다")
+        }
+
+        val request = signedRequest(apiUrl(serverUrl, "app", "update", "apk").build(), deviceId)
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+
+        return execute(transferClient, request) { response ->
+            if (!response.isSuccessful) throw response.toApiException()
+            val body = response.body ?: throw IOException("업데이트 APK 응답이 비어 있습니다")
+            val contentLength = body.contentLength()
+            val totalBytes = when {
+                contentLength > 0L -> contentLength
+                expectedSize > 0L -> expectedSize
+                else -> -1L
+            }
+
+            val parent = destinationFile.parentFile
+                ?: throw IOException("업데이트 저장 경로를 확인할 수 없습니다")
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("업데이트 캐시 폴더를 생성할 수 없습니다")
+            }
+
+            val partFile = File(parent, "${destinationFile.name}.part")
+            if (partFile.exists()) partFile.delete()
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalRead = 0L
+            try {
+                body.byteStream().use { input ->
+                    partFile.outputStream().use { output ->
+                        val buffer = ByteArray(COPY_CHUNK_SIZE)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            totalRead += read
+                            onProgress(TransferProgress(destinationFile.name, totalRead, totalBytes))
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (expectedSize > 0L && totalRead != expectedSize) {
+                    throw IOException("다운로드된 APK 크기가 일치하지 않습니다")
+                }
+
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (actualSha != normalizedExpectedSha) {
+                    throw IOException("다운로드된 APK 무결성 검증(SHA-256)에 실패했습니다")
+                }
+
+                if (destinationFile.exists() && !destinationFile.delete()) {
+                    throw IOException("기존 임시 APK 파일을 교체할 수 없습니다")
+                }
+                if (!partFile.renameTo(destinationFile)) {
+                    partFile.copyTo(destinationFile, overwrite = true)
+                    partFile.delete()
+                }
+                destinationFile
+            } catch (failure: Throwable) {
+                partFile.delete()
+                throw failure
+            }
+        }
+    }
+
+    private suspend fun download(
+        url: HttpUrl,
+        deviceId: String,
+        fallbackFileName: String,
+        fallbackMimeType: String,
+        expectedSize: Long,
+        destination: DownloadDestination,
+        onProgress: (TransferProgress) -> Unit,
+    ): SavedFileResult {
+        val request = signedRequest(url, deviceId)
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+        return execute(transferClient, request) { response ->
+            if (!response.isSuccessful) throw response.toApiException()
+            val body = response.body ?: throw IOException("다운로드 응답이 비어 있습니다")
+
+            val fileName = DownloadFilenameHelper.sanitizeDownloadFilename(
+                DownloadFilenameHelper.parseContentDispositionFilename(response.header("Content-Disposition")),
+                fallback = DownloadFilenameHelper.sanitizeDownloadFilename(fallbackFileName),
+            )
+            val mimeType = body.contentType()?.let { "${it.type}/${it.subtype}" }
+                ?: fallbackMimeType.ifBlank { OCTET_STREAM }
+            val contentLength = body.contentLength()
+            val totalBytes = if (contentLength >= 0L) contentLength else expectedSize
+            var reported = 0L
+
+            body.byteStream().use { stream ->
+                try {
+                    destination.saveStream(fileName, mimeType, contentLength, stream) { bytes ->
+                        reported = maxOf(reported, bytes)
+                        onProgress(TransferProgress(fileName, reported, totalBytes))
+                    }
+                } catch (failure: IOException) {
+                    if (failure is java.io.FileNotFoundException) throw failure
+                    throw DestinationIOException(failure)
+                }
+            }
+        }
+    }
+
+    private fun apiUrl(serverUrl: String, vararg segments: String): HttpUrl.Builder {
+        val base = serverUrl.trim().trimEnd('/').toHttpUrlOrNull()
+            ?: throw ArielApiException(0, "INVALID_SERVER_URL", "서버 주소 형식이 올바르지 않습니다")
+        val builder = base.newBuilder()
+            .query(null)
+            .fragment(null)
+            .addPathSegment("api")
+            .addPathSegment("v1")
+        segments.forEach { builder.addPathSegment(it) }
+        return builder
+    }
+
+    private fun signedRequest(
+        url: HttpUrl,
+        deviceId: String,
+        allowUnsignedMultipart: Boolean = false,
+    ): Request.Builder =
+        Request.Builder()
+            .url(url)
+            .tag(DeviceAuthTag::class.java, DeviceAuthTag(deviceId, allowUnsignedMultipart))
+
+    private suspend fun <T> requestJson(
+        client: OkHttpClient,
+        request: Request,
+        serializer: KSerializer<T>,
+    ): T = execute(client, request) { response ->
+        if (!response.isSuccessful) throw response.toApiException()
+        val text = response.body?.string().orEmpty()
+        try {
+            apiJson.decodeFromString(serializer, text)
+        } catch (_: IllegalArgumentException) {
+            throw ArielApiException(response.code, "INVALID_RESPONSE", "서버 응답을 해석할 수 없습니다")
+        }
+    }
+
+    /** 코루틴이 취소되면 진행 중인 Call도 취소해 블로킹 읽기와 쓰기를 즉시 중단한다. */
+    private suspend fun <T> execute(
+        client: OkHttpClient,
+        request: Request,
+        handle: suspend (Response) -> T,
+    ): T = coroutineScope {
+        val call = client.newCall(request)
+        val watcher = launch(ioDispatcher, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        try {
+            withContext(ioDispatcher) {
+                call.execute().use { handle(it) }
+            }
+        } catch (failure: Throwable) {
+            // 취소 때문에 발생한 IOException은 CancellationException으로 전달한다.
+            currentCoroutineContext().ensureActive()
+            throw failure
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private fun Response.toApiException(): ArielApiException {
+        val text = try {
+            peekBody(MAX_ERROR_BODY_BYTES).string()
+        } catch (_: IOException) {
+            ""
+        }
+        val error = try {
+            apiJson.decodeFromString(ApiErrorEnvelope.serializer(), text).error
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return ArielApiException(
+            statusCode = code,
+            code = error?.code ?: "HTTP_$code",
+            message = error?.message ?: "서버 요청에 실패했습니다 (HTTP $code)",
+        )
+    }
+
+    private fun ArielApiException.stopsBatchDownload(): Boolean =
+        statusCode == 401 ||
+            statusCode == 429 ||
+            (statusCode == 403 && (code == "DEVICE_PENDING" || code == "DEVICE_REVOKED")) ||
+            (statusCode == 404 && (code == "BUNDLE_NOT_FOUND" || code == "NOT_FOUND" || code == "HTTP_404")) ||
+            (statusCode == 405 && code == "HTTP_405") ||
+            code == "INVALID_RESPONSE" ||
+            statusCode in 300..399 ||
+            (statusCode in listOf(502, 503, 504) && code != "AUTH_CAPACITY_EXCEEDED")
+
+    private fun multipartFilename(displayName: String): String {
+        val safe = buildString(displayName.length) {
+            for (char in displayName) {
+                append(if (char.isISOControl() || char == '"' || char == '\\') '_' else char)
+            }
+        }
+        return safe.ifBlank { "file" }
+    }
+}

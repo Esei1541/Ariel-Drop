@@ -1,0 +1,183 @@
+import type { Readable } from 'node:stream';
+
+import { isThumbnailCandidate } from './storage/thumbnail.js';
+
+export type DeviceStatus = 'PENDING' | 'APPROVED' | 'REVOKED';
+
+export interface FileRecord {
+  id: string;
+  bundleId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  storageKey: string;
+  thumbKey: string | null;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+  createdAt: number;
+}
+
+export interface BundleRecord {
+  id: string;
+  title: string | null;
+  memo: string | null;
+  totalSize: number;
+  fileCount: number;
+  createdAt: number;
+  uploadedByDeviceId: string | null;
+}
+
+export interface BundleWithFiles extends BundleRecord {
+  files: FileRecord[];
+}
+
+export interface DeviceRecord {
+  id: string;
+  name: string;
+  model: string | null;
+  publicKeyPem: string;
+  fingerprint: string;
+  status: DeviceStatus;
+  createdAt: number;
+  approvedAt: number | null;
+  revokedAt: number | null;
+  lastUsedAt: number | null;
+}
+
+export interface PublicDeviceDto {
+  id: string;
+  name: string;
+  model: string | null;
+  fingerprint: string;
+  status: DeviceStatus;
+  createdAt: number;
+  approvedAt: number | null;
+  revokedAt: number | null;
+  lastUsedAt: number | null;
+}
+
+export interface FileDto {
+  id: string;
+  bundleId: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  hasThumbnail: boolean;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+  createdAt: number;
+  downloadUrl: string;
+  thumbnailUrl: string | null;
+  previewUrl: string | null;
+}
+
+export interface BundleDto {
+  id: string;
+  title: string | null;
+  memo: string | null;
+  totalSize: number;
+  fileCount: number;
+  createdAt: number;
+  uploadedByDeviceId: string | null;
+  archiveUrl: string;
+  files: FileDto[];
+}
+
+export interface StorageStats {
+  usedBytes: number;
+  maxBytes: number;
+  availableBytes: number;
+  bundleCount: number;
+  fileCount: number;
+}
+
+export interface StagedFileInfo {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  stagedFilePath: string;
+  stagedThumbPath: string | null;
+  width: number | null;
+  height: number | null;
+  sortOrder: number;
+}
+
+export interface StagingSession {
+  readonly stagingId: string;
+  readonly sessionDir: string;
+  readonly totalBytes: number;
+  readonly files: readonly StagedFileInfo[];
+  stageFileStream(input: {
+    stream: Readable;
+    originalName: string;
+    mimeType: string;
+  }): Promise<StagedFileInfo>;
+  cleanup(): Promise<void>;
+}
+
+export interface CommitBundleResult {
+  bundle: BundleWithFiles;
+  evictedBundleIds: string[];
+  storage: StorageStats;
+}
+
+export interface OrphanCleanupReport {
+  removedStagingEntries: number;
+  removedOrphanFileDirs: number;
+  removedOrphanThumbDirs: number;
+}
+
+export function toFileDto(file: FileRecord): FileDto {
+  return {
+    id: file.id,
+    bundleId: file.bundleId,
+    originalName: file.originalName,
+    mimeType: file.mimeType,
+    size: file.size,
+    sha256: file.sha256,
+    hasThumbnail: file.thumbKey !== null,
+    width: file.width,
+    height: file.height,
+    sortOrder: file.sortOrder,
+    createdAt: file.createdAt,
+    downloadUrl: `/api/v1/files/${file.id}/download`,
+    thumbnailUrl: file.thumbKey !== null ? `/api/v1/files/${file.id}/thumb` : null,
+    previewUrl: isThumbnailCandidate(file.mimeType)
+      ? `/api/v1/files/${file.id}/preview`
+      : null,
+  };
+}
+
+export function toBundleDto(bundle: BundleWithFiles): BundleDto {
+  return {
+    id: bundle.id,
+    title: bundle.title,
+    memo: bundle.memo,
+    totalSize: bundle.totalSize,
+    fileCount: bundle.fileCount,
+    createdAt: bundle.createdAt,
+    uploadedByDeviceId: bundle.uploadedByDeviceId,
+    archiveUrl: `/api/v1/bundles/${bundle.id}/archive`,
+    files: bundle.files.map(toFileDto),
+  };
+}
+
+export function toPublicDeviceDto(device: DeviceRecord): PublicDeviceDto {
+  return {
+    id: device.id,
+    name: device.name,
+    model: device.model,
+    fingerprint: device.fingerprint,
+    status: device.status,
+    createdAt: device.createdAt,
+    approvedAt: device.approvedAt,
+    revokedAt: device.revokedAt,
+    lastUsedAt: device.lastUsedAt,
+  };
+}

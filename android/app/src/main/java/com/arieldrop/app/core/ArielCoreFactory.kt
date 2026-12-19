@@ -1,0 +1,26 @@
+package com.arieldrop.app.core
+
+import android.content.Context
+import com.arieldrop.app.core.contracts.ArielAppDependencies
+import com.arieldrop.app.core.crypto.AndroidDeviceKeyStore
+import com.arieldrop.app.core.dialogue.ArielDialogueEngine
+import com.arieldrop.app.core.dialogue.AssetDialogueRepository
+import com.arieldrop.app.core.network.OkHttpArielBackendClient
+import com.arieldrop.app.core.storage.ContentResolverUploadSourceReader
+import com.arieldrop.app.core.storage.MediaStoreDownloadDestination
+import com.arieldrop.app.core.storage.SharedPrefsDevicePreferencesStore
+import com.arieldrop.app.core.update.AndroidAppUpdateInstaller
+
+fun createArielCoreDependencies(context: Context): ArielAppDependencies {
+    val appContext = context.applicationContext
+    val keyStore = AndroidDeviceKeyStore(appContext)
+    return ArielAppDependencies(
+        keyStore = keyStore,
+        preferencesStore = SharedPrefsDevicePreferencesStore(appContext),
+        backendClient = OkHttpArielBackendClient(keyStore),
+        dialogueEngine = ArielDialogueEngine(AssetDialogueRepository(appContext).load()),
+        uploadSourceReader = ContentResolverUploadSourceReader(appContext),
+        downloadDestination = MediaStoreDownloadDestination(appContext),
+        appUpdateInstaller = AndroidAppUpdateInstaller(appContext),
+    )
+}

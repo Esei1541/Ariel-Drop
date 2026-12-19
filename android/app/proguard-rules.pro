@@ -1,0 +1,7 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class com.arieldrop.app.core.model.** { *; }
+-keepclassmembers enum com.arieldrop.app.core.model.** { *; }
+-keep class com.arieldrop.app.core.network.** { *; }
+-keep class com.arieldrop.app.core.dialogue.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

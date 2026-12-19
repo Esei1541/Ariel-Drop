@@ -1,0 +1,4 @@
+# Optional default ArielDrop external listener URL baked into the APK at build time.
+# When omitted or empty, the app prompts for the server URL on first launch and keeps
+# the server URL directly editable in the Connection screen.
+ariel.defaultServerUrl=https://your-server.example.com:10000

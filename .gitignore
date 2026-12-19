@@ -1,0 +1,40 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+local.properties
+!local.properties.example
+*.keystore
+*.jks
+
+# Local agent instructions (excluded from public repository)
+/AGENTS.md
+/CLAUDE.md
+
+# Node and TypeScript
+node_modules/
+backend/dist/
+backend/.vitest/
+web/dist/
+web/.vitest/
+playwright-report/
+test-results/
+blob-report/
+coverage/
+*.tsbuildinfo
+
+# Local SQLite database and runtime file storage
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS and editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

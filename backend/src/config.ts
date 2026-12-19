@@ -1,0 +1,126 @@
+import path from 'node:path';
+import { z } from 'zod';
+
+export const DEFAULT_MAX_STORAGE_BYTES = 30 * 1024 * 1024 * 1024; // 30 GiB
+
+export type TrustProxyConfig = boolean | number | string | string[];
+
+const trustProxyFromEnv = z
+  .union([z.boolean(), z.number().int().min(0), z.string()])
+  .transform((val): TrustProxyConfig => {
+    if (typeof val === 'boolean' || typeof val === 'number') return val;
+    const trimmed = val.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === '' || lower === 'false' || lower === 'no' || lower === 'off') return false;
+    if (lower === 'true' || lower === 'yes' || lower === 'on') return true;
+    if (/^\d+$/.test(trimmed)) {
+      const hops = Number(trimmed);
+      if (Number.isSafeInteger(hops) && hops >= 0) return hops;
+    }
+    if (trimmed.includes(',')) {
+      const entries = trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (entries.length > 0) return entries;
+    }
+    return trimmed;
+  });
+
+const envSchema = z.object({
+  INTERNAL_HOST: z.string().min(1).default('127.0.0.1'),
+  INTERNAL_PORT: z.coerce.number().int().min(0).max(65535).default(8780),
+  EXTERNAL_HOST: z.string().min(1).default('127.0.0.1'),
+  EXTERNAL_PORT: z.coerce.number().int().min(0).max(65535).default(8781),
+  TRUST_PROXY: trustProxyFromEnv.default(1),
+  DATA_DIR: z.string().min(1).default('./data'),
+  SQLITE_PATH: z.string().optional(),
+  APK_RELEASE_DIR: z.string().optional(),
+  MAX_STORAGE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_MAX_STORAGE_BYTES),
+  WEB_DIST_DIR: z.string().optional().default('../web/dist'),
+  AUTH_TIMESTAMP_WINDOW_SEC: z.coerce.number().int().positive().default(60),
+  AUTH_NONCE_TTL_SEC: z.coerce.number().int().positive().default(180),
+  REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  REGISTER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  DEVICE_ME_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+  DEVICE_ME_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+    .default('info'),
+  THUMBNAIL_MAX_DIMENSION: z.coerce.number().int().min(32).max(2048).default(480),
+  THUMBNAIL_QUALITY: z.coerce.number().int().min(10).max(100).default(80),
+});
+
+export interface AppConfig {
+  internalHost: string;
+  internalPort: number;
+  externalHost: string;
+  externalPort: number;
+  trustProxy: TrustProxyConfig;
+  dataDir: string;
+  sqlitePath: string;
+  apkReleaseDir: string;
+  maxStorageBytes: number;
+  webDistDir: string | null;
+  authTimestampWindowSec: number;
+  authNonceTtlSec: number;
+  registerRateLimitMax: number;
+  registerRateLimitWindowMs: number;
+  deviceMeRateLimitMax: number;
+  deviceMeRateLimitWindowMs: number;
+  logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+  thumbnailMaxDimension: number;
+  thumbnailQuality: number;
+}
+
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  baseDir: string = process.cwd(),
+): AppConfig {
+  const parsed = envSchema.parse(env);
+  const dataDir = path.resolve(baseDir, parsed.DATA_DIR);
+  const sqlitePath =
+    parsed.SQLITE_PATH && parsed.SQLITE_PATH.trim().length > 0
+      ? path.resolve(baseDir, parsed.SQLITE_PATH)
+      : path.join(dataDir, 'arieldrop.db');
+  const apkReleaseDir =
+    parsed.APK_RELEASE_DIR && parsed.APK_RELEASE_DIR.trim().length > 0
+      ? path.resolve(baseDir, parsed.APK_RELEASE_DIR)
+      : path.join(dataDir, 'releases');
+  const webDistDir =
+    parsed.WEB_DIST_DIR && parsed.WEB_DIST_DIR.trim().length > 0
+      ? path.resolve(baseDir, parsed.WEB_DIST_DIR)
+      : null;
+
+  const authNonceTtlSec = Math.max(
+    parsed.AUTH_NONCE_TTL_SEC,
+    parsed.AUTH_TIMESTAMP_WINDOW_SEC * 2,
+  );
+
+  return {
+    internalHost: parsed.INTERNAL_HOST,
+    internalPort: parsed.INTERNAL_PORT,
+    externalHost: parsed.EXTERNAL_HOST,
+    externalPort: parsed.EXTERNAL_PORT,
+    trustProxy: parsed.TRUST_PROXY,
+    dataDir,
+    sqlitePath,
+    apkReleaseDir,
+    maxStorageBytes: parsed.MAX_STORAGE_BYTES,
+    webDistDir,
+    authTimestampWindowSec: parsed.AUTH_TIMESTAMP_WINDOW_SEC,
+    authNonceTtlSec,
+    registerRateLimitMax: parsed.REGISTER_RATE_LIMIT_MAX,
+    registerRateLimitWindowMs: parsed.REGISTER_RATE_LIMIT_WINDOW_MS,
+    deviceMeRateLimitMax: parsed.DEVICE_ME_RATE_LIMIT_MAX,
+    deviceMeRateLimitWindowMs: parsed.DEVICE_ME_RATE_LIMIT_WINDOW_MS,
+    logLevel: parsed.LOG_LEVEL,
+    thumbnailMaxDimension: parsed.THUMBNAIL_MAX_DIMENSION,
+    thumbnailQuality: parsed.THUMBNAIL_QUALITY,
+  };
+}

@@ -1,0 +1,243 @@
+@import "tailwindcss";
+
+:root {
+  --ariel-text: #2e232b;
+  --ariel-text-secondary: #6f5f6b;
+  --ariel-text-muted: #948590;
+  --ariel-rose: #d64e6d;
+  --ariel-rose-strong: #c83e5d;
+  --ariel-rose-bg: #fff1f4;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  color: var(--ariel-text);
+  font-family:
+    'Pretendard',
+    'Apple SD Gothic Neo',
+    'Noto Sans KR',
+    'Malgun Gothic',
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background-color: #fffefd;
+}
+
+/* Mobile backdrop: softer pearl white with lower yellow tint */
+.ariel-backdrop {
+  background-color: #fffefd;
+  background-image:
+    radial-gradient(circle, rgba(196, 158, 86, 0.085) 1px, transparent 1px),
+    radial-gradient(circle at 18% 84%, rgba(238, 206, 134, 0.14), transparent 44%),
+    radial-gradient(circle at 86% 12%, rgba(244, 224, 174, 0.1), transparent 40%),
+    linear-gradient(168deg, #ffffff 0%, #fffefc 62%, #fbf9f4 100%);
+  background-size: 24px 24px, 100% 100%, 100% 100%, 100% 100%;
+}
+
+/* PC backdrop: warm ivory and luminous gold glow */
+@media (min-width: 768px) {
+  .ariel-backdrop {
+    background-color: #fbf6ec;
+    background-image:
+      radial-gradient(circle, rgba(196, 152, 66, 0.14) 1px, transparent 1px),
+      radial-gradient(circle at 20% 82%, rgba(238, 198, 108, 0.3), transparent 48%),
+      radial-gradient(circle at 86% 14%, rgba(247, 224, 166, 0.28), transparent 44%),
+      linear-gradient(160deg, #fffdf9 0%, #fbf6ec 56%, #f7efe0 100%);
+    background-size: 24px 24px, 100% 100%, 100% 100%, 100% 100%;
+  }
+}
+
+.ariel-logo-drop {
+  background: linear-gradient(135deg, #c8932e 0%, #deaf4e 50%, #9e6c18 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ariel-panel {
+  background: rgba(255, 254, 251, 0.92);
+  border: 1px solid rgba(206, 162, 78, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 18px 42px -18px rgba(132, 94, 28, 0.2);
+  backdrop-filter: blur(12px);
+}
+
+.ariel-card {
+  background: #ffffff;
+  border: 1px solid rgba(206, 162, 78, 0.34);
+  box-shadow: 0 8px 24px -16px rgba(130, 96, 36, 0.18);
+}
+
+.ariel-tile-royal {
+  background: linear-gradient(145deg, #dbaa47 0%, #be8925 60%, #9e6d17 100%);
+  color: #fffdf8;
+  border: 1px solid rgba(252, 232, 178, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 224, 0.55),
+    0 14px 28px -12px rgba(158, 109, 23, 0.52);
+}
+
+.ariel-tile-royal:hover:not(:disabled) {
+  filter: brightness(1.03);
+  transform: translateY(-1px);
+}
+
+.ariel-tile-champagne {
+  background: linear-gradient(145deg, #ffffff 0%, #fffbf2 64%, #f9eed4 100%);
+  color: #2e232b;
+  border: 1px solid rgba(212, 165, 74, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 12px 26px -14px rgba(158, 118, 42, 0.28);
+}
+
+.ariel-tile-champagne:hover:not(:disabled) {
+  background: linear-gradient(145deg, #ffffff 0%, #fff7e5 64%, #f5e4bc 100%);
+  transform: translateY(-1px);
+}
+
+.ariel-gauge-fill {
+  background: linear-gradient(90deg, #eed082 0%, #c6902c 100%);
+}
+
+.ariel-badge-download {
+  background: linear-gradient(180deg, #43322a 0%, #2a1e1b 100%);
+  border: 1.5px solid #e5c16d;
+  color: #fce6a6;
+  box-shadow: 0 4px 10px -2px rgba(42, 30, 27, 0.42);
+}
+
+.ariel-badge-pending {
+  background: linear-gradient(180deg, #d95370 0%, #b83553 100%);
+  border: 1.5px solid #fffdf9;
+  color: #ffffff;
+  box-shadow: 0 4px 10px -2px rgba(184, 53, 83, 0.45);
+}
+
+.ariel-bubble {
+  background: rgba(255, 254, 251, 0.96);
+  border: 1px solid rgba(206, 162, 78, 0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 12px 28px -12px rgba(132, 94, 28, 0.22);
+}
+
+@keyframes ariel-fade-up {
+  from {
+    opacity: 0.96;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ariel-line-enter {
+  animation: ariel-fade-up 110ms ease-out;
+}
+
+@keyframes ariel-breath {
+  0%,
+  100% {
+    transform: translateY(6px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.ariel-standing-float {
+  transform-origin: bottom center;
+  animation: ariel-breath 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ariel-standing-float {
+    animation: none;
+  }
+}
+
+.ariel-file-block-doc {
+  background:
+    radial-gradient(circle at 18% 14%, rgba(247, 224, 166, 0.42), transparent 56%),
+    radial-gradient(circle at 88% 88%, rgba(218, 178, 92, 0.24), transparent 52%),
+    linear-gradient(150deg, rgba(255, 254, 250, 0.92) 0%, rgba(251, 245, 232, 0.86) 100%);
+  border: 1px solid rgba(206, 162, 78, 0.42);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 6px 16px -10px rgba(132, 94, 28, 0.24);
+}
+
+.ariel-file-block-photo {
+  border: 1px solid rgba(206, 162, 78, 0.42);
+  box-shadow: 0 6px 16px -10px rgba(84, 58, 22, 0.28);
+  background: #f7efe0;
+}
+
+.ariel-block-dl-btn {
+  background: rgba(255, 254, 251, 0.93);
+  border: 1px solid rgba(206, 162, 78, 0.72);
+  color: #8a5e14;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 10px -2px rgba(46, 35, 43, 0.26);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.ariel-block-dl-btn:hover {
+  background: #fff8e7;
+  transform: scale(1.06);
+}
+
+.ariel-block-dl-btn:active {
+  transform: scale(0.94);
+}
+
+.ariel-block-remove-btn {
+  background: rgba(255, 254, 251, 0.94);
+  border: 1px solid rgba(214, 78, 109, 0.55);
+  color: #c83e5d;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 10px -2px rgba(46, 35, 43, 0.26);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.ariel-block-remove-btn:hover:not(:disabled) {
+  background: #fff1f4;
+  transform: scale(1.06);
+}
+
+.ariel-block-remove-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.ariel-block-rail {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(206, 162, 78, 0.45) transparent;
+}
+
+.ariel-block-rail::-webkit-scrollbar {
+  height: 6px;
+}
+
+.ariel-block-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ariel-block-rail::-webkit-scrollbar-thumb {
+  background: rgba(206, 162, 78, 0.42);
+  border-radius: 9999px;
+}

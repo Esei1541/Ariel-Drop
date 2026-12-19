@@ -1,0 +1,499 @@
+import fs from 'node:fs';
+import { PassThrough } from 'node:stream';
+import type {} from '@fastify/multipart';
+import archiver from 'archiver';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AppConfig } from '../config.js';
+import type { ArielDatabase } from '../db/database.js';
+import { BadRequestError, NotFoundError, PayloadTooLargeError } from '../errors.js';
+import { loadLatestAppRelease } from '../storage/appReleaseService.js';
+import {
+  buildContentDisposition,
+  deduplicateZipNames,
+  parseRangeHeader,
+  sanitizeFilename,
+  sanitizeMimeType,
+} from '../storage/downloadUtils.js';
+import type { StorageService } from '../storage/storageService.js';
+import { isThumbnailCandidate } from '../storage/thumbnail.js';
+import { type StagingSession, toBundleDto } from '../types.js';
+
+export interface SharedRoutesDeps {
+  db: ArielDatabase;
+  storage: StorageService;
+  config: AppConfig;
+}
+
+const TITLE_MAX_LENGTH = 200;
+const MEMO_MAX_LENGTH = 4000;
+
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+});
+
+type IdParams = { Params: { id: string } };
+
+async function statRegularFile(filePath: string): Promise<fs.Stats | null> {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    return stat.isFile() ? stat : null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function parseTextField(
+  name: 'title' | 'memo',
+  value: string,
+  maxLength: number,
+  truncated: boolean,
+): string | null {
+  const trimmed = value.trim();
+  if (truncated || trimmed.length > maxLength) {
+    throw new BadRequestError(
+      name === 'title' ? 'TITLE_TOO_LONG' : 'MEMO_TOO_LONG',
+      `${name} must be at most ${maxLength} characters`,
+    );
+  }
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * @fastify/multipart ends `request.parts()` normally when the client disconnects or
+ * the body stops short of its closing boundary, which is indistinguishable from a
+ * complete upload. This watches the raw bytes for the close delimiter.
+ *
+ * Must be called in the same tick as `request.parts()` starts piping the raw stream.
+ */
+function watchMultipartCompletion(request: FastifyRequest) {
+  const contentType = request.headers['content-type'] ?? '';
+  const match = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  const boundary = match?.[1] ?? match?.[2];
+  if (!boundary) {
+    throw new BadRequestError('INVALID_MULTIPART', 'Multipart boundary is missing');
+  }
+
+  const delimiter = Buffer.from(`\r\n--${boundary}--`, 'latin1');
+  const overlap = delimiter.length - 1;
+  // Seeded with CRLF so a close delimiter at the very start of the body also matches.
+  let tail: Buffer = Buffer.from('\r\n', 'latin1');
+  let complete = false;
+  let rejectAborted: (err: Error) => void = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAborted = reject;
+  });
+  aborted.catch(() => {});
+
+  const incompleteError = () =>
+    new BadRequestError('INCOMPLETE_UPLOAD', 'Upload ended before the multipart body was complete');
+
+  const onData = (chunk: Buffer) => {
+    if (complete) return;
+    const seam = Buffer.concat([tail, chunk.subarray(0, overlap)]);
+    if (seam.includes(delimiter) || chunk.includes(delimiter)) {
+      complete = true;
+      return;
+    }
+    tail =
+      chunk.length >= overlap
+        ? Buffer.from(chunk.subarray(chunk.length - overlap))
+        : seam.subarray(Math.max(0, seam.length - overlap));
+  };
+  const onTerminated = () => {
+    if (!complete) rejectAborted(incompleteError());
+  };
+
+  const raw = request.raw;
+  raw.on('data', onData);
+  raw.once('close', onTerminated);
+  raw.once('error', onTerminated);
+
+  return {
+    aborted,
+    assertComplete(): void {
+      if (!complete) throw incompleteError();
+    },
+    dispose(): void {
+      raw.off('data', onData);
+      raw.off('close', onTerminated);
+      raw.off('error', onTerminated);
+    },
+  };
+}
+
+export async function registerSharedRoutes(
+  app: FastifyInstance,
+  deps: SharedRoutesDeps,
+): Promise<void> {
+  const { db, storage, config } = deps;
+
+  app.get('/api/v1/storage', async () => storage.getStorageStats());
+
+  app.get('/api/v1/app/update', async (request, reply) => {
+    const loaded = await loadLatestAppRelease(config.apkReleaseDir, request.log);
+    reply.header('Cache-Control', 'no-store');
+    if (!loaded) {
+      return { available: false, release: null };
+    }
+    return { available: true, release: loaded.release };
+  });
+
+  app.get('/api/v1/app/update/apk', async (request, reply) => {
+    const loaded = await loadLatestAppRelease(config.apkReleaseDir, request.log);
+    if (!loaded) {
+      throw new NotFoundError('APP_UPDATE_NOT_FOUND', 'No app update APK is available');
+    }
+
+    const { release, filePath, size } = loaded;
+    const rangeHeader = request.headers.range;
+    const range = rangeHeader ? parseRangeHeader(rangeHeader, size) : 'ignore';
+
+    reply.headers({
+      'Accept-Ranges': 'bytes',
+      ETag: `"${release.sha256}"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+
+    if (range === 'unsatisfiable') {
+      return reply
+        .code(416)
+        .header('Content-Range', `bytes */${size}`)
+        .type('application/json; charset=utf-8')
+        .send({
+          error: { code: 'RANGE_NOT_SATISFIABLE', message: 'Requested range is not satisfiable' },
+        });
+    }
+
+    reply.headers({
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition': buildContentDisposition(release.fileName, 'attachment'),
+    });
+
+    if (range !== 'ignore') {
+      const { start, end } = range;
+      return reply
+        .code(206)
+        .headers({
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': String(end - start + 1),
+        })
+        .send(fs.createReadStream(filePath, { start, end }));
+    }
+
+    reply.code(200).header('Content-Length', String(size));
+    return reply.send(fs.createReadStream(filePath));
+  });
+
+  app.post(
+    '/api/v1/bundles',
+    { config: { allowUnsignedMultipart: true } },
+    async (request, reply) => {
+    if (!request.isMultipart()) {
+      throw new BadRequestError('INVALID_CONTENT_TYPE', 'Content-Type must be multipart/form-data');
+    }
+
+    const stagingSession: StagingSession = await storage.createStagingSession();
+    let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
+
+    try {
+      if (request.raw.destroyed && !request.raw.readableEnded) {
+        throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before upload started');
+      }
+      watcher = watchMultipartCompletion(request);
+
+      let title: string | null = null;
+      let memo: string | null = null;
+
+      for await (const part of request.parts()) {
+        if (part.type === 'field') {
+          const value = String(part.value ?? '');
+          if (part.fieldname === 'title') {
+            title = parseTextField('title', value, TITLE_MAX_LENGTH, part.valueTruncated);
+          } else if (part.fieldname === 'memo') {
+            memo = parseTextField('memo', value, MEMO_MAX_LENGTH, part.valueTruncated);
+          }
+        } else {
+          const staging = stagingSession.stageFileStream({
+            stream: part.file,
+            originalName: part.filename || 'file',
+            mimeType: part.mimetype || 'application/octet-stream',
+          });
+          try {
+            await Promise.race([staging, watcher.aborted]);
+          } catch (err) {
+            // Unblock the consumer and let it settle before the session is removed.
+            if (!part.file.destroyed) part.file.destroy(err as Error);
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([
+              staging.catch(() => {}),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 5_000);
+              }),
+            ]);
+            clearTimeout(timer);
+            throw err;
+          }
+          if (part.file.truncated) {
+            throw new PayloadTooLargeError(
+              'BUNDLE_EXCEEDS_MAX_STORAGE',
+              'Upload exceeds the maximum storage size',
+            );
+          }
+        }
+      }
+
+      watcher.assertComplete();
+
+      if (stagingSession.files.length === 0) {
+        throw new BadRequestError('EMPTY_BUNDLE', 'At least one file must be uploaded');
+      }
+
+      const result = await storage.commitBundle({
+        stagingSession,
+        title,
+        memo,
+        uploadedByDeviceId: request.authenticatedDevice?.id ?? null,
+      });
+
+      return reply.code(201).send({
+        bundle: toBundleDto(result.bundle),
+        evictedBundleIds: result.evictedBundleIds,
+        storage: result.storage,
+      });
+    } catch (err) {
+      // Discard whatever the client is still sending so it can read the error response.
+      request.raw.unpipe();
+      request.raw.resume();
+      if (
+        err instanceof PayloadTooLargeError ||
+        (typeof (err as { statusCode?: unknown })?.statusCode === 'number' &&
+          (err as { statusCode: number }).statusCode === 413)
+      ) {
+        reply.header('Connection', 'close');
+      }
+      await stagingSession.cleanup();
+      throw err;
+    } finally {
+      watcher?.dispose();
+    }
+  });
+
+  app.get('/api/v1/bundles', async (request) => {
+    const { limit, offset } = listQuerySchema.parse(request.query);
+    const result = db.listBundles({ limit, offset });
+    return { items: result.items.map(toBundleDto), total: result.total, limit, offset };
+  });
+
+  app.get<IdParams>('/api/v1/bundles/:id', async (request) => {
+    const bundle = db.getBundleById(request.params.id);
+    if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    return { bundle: toBundleDto(bundle) };
+  });
+
+  app.delete<IdParams>('/api/v1/bundles/:id', async (request) => {
+    const { id } = request.params;
+    const deleted = await storage.deleteBundle(id);
+    if (!deleted) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    return { deleted: true, id, storage: storage.getStorageStats() };
+  });
+
+  app.get<IdParams>('/api/v1/files/:id/download', async (request, reply) => {
+    const file = db.getFileById(request.params.id);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+
+    const filePath = storage.resolveFilePath(file.storageKey);
+    const stat = await statRegularFile(filePath);
+    if (!stat) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+
+    const rangeHeader = request.headers.range;
+    const range = rangeHeader ? parseRangeHeader(rangeHeader, stat.size) : 'ignore';
+
+    reply.headers({
+      'Accept-Ranges': 'bytes',
+      ETag: `"${file.sha256}"`,
+      'X-Content-Type-Options': 'nosniff',
+    });
+
+    if (range === 'unsatisfiable') {
+      return reply
+        .code(416)
+        .header('Content-Range', `bytes */${stat.size}`)
+        .type('application/json; charset=utf-8')
+        .send({
+          error: { code: 'RANGE_NOT_SATISFIABLE', message: 'Requested range is not satisfiable' },
+        });
+    }
+
+    reply.headers({
+      'Content-Type': sanitizeMimeType(file.mimeType),
+      'Content-Disposition': buildContentDisposition(file.originalName, 'attachment'),
+    });
+
+    if (range !== 'ignore') {
+      const { start, end } = range;
+      return reply
+        .code(206)
+        .headers({
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': String(end - start + 1),
+        })
+        .send(fs.createReadStream(filePath, { start, end }));
+    }
+
+    reply.code(200).header('Content-Length', String(stat.size));
+    if (stat.size === 0) return reply.send(Buffer.alloc(0));
+    return reply.send(fs.createReadStream(filePath));
+  });
+
+  app.get<IdParams>('/api/v1/files/:id/thumb', async (request, reply) => {
+    const file = db.getFileById(request.params.id);
+    if (!file || !file.thumbKey) {
+      throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
+    }
+
+    const thumbPath = storage.resolveThumbPath(file.thumbKey);
+    const thumbStat = await statRegularFile(thumbPath);
+    if (!thumbStat) {
+      throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
+    }
+
+    return reply
+      .code(200)
+      .headers({
+        'Content-Type': 'image/webp',
+        'Content-Length': String(thumbStat.size),
+        ETag: `"thumb-${file.sha256}"`,
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      .send(fs.createReadStream(thumbPath));
+  });
+
+  app.get<IdParams>('/api/v1/files/:id/preview', async (request, reply) => {
+    const file = db.getFileById(request.params.id);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    if (!isThumbnailCandidate(file.mimeType)) {
+      throw new NotFoundError('PREVIEW_NOT_FOUND', 'Preview not available for this file');
+    }
+
+    const resolved = await storage.resolveOrCreatePreview(file);
+    if (!resolved) throw new NotFoundError('PREVIEW_NOT_FOUND', 'Preview not available for this file');
+
+    const etag = `"preview-${file.sha256}"`;
+    const ifNoneMatch = request.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+      return reply
+        .code(304)
+        .headers({
+          ETag: etag,
+          'Cache-Control': 'private, max-age=31536000, immutable',
+        })
+        .send();
+    }
+
+    reply.code(200).headers({
+      'Content-Type': resolved.contentType,
+      'Content-Length': String(resolved.size),
+      ETag: etag,
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    if (resolved.size === 0) return reply.send(Buffer.alloc(0));
+    return reply.send(fs.createReadStream(resolved.filePath));
+  });
+
+  app.get<IdParams>(
+    '/api/v1/bundles/:id/archive',
+    // An auto-generated HEAD route would compress the whole bundle only to discard it.
+    { exposeHeadRoute: false },
+    async (request, reply) => {
+      const bundle = db.getBundleById(request.params.id);
+      if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+
+      const paths = bundle.files.map((f) => storage.resolveFilePath(f.storageKey));
+      for (const filePath of paths) {
+        if (!(await statRegularFile(filePath))) {
+          throw new NotFoundError('FILE_NOT_FOUND', 'One or more files in the bundle are missing');
+        }
+      }
+
+      const names = deduplicateZipNames(bundle.files.map((f) => f.originalName));
+      const baseArchiveName =
+        sanitizeFilename(bundle.title || `bundle-${bundle.id.slice(0, 8)}`).replace(/\.zip$/i, '') ||
+        `bundle-${bundle.id.slice(0, 8)}`;
+      const archiveName = `${baseArchiveName}.zip`;
+
+      const archive = archiver('zip', { zlib: { level: 1 } });
+      const passThrough = new PassThrough();
+
+      let stopped = false;
+      const stopArchive = () => {
+        if (stopped) return;
+        stopped = true;
+        archive.abort();
+        // abort() only takes effect once the in-flight entry finishes, so keep the
+        // output draining; otherwise it stalls on backpressure with a file open.
+        archive.unpipe(passThrough);
+        archive.resume();
+      };
+      const fail = (err: Error) => {
+        request.log.error({ err, bundleId: bundle.id }, 'archive stream failed');
+        stopArchive();
+        if (passThrough.listenerCount('error') > 0) {
+          passThrough.destroy(err);
+        } else {
+          passThrough.destroy();
+        }
+      };
+
+      archive.on('error', fail);
+      // archiver reports an unreadable entry as a warning and would otherwise skip it,
+      // producing a valid-looking ZIP with files missing.
+      archive.on('warning', fail);
+      passThrough.once('close', () => {
+        if (!passThrough.readableEnded) stopArchive();
+      });
+
+      // IncomingMessage can emit 'close' as soon as its (empty) body is consumed, so
+      // only treat it as a disconnect when the connection itself is gone.
+      request.raw.once('close', () => {
+        if (!reply.raw.writableFinished && (reply.raw.destroyed || request.raw.socket?.destroyed)) {
+          passThrough.destroy();
+          stopArchive();
+        }
+      });
+      reply.raw.once('close', () => {
+        if (!reply.raw.writableFinished) {
+          passThrough.destroy();
+          stopArchive();
+        }
+      });
+
+      archive.pipe(passThrough);
+      paths.forEach((filePath, index) => {
+        archive.file(filePath, { name: names[index] ?? `file-${index + 1}` });
+      });
+
+      // Defer finalize until the next tick so Fastify attaches error listeners to passThrough first.
+      setImmediate(() => {
+        if (!stopped) {
+          void archive.finalize().catch(fail);
+        }
+      });
+
+      return reply
+        .headers({
+          'Content-Type': 'application/zip',
+          'Content-Disposition': buildContentDisposition(archiveName, 'attachment'),
+          'X-Content-Type-Options': 'nosniff',
+        })
+        .send(passThrough);
+    },
+  );
+}

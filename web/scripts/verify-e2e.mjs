@@ -1,0 +1,488 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { chromium } from 'playwright';
+import { loadConfig } from '../../backend/dist/config.js';
+import { createArielDropServer } from '../../backend/dist/server.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(__dirname, '..');
+const WORKTREE_DIR = path.resolve(WEB_DIR, '..');
+const EXPLICIT_SCREENSHOT_DIR = process.env.ARIEL_SCREENSHOT_DIR || null;
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) {
+    crc ^= buffer[i];
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function createSamplePng(width = 240, height = 160) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = 1 + width * 4;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * stride;
+    raw[rowStart] = 0; // filter type None
+    for (let x = 0; x < width; x += 1) {
+      const px = rowStart + 1 + x * 4;
+      raw[px] = 218;
+      raw[px + 1] = 165;
+      raw[px + 2] = 64;
+      raw[px + 3] = 255;
+    }
+  }
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function assertNoForbiddenChars(text, label) {
+  const match = /[·•—–]/.exec(text);
+  assert.equal(match, null, `${label} contains forbidden character: ${match?.[0] ?? ''}`);
+}
+
+async function registerSampleDevice(externalBaseUrl, name, model) {
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const res = await fetch(`${externalBaseUrl}/api/v1/devices/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, model, publicKey: pem }),
+  });
+  assert.equal(res.status, 201, `Failed to register device ${name}`);
+  const data = await res.json();
+  return data.device;
+}
+
+async function verifyRenderedChecks(page, label) {
+  const check = await page.evaluate(() => {
+    const text = document.body.innerText;
+    const horizOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+    const brokenImages = Array.from(document.querySelectorAll('img')).filter(
+      (img) => !img.complete || img.naturalWidth === 0,
+    ).map((img) => img.alt || img.src);
+    return { text, horizOverflow, brokenImages };
+  });
+  assertNoForbiddenChars(check.text, label);
+  assert.equal(check.horizOverflow, false, `${label}: horizontal overflow detected`);
+  assert.deepEqual(check.brokenImages, [], `${label}: broken images detected`);
+}
+
+async function run() {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-web-e2e-'));
+  const SCREENSHOT_DIR = EXPLICIT_SCREENSHOT_DIR ?? path.join(tempRoot, 'screenshots');
+  await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
+  const fixtureDir = path.join(tempRoot, 'fixtures');
+  const dataDir = path.join(tempRoot, 'data');
+  await fs.mkdir(fixtureDir, { recursive: true });
+
+  const pngPath = path.join(fixtureDir, '아름다운 사진.png');
+  const txtPath = path.join(fixtureDir, '한글 메모.txt');
+  const zeroPath = path.join(fixtureDir, 'empty.bin');
+  const svgPath = path.join(fixtureDir, 'vector.svg');
+  const mediumAPath = path.join(fixtureDir, 'fifo-part-a.bin');
+  const mediumBPath = path.join(fixtureDir, 'fifo-part-b.bin');
+  const oversizedPath = path.join(fixtureDir, 'too-big.bin');
+
+  await fs.writeFile(pngPath, createSamplePng(240, 160));
+  await fs.writeFile(txtPath, '안녕하세요 ArielDrop E2E 테스트 파일입니다.', 'utf8');
+  await fs.writeFile(zeroPath, Buffer.alloc(0));
+  await fs.writeFile(
+    svgPath,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><circle cx="40" cy="40" r="30" fill="#BE8925"/></svg>',
+    'utf8',
+  );
+  await fs.writeFile(mediumAPath, Buffer.alloc(160 * 1024, 0x41));
+  await fs.writeFile(mediumBPath, Buffer.alloc(160 * 1024, 0x42));
+  await fs.writeFile(oversizedPath, Buffer.alloc(280 * 1024, 0x43));
+
+  const config = loadConfig(
+    {
+      INTERNAL_HOST: '127.0.0.1',
+      INTERNAL_PORT: '0',
+      EXTERNAL_HOST: '127.0.0.1',
+      EXTERNAL_PORT: '0',
+      DATA_DIR: dataDir,
+      MAX_STORAGE_BYTES: String(256 * 1024),
+      WEB_DIST_DIR: path.join(WEB_DIR, 'dist'),
+      LOG_LEVEL: 'silent',
+    },
+    path.join(WORKTREE_DIR, 'backend'),
+  );
+
+  const server = await createArielDropServer(config);
+  let browser;
+  const pageErrors = [];
+  const consoleErrors = [];
+  const unexpectedResponses = [];
+  let allow413 = false;
+
+  try {
+    const { internalAddress, externalAddress } = await server.start();
+    const device1 = await registerSampleDevice(externalAddress, 'Pixel 9 Pro', 'Pixel 9 Pro');
+    const device2 = await registerSampleDevice(externalAddress, 'Galaxy Tab S9', 'SM-X710');
+
+    browser = await chromium.launch({
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+
+    // 1. PC 1280x800 Full Interactive Flow
+    const pcContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      acceptDownloads: true,
+    });
+    const page = await pcContext.newPage();
+    page.on('pageerror', (err) => pageErrors.push(`PC pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(`PC console.error: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 500 || (res.status() === 404 && !res.url().includes('/thumb'))) {
+        unexpectedResponses.push(`${res.status()} ${res.url()}`);
+      }
+      if (res.status() === 413 && !allow413) {
+        unexpectedResponses.push(`Unexpected 413 ${res.url()}`);
+      }
+    });
+
+    await page.goto(internalAddress, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+
+    // Check badges, alignment, bubble vs standing separation
+    const pcLobbyMetrics = await page.evaluate(() => {
+      const downloadBtn = document.querySelector('[data-testid="pc-nav-download"]').getBoundingClientRect();
+      const downloadBadge = document.querySelector('[data-testid="pc-download-badge"]').getBoundingClientRect();
+      const pendingBadge = document.querySelector('[data-testid="pc-pending-badge"]').getBoundingClientRect();
+      const devicesBtn = document.querySelector('[data-testid="pc-nav-devices"]').getBoundingClientRect();
+      const bubble = document.querySelector('[data-testid="pc-speech-bubble"]').getBoundingClientRect();
+      const standing = document.querySelector('[data-testid="pc-ariel-standing-btn"] img').getBoundingClientRect();
+      const headerDevices = document.querySelector('[data-testid="mobile-header-devices-btn"]');
+      const headerDevicesVisible = headerDevices
+        ? getComputedStyle(headerDevices).display !== 'none' && headerDevices.offsetParent !== null
+        : false;
+      const dlText = document.querySelector('[data-testid="pc-download-badge"]').textContent?.trim();
+      const pendingText = document.querySelector('[data-testid="pc-pending-badge"]').textContent?.trim();
+      const bubbleText = document.querySelector('[data-testid="pc-speech-bubble"]').textContent ?? '';
+      return {
+        downloadBtn,
+        downloadBadge,
+        pendingBadge,
+        devicesBtn,
+        bubble,
+        standing,
+        headerDevicesVisible,
+        dlText,
+        pendingText,
+        bubbleText,
+      };
+    });
+
+    assert.equal(pcLobbyMetrics.headerDevicesVisible, false, 'PC header must not show duplicate devices button');
+    assert.equal(pcLobbyMetrics.dlText, '0', 'Download badge must show count only');
+    assert.equal(pcLobbyMetrics.pendingText, '2', 'Pending badge must show pending count');
+    assert.ok(
+      pcLobbyMetrics.downloadBadge.right >= pcLobbyMetrics.downloadBtn.right - 16 &&
+        pcLobbyMetrics.downloadBadge.top <= pcLobbyMetrics.downloadBtn.top + 16,
+      'Download floating badge must sit at top-right corner',
+    );
+    assert.ok(
+      pcLobbyMetrics.pendingBadge.right >= pcLobbyMetrics.devicesBtn.right - 16 &&
+        pcLobbyMetrics.pendingBadge.top <= pcLobbyMetrics.devicesBtn.top + 16,
+      'Pending floating badge must sit at top-right corner of devices button',
+    );
+    assert.ok(
+      pcLobbyMetrics.bubble.bottom <= pcLobbyMetrics.standing.top + 36,
+      'PC speech bubble must stay clear above Ariel standing sprite',
+    );
+    await verifyRenderedChecks(page, 'pc-1280-lobby');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-lobby.png') });
+
+    // Tap Ariel to verify dialogue updates
+    const beforeTapText = await page.locator('[data-testid="pc-speech-bubble"] p').textContent();
+    await page.click('[data-testid="pc-ariel-standing-btn"]');
+    const afterTapText = await page.locator('[data-testid="pc-speech-bubble"] p').textContent();
+    assert.notEqual(afterTapText, beforeTapText, 'Tapping Ariel must cycle dialogue');
+
+    // Navigate to Upload
+    await page.click('[data-testid="pc-nav-upload"]');
+    await page.waitForSelector('[data-testid="upload-panel"]');
+    // Empty upload check
+    await page.click('[data-testid="upload-submit-btn"]');
+    await page.waitForTimeout(100);
+    await verifyRenderedChecks(page, 'pc-1280-upload-empty');
+
+    // Upload real multi-file bundle (PNG + Korean text + 0-byte + SVG)
+    await page.setInputFiles('[data-testid="upload-file-input"]', [pngPath, txtPath, zeroPath, svgPath]);
+    await page.fill('[data-testid="upload-title-input"]', '테스트 묶음');
+    await page.fill('[data-testid="upload-memo-input"]', 'E2E 검증 메모');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-upload.png') });
+    await page.click('[data-testid="upload-submit-btn"]');
+    await page.waitForSelector('[data-testid="upload-success-banner"]');
+
+    // Upload oversized single file (> 256 KB) -> client blocks or 413 error banner
+    allow413 = true;
+    await page.setInputFiles('[data-testid="upload-file-input"]', [oversizedPath]);
+    await page.waitForSelector('[data-testid="upload-error-banner"]');
+    allow413 = false;
+
+    // Upload mediumA (160KB) then mediumB (160KB) to trigger FIFO inline confirmation
+    await page.click('[data-testid="upload-clear-btn"]');
+    await page.setInputFiles('[data-testid="upload-file-input"]', [mediumAPath]);
+    await page.fill('[data-testid="upload-title-input"]', 'FIFO 유지 묶음');
+    await page.click('[data-testid="upload-submit-btn"]');
+    await page.waitForSelector('[data-testid="upload-success-banner"]');
+
+    await page.setInputFiles('[data-testid="upload-file-input"]', [mediumBPath]);
+    await page.fill('[data-testid="upload-title-input"]', 'FIFO 트리거 묶음');
+    await page.click('[data-testid="upload-submit-btn"]');
+    await page.waitForSelector('[data-testid="upload-fifo-confirm-btn"]');
+    await page.click('[data-testid="upload-fifo-confirm-btn"]');
+    await page.waitForSelector('[data-testid="upload-success-banner"]');
+
+    // Back home and re-upload sample image bundle (160KB + ~2KB <= 256KB, uploads directly without FIFO)
+    await page.setInputFiles('[data-testid="upload-file-input"]', [pngPath, txtPath, svgPath]);
+    await page.fill('[data-testid="upload-title-input"]', '다운로드 검수 묶음');
+    await page.click('[data-testid="upload-submit-btn"]');
+    await page.waitForSelector('[data-testid="upload-success-banner"]');
+
+    // Return home -> verify Download badge updated -> enter Download
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    await page.click('[data-testid="pc-nav-download"]');
+    await page.waitForSelector('[data-testid="download-panel"]');
+    await page.waitForSelector('img');
+    await verifyRenderedChecks(page, 'pc-1280-download');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-download.png') });
+
+    // Image Lightbox preview
+    const previewBtn = page.locator('[data-testid^="file-preview-btn-"]').first();
+    await previewBtn.click();
+    await page.waitForSelector('[data-testid="lightbox-modal"]');
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[data-testid="lightbox-image"]');
+      return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    });
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-lightbox.png') });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="lightbox-modal"]', { state: 'detached' });
+
+    // Individual download + Save All Originals + ZIP download
+    const firstFileDownloadPromise = page.waitForEvent('download');
+    await page.locator('[data-testid^="file-download-link-"]').first().click();
+    const firstFileDownload = await firstFileDownloadPromise;
+    assert.ok(firstFileDownload.suggestedFilename().length > 0);
+
+    const saveAllDownloads = [];
+    const onSaveAllDownload = (dl) => saveAllDownloads.push(dl.suggestedFilename());
+    page.on('download', onSaveAllDownload);
+    await page.locator('[data-testid^="bundle-save-all-btn-"]').first().click();
+    await page.waitForTimeout(900);
+    page.off('download', onSaveAllDownload);
+    assert.ok(saveAllDownloads.length >= 2, `Save All expected >= 2 downloads, got ${saveAllDownloads.length}`);
+
+    const zipDownloadPromise = page.waitForEvent('download');
+    await page.locator('[data-testid^="bundle-zip-link-"]').first().click();
+    const zipDownload = await zipDownloadPromise;
+    assert.ok(zipDownload.suggestedFilename().endsWith('.zip'));
+
+    // Delete confirm -> cancel -> confirm
+    const firstDeleteBtn = page.locator('[data-testid^="bundle-delete-btn-"]').first();
+    await firstDeleteBtn.click();
+    await page.waitForSelector('[data-testid^="bundle-delete-confirm-btn-"]');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-delete-confirm.png') });
+    await page.locator('[data-testid^="bundle-delete-cancel-btn-"]').first().click();
+    await page.waitForSelector('[data-testid^="bundle-delete-confirm-btn-"]', { state: 'detached' });
+
+    await firstDeleteBtn.click();
+    await page.locator('[data-testid^="bundle-delete-confirm-btn-"]').first().click();
+    await page.waitForTimeout(200);
+
+    // Go home -> Devices Panel
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-nav-devices"]');
+    await page.waitForSelector('[data-testid="devices-panel"]');
+    await verifyRenderedChecks(page, 'pc-1280-devices');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-devices.png') });
+
+    // Approve device1, revoke device2, delete device2
+    await page.click(`[data-testid="device-approve-btn-${device1.id}"]`);
+    await page.waitForTimeout(150);
+    await page.click(`[data-testid="device-revoke-btn-${device2.id}"]`);
+    await page.waitForTimeout(150);
+    await page.click(`[data-testid="device-delete-btn-${device2.id}"]`);
+    await page.click(`[data-testid="device-delete-confirm-btn-${device2.id}"]`);
+    await page.waitForSelector(`[data-testid="device-card-${device2.id}"]`, { state: 'detached' });
+    await page.click('[data-testid="panel-back-home-btn"]');
+
+    // Re-register a pending device so mobile lobby shows pending badge too
+    await registerSampleDevice(externalAddress, 'Galaxy S25 Ultra', 'SM-S938N');
+
+    // 2. PC 1024x768 layout and DOM coordinate check
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    const pc1024Metrics = await page.evaluate(() => {
+      const bubble = document.querySelector('[data-testid="pc-speech-bubble"]').getBoundingClientRect();
+      const standing = document.querySelector('[data-testid="pc-ariel-standing-btn"] img').getBoundingClientRect();
+      const downloadBtn = document.querySelector('[data-testid="pc-nav-download"]').getBoundingClientRect();
+      const downloadBadge = document.querySelector('[data-testid="pc-download-badge"]').getBoundingClientRect();
+      return { bubble, standing, downloadBtn, downloadBadge };
+    });
+    assert.ok(
+      pc1024Metrics.bubble.bottom <= pc1024Metrics.standing.top + 36,
+      'PC 1024x768: speech bubble must not overlap Ariel standing sprite',
+    );
+    assert.ok(
+      pc1024Metrics.downloadBadge.right >= pc1024Metrics.downloadBtn.right - 16 &&
+        pc1024Metrics.downloadBadge.top <= pc1024Metrics.downloadBtn.top + 16,
+      'PC 1024x768: download badge must align cleanly at top-right corner',
+    );
+    await verifyRenderedChecks(page, 'pc-1024-lobby');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1024-lobby.png') });
+    await pcContext.close();
+
+    // 3. Mobile 390x844 layout & portrait dock check
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const mPage = await mobileContext.newPage();
+    mPage.on('pageerror', (err) => pageErrors.push(`Mobile pageerror: ${err.message}`));
+    mPage.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(`Mobile console.error: ${msg.text()}`);
+    });
+    mPage.on('response', (res) => {
+      if (res.status() >= 500 || (res.status() === 404 && !res.url().includes('/thumb'))) {
+        unexpectedResponses.push(`Mobile ${res.status()} ${res.url()}`);
+      }
+    });
+
+    await mPage.goto(internalAddress, { waitUntil: 'networkidle' });
+    await mPage.waitForSelector('[data-testid="mobile-lobby-top"]');
+
+    const mobileLobbyMetrics = await mPage.evaluate(() => {
+      const tailnet = document.querySelector('[data-testid="mobile-tailnet-badge"]').getBoundingClientRect();
+      const gauge = document.querySelector('[data-testid="mobile-storage-gauge"]').getBoundingClientRect();
+      const upload = document.querySelector('[data-testid="mobile-nav-upload"]').getBoundingClientRect();
+      const download = document.querySelector('[data-testid="mobile-nav-download"]').getBoundingClientRect();
+      const dlBadge = document.querySelector('[data-testid="mobile-download-badge"]').getBoundingClientRect();
+      const bubble = document.querySelector('[data-testid="mobile-lobby-bubble"]').getBoundingClientRect();
+      const standing = document.querySelector('[data-testid="mobile-ariel-standing-btn"]').getBoundingClientRect();
+      return { tailnet, gauge, upload, download, dlBadge, bubble, standing };
+    });
+
+    assert.ok(
+      mobileLobbyMetrics.tailnet.right <= mobileLobbyMetrics.gauge.left,
+      'Mobile lobby: Tailnet must be left of storage gauge',
+    );
+    assert.ok(
+      Math.abs(mobileLobbyMetrics.upload.top - mobileLobbyMetrics.download.top) < 4 &&
+        mobileLobbyMetrics.upload.left < mobileLobbyMetrics.download.left,
+      'Mobile lobby: Upload and Download must be 2 columns at top',
+    );
+    assert.ok(
+      mobileLobbyMetrics.dlBadge.right >= mobileLobbyMetrics.download.right - 12 &&
+        mobileLobbyMetrics.dlBadge.top <= mobileLobbyMetrics.download.top + 12,
+      'Mobile download badge must overlap top-right corner',
+    );
+    assert.ok(mobileLobbyMetrics.bubble.width >= 144, 'Mobile speech bubble min-width >= 144px');
+    assert.ok(
+      mobileLobbyMetrics.standing.top >= mobileLobbyMetrics.upload.bottom,
+      'Mobile standing sprite must sit below top 2-column menu without overlap',
+    );
+
+    await verifyRenderedChecks(mPage, 'mobile-390-lobby');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-lobby.png') });
+
+    // Mobile Sub-screens + Circular Portrait Dock check (and verify portrait tap cycles expressions)
+    await mPage.click('[data-testid="mobile-nav-download"]');
+    await mPage.waitForSelector('[data-testid="mobile-portrait-dock"]');
+    const dockMetrics = await mPage.evaluate(() => {
+      const btn = document.querySelector('[data-testid="mobile-portrait-btn"]');
+      const rect = btn.getBoundingClientRect();
+      const style = getComputedStyle(btn);
+      const bubbleRect = document.querySelector('[data-testid="mobile-dock-bubble"]').getBoundingClientRect();
+      return {
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        overflow: style.overflow,
+        borderRadius: style.borderRadius,
+        childCount: btn.children.length,
+        bubbleLeft: bubbleRect.left,
+        portraitRight: rect.right,
+      };
+    });
+    assert.equal(dockMetrics.width, 62, 'Portrait frame width must be 62px');
+    assert.equal(dockMetrics.height, 62, 'Portrait frame height must be 62px');
+    assert.equal(dockMetrics.overflow, 'hidden', 'Portrait frame must clip overflow');
+    assert.equal(dockMetrics.childCount, 1, 'Portrait frame must only have image, no mini badges');
+    assert.ok(dockMetrics.bubbleLeft > dockMetrics.portraitRight, 'Dock bubble must sit right of portrait');
+
+    const beforePortraitText = await mPage.locator('[data-testid="mobile-dock-bubble"] p').textContent();
+    await mPage.click('[data-testid="mobile-portrait-btn"]');
+    const afterPortraitText = await mPage.locator('[data-testid="mobile-dock-bubble"] p').textContent();
+    assert.notEqual(afterPortraitText, beforePortraitText, 'Tapping mobile portrait must cycle dialogue');
+
+    await verifyRenderedChecks(mPage, 'mobile-390-download');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-download.png') });
+
+    await mPage.click('[data-testid="panel-back-home-btn"]');
+    await mPage.click('[data-testid="mobile-nav-upload"]');
+    await mPage.waitForSelector('[data-testid="upload-panel"]');
+    await verifyRenderedChecks(mPage, 'mobile-390-upload');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-upload.png') });
+
+    await mPage.click('[data-testid="mobile-header-devices-btn"]');
+    await mPage.waitForSelector('[data-testid="devices-panel"]');
+    await verifyRenderedChecks(mPage, 'mobile-390-devices');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-devices.png') });
+
+    await mobileContext.close();
+
+    assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);
+    assert.deepEqual(unexpectedResponses, [], `Unexpected HTTP errors: ${unexpectedResponses.join('; ')}`);
+
+    console.log('E2E_ALL_PASSED', { screenshots: SCREENSHOT_DIR });
+  } finally {
+    if (browser) await browser.close();
+    await server.stop();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

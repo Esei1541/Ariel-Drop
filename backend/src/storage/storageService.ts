@@ -1,0 +1,441 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createWriteStream } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Transform, type Readable, type TransformCallback } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { AppConfig } from '../config.js';
+import type { ArielDatabase } from '../db/database.js';
+import { BadRequestError, ForbiddenError, PayloadTooLargeError } from '../errors.js';
+import type {
+  BundleRecord,
+  BundleWithFiles,
+  CommitBundleResult,
+  FileRecord,
+  OrphanCleanupReport,
+  StagedFileInfo,
+  StagingSession,
+  StorageStats,
+} from '../types.js';
+import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
+import { AsyncMutex } from './mutex.js';
+import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
+
+function exceedsMaxStorageError(maxBytes: number): PayloadTooLargeError {
+  return new PayloadTooLargeError(
+    'BUNDLE_EXCEEDS_MAX_STORAGE',
+    `Bundle size exceeds the maximum storage capacity of ${maxBytes} bytes`,
+    { maxBytes },
+  );
+}
+
+async function moveFile(source: string, destination: string): Promise<void> {
+  try {
+    await fs.rename(source, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    await fs.copyFile(source, destination);
+    await fs.unlink(source);
+  }
+}
+
+function resolveInside(baseDir: string, key: string): string {
+  const resolved = path.resolve(baseDir, key);
+  const relative = path.relative(baseDir, resolved);
+  if (
+    key.includes('\0') ||
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    throw new BadRequestError('INVALID_STORAGE_KEY', 'Storage key resolves outside its directory');
+  }
+  return resolved;
+}
+
+class FileStagingSession implements StagingSession {
+  private readonly staged: StagedFileInfo[] = [];
+  private committedBytes = 0;
+  // Committed bytes plus bytes of in-flight files, so concurrent stages share one budget.
+  private reservedBytes = 0;
+  private nextSortOrder = 0;
+  private cleanedUp = false;
+
+  constructor(
+    readonly stagingId: string,
+    readonly sessionDir: string,
+    private readonly maxBytes: number,
+  ) {}
+
+  get totalBytes(): number {
+    return this.committedBytes;
+  }
+
+  get files(): readonly StagedFileInfo[] {
+    return this.staged;
+  }
+
+  async stageFileStream(input: {
+    stream: Readable;
+    originalName: string;
+    mimeType: string;
+  }): Promise<StagedFileInfo> {
+    if (this.cleanedUp) {
+      input.stream.destroy();
+      throw new Error('Staging session has already been cleaned up');
+    }
+
+    const fileId = randomUUID();
+    const sortOrder = this.nextSortOrder++;
+    const stagedFilePath = path.join(this.sessionDir, fileId);
+    const hash = createHash('sha256');
+    let fileBytes = 0;
+
+    const meter = new Transform({
+      transform: (chunk: Buffer, _encoding, callback: TransformCallback) => {
+        if (this.reservedBytes + chunk.length > this.maxBytes) {
+          callback(exceedsMaxStorageError(this.maxBytes));
+          return;
+        }
+        this.reservedBytes += chunk.length;
+        fileBytes += chunk.length;
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    const output = createWriteStream(stagedFilePath, { flags: 'wx' });
+
+    try {
+      // On any failure, pipeline destroys the source, the meter and the write stream.
+      await pipeline(input.stream, meter, output);
+    } catch (error) {
+      input.stream.destroy();
+      output.destroy();
+      // Wait for the descriptor to close, or a pending open could recreate the file after rm.
+      if (!output.closed) await once(output, 'close').catch(() => {});
+      await fs.rm(stagedFilePath, { force: true }).catch(() => {});
+      this.reservedBytes -= fileBytes;
+      throw error;
+    }
+
+    const info: StagedFileInfo = {
+      id: fileId,
+      originalName: sanitizeFilename(input.originalName),
+      mimeType: sanitizeMimeType(input.mimeType),
+      size: fileBytes,
+      sha256: hash.digest('hex'),
+      stagedFilePath,
+      stagedThumbPath: null,
+      width: null,
+      height: null,
+      sortOrder,
+    };
+    this.committedBytes += fileBytes;
+    this.staged.push(info);
+    this.staged.sort((a, b) => a.sortOrder - b.sortOrder);
+    return info;
+  }
+
+  async cleanup(): Promise<void> {
+    this.cleanedUp = true;
+    await fs.rm(this.sessionDir, { recursive: true, force: true });
+  }
+}
+
+export interface ResolvedPreviewFile {
+  filePath: string;
+  contentType: string;
+  size: number;
+  isAnimated: boolean;
+}
+
+export class StorageService {
+  private readonly filesDir: string;
+  private readonly thumbsDir: string;
+  private readonly stagingDir: string;
+  private readonly commitMutex = new AsyncMutex();
+  private readonly inFlightPreviews = new Map<string, Promise<ResolvedPreviewFile | null>>();
+
+  constructor(
+    private readonly config: AppConfig,
+    private readonly db: ArielDatabase,
+  ) {
+    this.filesDir = path.resolve(config.dataDir, 'files');
+    this.thumbsDir = path.resolve(config.dataDir, 'thumbs');
+    this.stagingDir = path.resolve(config.dataDir, 'staging');
+  }
+
+  async ensureDirectories(): Promise<void> {
+    for (const dir of [this.config.dataDir, this.filesDir, this.thumbsDir, this.stagingDir]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+  }
+
+  resolveFilePath(storageKey: string): string {
+    return resolveInside(this.filesDir, storageKey);
+  }
+
+  resolveThumbPath(thumbKey: string): string {
+    return resolveInside(this.thumbsDir, thumbKey);
+  }
+
+  async resolveOrCreatePreview(file: FileRecord): Promise<ResolvedPreviewFile | null> {
+    const existing = this.inFlightPreviews.get(file.id);
+    if (existing) return existing;
+
+    const task = this.resolveOrCreatePreviewInternal(file).finally(() => {
+      if (this.inFlightPreviews.get(file.id) === task) {
+        this.inFlightPreviews.delete(file.id);
+      }
+    });
+    this.inFlightPreviews.set(file.id, task);
+    return task;
+  }
+
+  private async resolveOrCreatePreviewInternal(
+    file: FileRecord,
+  ): Promise<ResolvedPreviewFile | null> {
+    const originalPath = this.resolveFilePath(file.storageKey);
+    let origStat;
+    try {
+      origStat = await fs.lstat(originalPath);
+      if (!origStat.isFile()) return null;
+    } catch {
+      return null;
+    }
+
+    const originalResult: ResolvedPreviewFile = {
+      filePath: originalPath,
+      contentType: sanitizeMimeType(file.mimeType),
+      size: origStat.size,
+      isAnimated: false,
+    };
+
+    if (!isThumbnailCandidate(file.mimeType) || origStat.size === 0) {
+      return null;
+    }
+
+    const previewKey = `${file.bundleId}/${file.id}.preview.webp`;
+    const previewPath = this.resolveThumbPath(previewKey);
+    try {
+      const cachedStat = await fs.lstat(previewPath);
+      if (cachedStat.isFile() && cachedStat.size > 0) {
+        return {
+          filePath: previewPath,
+          contentType: 'image/webp',
+          size: cachedStat.size,
+          isAnimated: false,
+        };
+      }
+    } catch {
+      // Cache miss; generate on demand below.
+    }
+
+    const bundleThumbsDir = path.join(this.thumbsDir, file.bundleId);
+    const generated = await generatePreview(originalPath, previewPath, origStat.size);
+
+    // Guard against concurrent bundle deletion or FIFO eviction while sharp was running.
+    if (!this.db.getFileById(file.id)) {
+      await fs.rm(previewPath, { force: true }).catch(() => {});
+      await fs.rmdir(bundleThumbsDir).catch(() => {});
+      return null;
+    }
+
+    if (generated.kind === 'blocked' || generated.kind === 'failed') {
+      await fs.rmdir(bundleThumbsDir).catch(() => {});
+      return null;
+    }
+
+    if (generated.kind === 'webp') {
+      return {
+        filePath: previewPath,
+        contentType: 'image/webp',
+        size: generated.size,
+        isAnimated: false,
+      };
+    }
+
+    await fs.rmdir(bundleThumbsDir).catch(() => {});
+    if (generated.kind === 'animated') {
+      return { ...originalResult, isAnimated: true };
+    }
+
+    return originalResult;
+  }
+
+  async cleanupOrphansOnStartup(): Promise<OrphanCleanupReport> {
+    // Held under the commit mutex: a commit has files on disk before its DB row exists.
+    return this.commitMutex.runExclusive(async () => {
+      await this.ensureDirectories();
+
+      const stagingEntries = await fs.readdir(this.stagingDir);
+      for (const entry of stagingEntries) {
+        await fs.rm(path.join(this.stagingDir, entry), { recursive: true, force: true });
+      }
+
+      const activeIds = this.db.listAllActiveBundleIds();
+      return {
+        removedStagingEntries: stagingEntries.length,
+        removedOrphanFileDirs: await this.removeInactiveEntries(this.filesDir, activeIds),
+        removedOrphanThumbDirs: await this.removeInactiveEntries(this.thumbsDir, activeIds),
+      };
+    });
+  }
+
+  async createStagingSession(): Promise<StagingSession> {
+    const stagingId = randomUUID();
+    const sessionDir = path.join(this.stagingDir, stagingId);
+    await fs.mkdir(sessionDir, { recursive: true });
+    return new FileStagingSession(stagingId, sessionDir, this.config.maxStorageBytes);
+  }
+
+  async commitBundle(input: {
+    stagingSession: StagingSession;
+    title: string | null;
+    memo: string | null;
+    uploadedByDeviceId: string | null;
+  }): Promise<CommitBundleResult> {
+    const { stagingSession } = input;
+    try {
+      if (stagingSession.files.length === 0) {
+        throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
+      }
+      if (stagingSession.totalBytes > this.config.maxStorageBytes) {
+        throw exceedsMaxStorageError(this.config.maxStorageBytes);
+      }
+
+      // Image work happens before taking the mutex to keep the critical section short.
+      for (const file of stagingSession.files) {
+        if (!isThumbnailCandidate(file.mimeType) || file.size === 0) continue;
+        const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
+        const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
+          maxDimension: this.config.thumbnailMaxDimension,
+          quality: this.config.thumbnailQuality,
+        });
+        if (thumb.generated) {
+          file.stagedThumbPath = thumbPath;
+          file.width = thumb.width;
+          file.height = thumb.height;
+        }
+      }
+
+      return await this.commitMutex.runExclusive(async () => {
+        if (input.uploadedByDeviceId !== null) {
+          const device = this.db.getDeviceById(input.uploadedByDeviceId);
+          if (!device || device.status !== 'APPROVED') {
+            throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
+          }
+        }
+
+        const bundleId = randomUUID();
+        const now = Date.now();
+        const bundleFilesDir = path.join(this.filesDir, bundleId);
+        const bundleThumbsDir = path.join(this.thumbsDir, bundleId);
+
+        let bundle: BundleWithFiles;
+        let evictedIds: string[];
+        try {
+          await fs.mkdir(bundleFilesDir, { recursive: true });
+          const fileRecords: FileRecord[] = [];
+          for (const file of stagingSession.files) {
+            await moveFile(file.stagedFilePath, path.join(bundleFilesDir, file.id));
+            let thumbKey: string | null = null;
+            if (file.stagedThumbPath !== null) {
+              await fs.mkdir(bundleThumbsDir, { recursive: true });
+              await moveFile(file.stagedThumbPath, path.join(bundleThumbsDir, `${file.id}.webp`));
+              thumbKey = `${bundleId}/${file.id}.webp`;
+            }
+            fileRecords.push({
+              id: file.id,
+              bundleId,
+              originalName: file.originalName,
+              mimeType: file.mimeType,
+              size: file.size,
+              sha256: file.sha256,
+              storageKey: `${bundleId}/${file.id}`,
+              thumbKey,
+              width: file.width,
+              height: file.height,
+              sortOrder: file.sortOrder,
+              createdAt: now,
+            });
+          }
+
+          const record: BundleRecord = {
+            id: bundleId,
+            title: input.title,
+            memo: input.memo,
+            totalSize: fileRecords.reduce((sum, file) => sum + file.size, 0),
+            fileCount: fileRecords.length,
+            createdAt: now,
+            uploadedByDeviceId: input.uploadedByDeviceId,
+          };
+          const committed = this.db.commitBundleAndEvictFifo({
+            bundle: record,
+            files: fileRecords,
+            maxStorageBytes: this.config.maxStorageBytes,
+            requireApprovedDeviceId: input.uploadedByDeviceId,
+          });
+          bundle = committed.bundle;
+          evictedIds = committed.evicted.map((item) => item.bundleId);
+        } catch (error) {
+          await this.removeBundleDirs(bundleId);
+          throw error;
+        }
+
+        for (const id of evictedIds) {
+          await this.removeBundleDirs(id);
+        }
+
+        return { bundle, evictedBundleIds: evictedIds, storage: this.getStorageStats() };
+      });
+    } finally {
+      // A cleanup failure must not mask the outcome; startup cleanup sweeps leftovers.
+      await stagingSession.cleanup().catch(() => {});
+    }
+  }
+
+  async deleteBundle(bundleId: string): Promise<boolean> {
+    return this.commitMutex.runExclusive(async () => {
+      const deleted = this.db.deleteBundleById(bundleId);
+      if (!deleted) return false;
+      await this.removeBundleDirs(bundleId);
+      return true;
+    });
+  }
+
+  getStorageStats(): StorageStats {
+    const usedBytes = this.db.getTotalStorageBytes();
+    const maxBytes = this.config.maxStorageBytes;
+    return {
+      usedBytes,
+      maxBytes,
+      availableBytes: Math.max(0, maxBytes - usedBytes),
+      bundleCount: this.db.getBundleCount(),
+      fileCount: this.db.getFileCount(),
+    };
+  }
+
+  /**
+   * Best effort: callers have either already changed the DB or are propagating another
+   * error. Anything left behind has no DB row and is removed by the startup orphan sweep.
+   */
+  private async removeBundleDirs(bundleId: string): Promise<void> {
+    await Promise.allSettled([
+      fs.rm(path.join(this.filesDir, bundleId), { recursive: true, force: true }),
+      fs.rm(path.join(this.thumbsDir, bundleId), { recursive: true, force: true }),
+    ]);
+  }
+
+  private async removeInactiveEntries(dir: string, activeIds: Set<string>): Promise<number> {
+    let removed = 0;
+    for (const entry of await fs.readdir(dir)) {
+      if (activeIds.has(entry)) continue;
+      await fs.rm(path.join(dir, entry), { recursive: true, force: true });
+      removed += 1;
+    }
+    return removed;
+  }
+}
