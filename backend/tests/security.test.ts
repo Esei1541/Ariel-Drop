@@ -521,7 +521,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
       registerRateLimitWindowMs: 60_000,
     });
 
-    // Attacker spoofs leftmost X-Forwarded-For on every request while Tailscale Funnel appends real IP 198.51.100.7
+    // Attacker spoofs leftmost X-Forwarded-For on every request while reverse proxy appends real IP 198.51.100.7
     for (let i = 1; i <= 2; i += 1) {
       const kp = generateP256KeyPair();
       const res = await ctx.server.externalApp.inject({

@@ -25,7 +25,7 @@ export function PcLobbyPanel({
         <span className="text-xs font-bold tracking-[0.22em] text-[#9E6C18]">LOBBY</span>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(206,162,78,0.42)] bg-white/80 px-3 py-1 text-xs font-semibold text-[#6F5F6B]">
           <ShieldCheck className="h-3.5 w-3.5 text-[#C6902C]" />
-          <span>Tailnet</span>
+          <span>Private</span>
         </span>
       </div>
 
@@ -110,14 +110,14 @@ export function MobileLobbyTop({
 
   return (
     <div data-testid="mobile-lobby-top" className="flex flex-col gap-3 md:hidden">
-      {/* Status row: Tailnet left, storage gauge right */}
+      {/* Status row: Private badge left, storage gauge right */}
       <div className="flex items-center justify-between gap-3">
         <span
-          data-testid="mobile-tailnet-badge"
+          data-testid="mobile-private-badge"
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[rgba(206,162,78,0.45)] bg-white/90 px-3 py-1 text-xs font-semibold text-[#6F5F6B]"
         >
           <ShieldCheck className="h-3.5 w-3.5 text-[#C6902C]" />
-          <span>Tailnet</span>
+          <span>Private</span>
         </span>
 
         <div
