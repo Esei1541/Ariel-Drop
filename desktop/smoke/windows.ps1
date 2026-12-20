@@ -23,11 +23,6 @@ public static class Smoke {
   [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr process, out int code);
   [DllImport("user32")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr data);
-  [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
-  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
-  [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr window);
-  [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr window, int id);
-  [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
   [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
   [DllImport("user32", CharSet = CharSet.Unicode)]
   static extern IntPtr SendMessageTimeoutW(IntPtr window, int message, IntPtr size, StringBuilder text, int flags, int timeout, out IntPtr result);
@@ -45,38 +40,6 @@ public static class Smoke {
     int code;
     GetExitCodeProcess(info.process, out code);
     return code;
-  }
-
-  // Answers the file dialog of the process: types `path`, unless it is empty, and presses OK, or Cancel.
-  // Returns the title of the dialog, or nothing if there is none yet.
-  public static string AnswerDialog(int process, string path, bool accept) {
-    string title = "";
-    EnumWindows((window, _) => {
-      int owner;
-      GetWindowThreadProcessId(window, out owner);
-      var name = new StringBuilder(256);
-      GetClassNameW(window, name, name.Capacity);
-      if (owner != process || name.ToString() != "#32770" || !IsWindowVisible(window)) return true;
-      var edit = IntPtr.Zero;
-      EnumChildWindows(window, (child, __) => {
-        GetClassNameW(child, name, name.Capacity);
-        if (name.ToString() != "Edit" || !IsWindowVisible(child)) return true;
-        if (edit == IntPtr.Zero) edit = child;
-        int id = GetDlgCtrlID(child);
-        if (id != 1001 && id != 1148 && id != 1152) return true; // Names of files and of folders
-        edit = child;
-        return false;
-      }, IntPtr.Zero);
-      if (edit == IntPtr.Zero) return true;
-      GetWindowTextW(window, name, name.Capacity);
-      title = name.ToString();
-      IntPtr result;
-      if (path != "") SendMessageTimeoutW(edit, 0x000C, IntPtr.Zero, new StringBuilder(path), 2, 5000, out result); // WM_SETTEXT
-      int button = accept ? 1 : 2;
-      PostMessageW(window, 0x0111, (IntPtr)button, GetDlgItem(window, button)); // WM_COMMAND
-      return false;
-    }, IntPtr.Zero);
-    return title;
   }
 
   // Closes the message box that contains `part` and returns its text, or nothing if there is none.
@@ -103,3 +66,29 @@ public static class Smoke {
   }
 }
 '@
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+
+# Answers the file dialog of the app: puts `path` into the name field unless it is empty, then presses OK, or
+# Cancel. Returns the title of the dialog, or nothing while there is none.
+function Answer-Dialog([string]$path, [bool]$accept) {
+  $ui = [System.Windows.Automation.AutomationElement]
+  $match = { param($property, $value) New-Object System.Windows.Automation.PropertyCondition($property, $value) }
+  $app = Get-Process ArielDrop -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $app) { return '' }
+  $mine = New-Object System.Windows.Automation.AndCondition(
+    (& $match $ui::ProcessIdProperty $app.Id), (& $match $ui::ClassNameProperty '#32770'))
+  $dialog = $ui::RootElement.FindFirst('Descendants', $mine)
+  if (-not $dialog) { return '' }
+  if ($path) {
+    # The name of a file to save, or of a folder to pick.
+    $field = '1001', '1152' | ForEach-Object { $dialog.FindFirst('Descendants', (& $match $ui::AutomationIdProperty $_)) } |
+      Where-Object { $_ -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } |
+      Select-Object -First 1
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
+  }
+  $id = if ($accept) { '1' } else { '2' }
+  $button = $dialog.FindFirst('Children', (& $match $ui::AutomationIdProperty $id))
+  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  return $dialog.Current.Name
+}

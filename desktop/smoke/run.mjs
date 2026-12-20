@@ -207,7 +207,7 @@ async function choosePlace(press, { place, offered, shot }) {
   }
   const answer = () =>
     powershell(
-      `[Smoke]::AnswerDialog((Get-Process ArielDrop | Select-Object -First 1).Id, ${quoted(place ?? '')}, $${place !== null})`,
+      `Answer-Dialog ${quoted(place ?? '')} $${place !== null}`,
     );
   console.log(`  dialog: ${await until('the dialog', answer)}`);
   await until('the closed dialog', async () => {
@@ -348,7 +348,8 @@ async function main() {
     const done = await finishedDownload('file');
     assert.equal(done.error, null);
     assert.equal(sha256(fs.readFileSync(file)), sha256(picture));
-    assert.ok(done.location.endsWith(path.basename(file)), done.location);
+    // macOS hands out Korean names in decomposed form.
+    assert.ok(done.location.normalize().endsWith(path.basename(file).normalize()), done.location);
     await until('the place on the screen', async () => (await text()).includes(done.location));
     screenshot('4b-saved');
   });
