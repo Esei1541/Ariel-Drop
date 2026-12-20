@@ -179,6 +179,13 @@ fun DirectTransferScreen(
         val dotsFitInside = characterHeight >= if (dt.phase == DirectTransferPhase.SUCCESS) 250.dp else 200.dp
         val dotsRight = characterLeft + if (dotsFitInside) 82.5.dp * characterScale else 0.dp
         val dotsLeft = if (anchored) (dotsRight - 44.5.dp).coerceAtLeast(114.dp) else 114.dp
+        val captionRight = characterLeft + 32.3f.dp * characterScale - 16.dp
+        // How far the caption misses its place beside Ariel because a narrow screen ends. Her head is
+        // that much closer to the dots, so they give way toward the cloud's edge.
+        val squeeze = if (anchored) (82.3f.dp - captionRight).coerceAtLeast(0.dp) else 0.dp
+        // A larger system font widens the caption by this much, which the dots must not move into.
+        val captionGrowth = 72.3f.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+        val dotsShift = ((squeeze * 0.85f).coerceAtMost(44.dp) - captionGrowth).coerceAtLeast(0.dp)
 
         TopCloud(
             Modifier
@@ -228,7 +235,10 @@ fun DirectTransferScreen(
         if (dt.phase != DirectTransferPhase.FAILED) {
             ThoughtDots(
                 Modifier
-                    .offset(x = dotsLeft, y = cloudHeight - 19.dp)
+                    .offset(
+                        x = dotsLeft - dotsShift,
+                        y = cloudHeight - 19.dp - (squeeze * 0.25f).coerceAtMost(10.dp),
+                    )
                     .testTag("direct_thought_dots"),
             )
         }
@@ -238,8 +248,10 @@ fun DirectTransferScreen(
             HandCaption(
                 if (anchored) {
                     Modifier.placeLeftOf(
-                        right = minOf(characterLeft + 32.3f.dp * characterScale - 16.dp, dotsLeft + 18.dp),
-                        top = maxOf(cloudTop, characterTop + 156.1f.dp * characterScale),
+                        right = minOf(captionRight, dotsLeft + 18.dp),
+                        // Where the left edge stops it over her wing, the caption rises above the tip.
+                        top = maxOf(cloudTop, characterTop + 156.1f.dp * characterScale) -
+                            squeeze.coerceAtMost(18.5.dp),
                         minLeft = 20.dp,
                     )
                 } else {
