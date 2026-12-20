@@ -119,17 +119,17 @@ SectionEnd
         StrCpy $R1 "관리자 권한을 얻지 못해 설치하지 못했습니다.$\r$\n$INSTDIR$\r$\n$\r$\n이 폴더에 설치하려면 사용자 계정 컨트롤 창에서 허용해 주세요."
       ${Else}
         StrCpy $R1 "관리자 권한으로도 이 폴더에 쓸 수 없어 설치하지 못했습니다.$\r$\n$INSTDIR"
-        StrCpy $0 $INSTDIR 2
-        StrCpy $1 $INSTDIR 3
-        System::Call 'kernel32::GetDriveTypeW(w r1) i .r1'
-        ; A drive made with `subst` stands for a path like \??\C:\folder.
-        System::Call 'kernel32::QueryDosDeviceW(w r0, w .r2, i ${NSIS_MAX_STRLEN})'
-        StrCpy $2 $2 4
-        ${If} $0 == "\\"
-        ${OrIf} $1 = 4 ; DRIVE_REMOTE
-        ${OrIf} $2 == "\??\"
-          StrCpy $R1 "$R1$\r$\n$\r$\n네트워크 드라이브나 폴더를 연결한 드라이브는 관리자 계정에서 보이지 않을 수 있습니다."
-        ${EndIf}
+      ${EndIf}
+      StrCpy $0 $INSTDIR 2
+      StrCpy $1 $INSTDIR 3
+      System::Call 'kernel32::GetDriveTypeW(w r1) i .r1'
+      ; A drive made with `subst` stands for a path like \??\C:\folder.
+      System::Call 'kernel32::QueryDosDeviceW(w r0, w .r2, i ${NSIS_MAX_STRLEN})'
+      StrCpy $2 $2 4
+      ${If} $0 == "\\"
+      ${OrIf} $1 = 4 ; DRIVE_REMOTE
+      ${OrIf} $2 == "\??\"
+        StrCpy $R1 "$R1$\r$\n$\r$\n네트워크 드라이브나 폴더를 연결한 드라이브는 관리자 계정에서 보이지 않을 수 있습니다."
       ${EndIf}
       SetOutPath $INSTDIR
       !insertmacro ArielCanWrite

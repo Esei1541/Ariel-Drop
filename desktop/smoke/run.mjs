@@ -13,11 +13,11 @@ import { fileURLToPath } from 'node:url';
 const [oldPackage, newPackage, signatureFile, outDir] = process.argv.slice(2).map((p) => path.resolve(p));
 const isMac = process.platform === 'darwin';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-let APP = isMac
+const APP = isMac
   ? path.join(os.homedir(), 'Applications/ArielDrop.app/Contents/MacOS/ArielDrop')
   : path.join(process.env.LOCALAPPDATA ?? '', 'ArielDrop', 'ArielDrop.exe');
 const SAVED = path.join(os.homedir(), 'Downloads', 'ArielDrop');
-const SCRIPTS = path.join(os.tmpdir(), 'ariel-smoke');
+let SCRIPTS = path.join(os.tmpdir(), 'ariel-smoke');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ariel-work-'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -134,33 +134,38 @@ function install(file) {
 
 const launch = (...args) => spawn(APP, args, { detached: true, stdio: 'ignore' }).unref();
 
+const quoted = (value) => `'${value.replaceAll("'", "''")}'`;
 const powershell = (script) =>
-  execFileSync('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`]).toString().trim();
-let lastTask = 0;
-/** Starts a Windows program without the administrator rights that this script has. */
-function startAsUser(file, args = '') {
-  lastTask += 1;
-  const task = `ariel-smoke-${lastTask}`;
-  const quoted = (value) => `'${value.replaceAll("'", "''")}'`;
+  execFileSync('powershell', [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; . ${quoted(path.join(HERE, 'windows.ps1'))}; ${script}`,
+  ])
+    .toString()
+    .trim();
+
+/** A Windows account of its own, as the one of the workflow always has administrator rights. */
+const USER = 'arielsmoke';
+const PASSWORD = `Aa1!${crypto.randomBytes(5).toString('hex')}`;
+/** Windows answers questions for an administrator by itself: yes for an administrator, no for others. */
+function setAdministrator(isAdministrator) {
   powershell(`
-    $action = New-ScheduledTaskAction -Execute ${quoted(file)} ${args && `-Argument ${quoted(args)}`};
-    $user = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited;
-    $null = Register-ScheduledTask -TaskName ${task} -Action $action -Principal $user -Force;
-    Start-ScheduledTask -TaskName ${task}`);
-  return task;
+    $members = @(Get-LocalGroupMember Administrators | Where-Object Name -like '*\\${USER}');
+    if ($members.Count -ne ${isAdministrator ? 1 : 0}) {
+      ${isAdministrator ? 'Add' : 'Remove'}-LocalGroupMember Administrators -Member ${USER}
+    }`);
 }
-/** Runs a Windows program like `startAsUser` and returns its exit code. */
-async function runAsUser(file, args) {
-  const task = startAsUser(file, args);
-  await sleep(1000);
-  return until(`the end of ${path.basename(file)}`, () => {
-    const [state, code] = powershell(
-      `(Get-ScheduledTask ${task}).State; (Get-ScheduledTaskInfo ${task}).LastTaskResult`,
-    ).split(/\s+/);
-    const notStarted = code === '267011';
-    return state === 'Ready' && !notStarted && { code: Number(code) };
-  }, 120);
-}
+const asUser = (file, args, wait) =>
+  Number(
+    powershell(
+      `[Smoke]::Run('${USER}', '${PASSWORD}', ${quoted(`"${file}" ${args}`)}, $${wait})`,
+    ),
+  );
+/** Runs a program with the rights of the user until it ends and returns its exit code. */
+const runAsUser = (file, args) => asUser(file, args, true);
+const startAsUser = (file) => asUser(file, '', false);
 
 async function startBackend() {
   const child = spawn(
@@ -349,7 +354,14 @@ async function main() {
 
   if (!isMac) {
     const folder = path.join(process.env.ProgramFiles, 'ArielDrop');
+    const inFolder = path.join(folder, 'ArielDrop.exe');
+    const cmd = path.join(process.env.SystemRoot, 'System32', 'cmd.exe');
+    const shared = path.join(process.env.PUBLIC, 'ariel-smoke');
+    const setup = path.join(shared, 'old-setup.exe');
     const acl = (target) => execFileSync('icacls', [target]).toString();
+    const userMayChange = new RegExp(`${USER}:\\(OI\\)\\(CI\\)\\(M\\)`, 'i');
+    const version = (file) => powershell(`(Get-Item ${quoted(file)}).VersionInfo.ProductVersion`);
+    let userData = '';
     const closeApp = async () => {
       try {
         execFileSync('taskkill', ['/F', '/T', '/IM', 'ArielDrop.exe'], { stdio: 'ignore' });
@@ -358,97 +370,98 @@ async function main() {
       }
       await sleep(2000);
     };
-    const forgetApp = async () => {
-      await closeApp();
-      for (const root of [process.env.LOCALAPPDATA, process.env.APPDATA]) {
-        fs.rmSync(path.join(root, 'com.arieldrop.desktop'), { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-      }
-    };
-    const uac = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
-
-    /** Lets questions for an administrator wait for an answer while `run` runs. Otherwise they get a yes. */
-    const askingAdministrator = async (run) => {
-      const answer = powershell(`(Get-ItemProperty '${uac}').ConsentPromptBehaviorAdmin`);
-      powershell(`Set-ItemProperty '${uac}' ConsentPromptBehaviorAdmin 2`);
-      try {
-        return await run();
-      } finally {
-        powershell(`Set-ItemProperty '${uac}' ConsentPromptBehaviorAdmin ${answer}`);
-      }
-    };
-    const registerAndFindUpdate = async () => {
-      APP = path.join(folder, 'ArielDrop.exe');
-      startAsUser(APP);
-      await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'));
-      await register();
-      startAsUser(APP); // Brings the running app back, which looks for an update then.
+    const findUpdate = async () => {
       await home();
       await click('[data-testid=pc-nav-settings]');
       await until('the offer', async () => (await state()).update.release?.version === process.env.NEW_VERSION);
     };
-    const installedVersion = () => powershell(`(Get-Item '${APP}').VersionInfo.ProductVersion`);
-    const userMayChange = new RegExp(`${process.env.USERNAME}:\\(OI\\)\\(CI\\)\\(M\\)`, 'i');
 
-    await step('install into the default folder without asking for an administrator', async () => {
-      await forgetApp();
-      const usual = path.join(process.env.LOCALAPPDATA, 'ArielDrop');
-      const { code } = await askingAdministrator(() => runAsUser(oldPackage, `/S /D=${usual}`));
-      assert.equal(code, 0);
+    await step('prepare an account without administrator rights', async () => {
+      await closeApp();
+      execFileSync('net', ['user', USER, PASSWORD, '/add'], { stdio: 'ignore' });
+      powershell(`
+        $policies = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+        Set-ItemProperty $policies ConsentPromptBehaviorAdmin 0;
+        Set-ItemProperty $policies ConsentPromptBehaviorUser 0`);
+      fs.mkdirSync(shared, { recursive: true });
+      fs.copyFileSync(oldPackage, setup);
+      execFileSync('icacls', [shared, '/grant', `${USER}:(OI)(CI)M`], { stdio: 'ignore' });
+      const answer = path.join(shared, 'folder.txt');
+      runAsUser(cmd, `/c echo %LOCALAPPDATA%>${answer}`);
+      userData = fs.readFileSync(answer, 'utf8').trim();
+      assert.match(userData, new RegExp(USER, 'i'));
+      SCRIPTS = path.join(userData, 'Temp', 'ariel-smoke');
+      fs.mkdirSync(SCRIPTS, { recursive: true });
+
+      const probe = path.join(process.env.ProgramFiles, 'ariel-probe');
+      for (const isAdministrator of [false, true]) {
+        setAdministrator(isAdministrator);
+        assert.notEqual(runAsUser(cmd, `/c mkdir "${probe}"`), 0);
+        assert.ok(!fs.existsSync(probe), 'the account must not write to Program Files by itself');
+      }
     });
 
-    await step('install into Program Files without administrator rights', async () => {
-      console.log(`  ${powershell(`Get-ItemProperty '${uac}' | Format-List EnableLUA, ConsentPromptBehaviorAdmin | Out-String`)}`);
-      const probe = path.join(process.env.ProgramFiles, 'ariel-probe');
-      await runAsUser('cmd.exe', `/c mkdir "${probe}"`);
-      assert.ok(!fs.existsSync(probe), 'the test must run without administrator rights');
+    await step('install into the default folder without an administrator', async () => {
+      setAdministrator(false);
+      assert.equal(runAsUser(setup, '/S'), 0);
+      assert.ok(fs.existsSync(path.join(userData, 'ArielDrop', 'ArielDrop.exe')));
+    });
 
+    await step('do not install into Program Files when the administrator refuses', async () => {
+      setAdministrator(false);
+      assert.equal(runAsUser(setup, `/S /D=${folder}`), 2);
+      assert.ok(!fs.existsSync(folder));
+    });
+
+    await step('install into Program Files when the administrator allows it', async () => {
+      setAdministrator(true);
       const before = acl(process.env.ProgramFiles);
-      const { code } = await runAsUser(oldPackage, `/S /D=${folder}`);
-      assert.equal(code, 0);
-      assert.ok(fs.existsSync(path.join(folder, 'ArielDrop.exe')));
+      assert.equal(runAsUser(setup, `/S /D=${folder}`), 0);
+      assert.ok(fs.existsSync(inFolder));
       assert.match(acl(folder), userMayChange);
       assert.equal(acl(process.env.ProgramFiles), before);
     });
 
-    await step('update in Program Files without asking for an administrator', async () => {
-      await registerAndFindUpdate();
-      await askingAdministrator(installUpdate);
-      assert.ok(installedVersion().startsWith(process.env.NEW_VERSION));
+    await step('update in Program Files without an administrator', async () => {
+      setAdministrator(false);
+      startAsUser(inFolder);
+      await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'), 120);
+      await register();
+      startAsUser(inFolder); // Brings the running app back, which looks for an update then.
+      await findUpdate();
+      await installUpdate();
+      assert.ok(version(inFolder).startsWith(process.env.NEW_VERSION));
       screenshot('10-program-files');
     });
 
-    await step('update an app that an administrator installed into Program Files', async () => {
-      await forgetApp();
+    await step('keep the old version when the administrator refuses an update', async () => {
+      await closeApp();
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-      powershell(`Start-Process -Wait '${oldPackage}' '/S /D=${folder}'`);
+      powershell(`Start-Process -Wait ${quoted(setup)} ${quoted(`/S /D=${folder}`)}`);
       assert.doesNotMatch(acl(folder), userMayChange);
-      await registerAndFindUpdate();
+      setAdministrator(false);
+      startAsUser(inFolder);
+      await until('the app', async () => (await state()).status === 'APPROVED', 120);
+      await findUpdate();
+      await clickText('지금 업데이트');
+      await until('the download', async () => (await state()).update.phase === 'ready');
+      await clickText('설치하기');
+      await sleep(5000);
+      screenshot('11-refused');
+      const message = await until('the message', () => powershell("[Smoke]::CloseMessage('관리자 권한을 얻지 못해')"));
+      console.log(`  ${message.replaceAll(/\s+/g, ' ')}`);
+      await until('the old version', async () => (await state()).appVersion === '0.0.1', 120);
+      assert.doesNotMatch(acl(folder), userMayChange);
+    });
 
-      // Refused: the installer says so and brings the old version back.
-      await askingAdministrator(async () => {
-        await clickText('지금 업데이트');
-        await until('the download', async () => (await state()).update.phase === 'ready');
-        await clickText('설치하기');
-        const running = (name) => powershell(`@(Get-Process ${name} -ErrorAction SilentlyContinue).Count`) !== '0';
-        await until('the question for an administrator', () => running('consent'));
-        assert.ok(!running('ArielDrop'));
-        execFileSync('taskkill', ['/F', '/IM', 'consent.exe']);
-        await sleep(3000);
-        screenshot('11-refused');
-        await until('the old version', () => {
-          powershell(`$shell = New-Object -ComObject WScript.Shell;
-            if ($shell.AppActivate('ArielDrop 설치')) { Start-Sleep -Milliseconds 300; $shell.SendKeys('{ENTER}') }`);
-          return running('ArielDrop');
-        });
-        assert.equal((await until('its page', state)).appVersion, '0.0.1');
-      });
-
-      // Allowed once.
-      await home();
-      await click('[data-testid=pc-nav-settings]');
-      await until('the offer', async () => (await state()).update.release?.version === process.env.NEW_VERSION);
+    await step('update an app that an administrator installed, asking once', async () => {
+      await closeApp();
+      setAdministrator(true);
+      startAsUser(inFolder);
+      await until('the app', async () => (await state()).status === 'APPROVED', 120);
+      await findUpdate();
       await installUpdate();
-      assert.ok(installedVersion().startsWith(process.env.NEW_VERSION));
+      assert.ok(version(inFolder).startsWith(process.env.NEW_VERSION));
       assert.match(acl(folder), userMayChange);
     });
 
@@ -458,8 +471,7 @@ async function main() {
       fs.mkdirSync(other, { recursive: true });
       fs.writeFileSync(path.join(other, 'keep.txt'), 'keep');
       const before = acl(other);
-      const { code } = await runAsUser(oldPackage, `/S /D=${other}`);
-      assert.equal(code, 2);
+      assert.equal(runAsUser(setup, `/S /D=${other}`), 2);
       assert.equal(acl(other), before);
       assert.deepEqual(fs.readdirSync(other), ['keep.txt']);
     });
