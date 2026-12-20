@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -23,6 +24,8 @@ object DirectTransferNotifier {
     const val CHANNEL_STATUS = "direct_status"
 
     const val EXTRA_INCOMING_TRANSFER_ID = "com.arieldrop.app.EXTRA_INCOMING_TRANSFER_ID"
+    private const val INCOMING_TITLE = "직접 전송 도착"
+    private const val ACCENT_COLOR = 0xFFBE8925.toInt()
     private const val NOTIFICATION_BASE_ID = 41_000
     private const val FOREGROUND_NOTIFICATION_BASE_ID = 51_000
 
@@ -88,7 +91,6 @@ object DirectTransferNotifier {
         senderName: String,
         fileCount: Int,
         totalSize: Long,
-        firstFileName: String? = null,
         folderAttentionNote: String? = null,
     ) {
         if (!hasNotificationPermission(context)) return
@@ -134,26 +136,43 @@ object DirectTransferNotifier {
             if (!folderAttentionNote.isNullOrBlank()) {
                 append("\n")
                 append(folderAttentionNote)
-            } else if (!firstFileName.isNullOrBlank()) {
-                append("\n")
-                append(firstFileName)
             }
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_INCOMING)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("직접 전송 도착")
+        val actions = listOf(
+            NotificationCompat.Action(0, context.getString(R.string.notification_accept), acceptPending),
+            NotificationCompat.Action(0, context.getString(R.string.notification_reject), rejectPending),
+        )
+        fun content(maxLines: Int) = RemoteViews(context.packageName, R.layout.notification_incoming).apply {
+            setTextViewText(R.id.notification_title, INCOMING_TITLE)
+            setTextViewText(R.id.notification_text, summary)
+            setInt(R.id.notification_text, "setMaxLines", maxLines)
+            setOnClickPendingIntent(R.id.notification_accept, acceptPending)
+            setOnClickPendingIntent(R.id.notification_reject, rejectPending)
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT_COLOR)
+            .setContentTitle(INCOMING_TITLE)
             .setContentText("${senderName.ifBlank { "다른 기기" }}에서 ${fileCount}개 파일 (${formatBytes(totalSize)})")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(openPending)
-            .addAction(0, "수신", acceptPending)
-            .addAction(0, "거절", rejectPending)
-            .build()
+            .setCustomHeadsUpContentView(content(maxLines = 3))
+            .setCustomBigContentView(content(maxLines = 10))
+        // The content draws its own buttons. From Android 12 on the system adds the icon row to it and
+        // leaves standard actions out; before that the decorated style adds both, so watches get the
+        // actions separately there.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            actions.forEach(builder::addAction)
+        } else {
+            builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .extend(NotificationCompat.WearableExtender().addActions(actions))
+        }
 
-        safeNotify(context, notificationIdFor(transferId), notification)
+        safeNotify(context, notificationIdFor(transferId), builder.build())
     }
 
     fun buildProgressNotification(
@@ -163,7 +182,8 @@ object DirectTransferNotifier {
     ): Notification {
         ensureChannels(context)
         return NotificationCompat.Builder(context, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
@@ -208,7 +228,8 @@ object DirectTransferNotifier {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT_COLOR)
             .setContentTitle("직접 전송 수신 완료")
             .setContentText("${senderName.ifBlank { "다른 기기" }}에서 보낸 파일 ${fileCount}개를 저장했어요.")
             .setAutoCancel(true)
@@ -238,7 +259,8 @@ object DirectTransferNotifier {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(ACCENT_COLOR)
             .setContentTitle("직접 전송 수신 실패")
             .setContentText(message)
             .setAutoCancel(true)

@@ -28,7 +28,6 @@ class ArielFirebaseMessagingService : FirebaseMessagingService() {
         val senderName = data["senderName"]?.trim()?.takeIf { it.isNotEmpty() } ?: "다른 기기"
         val fileCount = data["fileCount"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         val totalSize = data["totalSize"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-        val firstFileName = data["firstFileName"]?.trim()?.takeIf { it.isNotEmpty() }
 
         val prefs = SharedPrefsDevicePreferencesStore(applicationContext)
         val autoEnabled = prefs.isDirectReceiveEnabled()
@@ -51,7 +50,6 @@ class ArielFirebaseMessagingService : FirebaseMessagingService() {
                 senderName = senderName,
                 fileCount = fileCount,
                 totalSize = totalSize,
-                firstFileName = firstFileName,
                 folderAttentionNote = if (autoEnabled) {
                     "자동 저장 폴더 권한을 다시 확인하거나 직접 수신해 주세요."
                 } else {

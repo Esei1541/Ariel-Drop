@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="notification_ink">#2E232B</color>
+    <color name="notification_ink_sub">#6F5F6B</color>
+    <color name="notification_divider">#142E232B</color>
+    <color name="notification_accept">#9E6D17</color>
+    <color name="notification_reject">#C83E5D</color>
+</resources>

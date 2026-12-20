@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The system draws the notification card itself, dark in night mode, so the text has to follow. -->
+<resources>
+    <color name="notification_ink">#FFFDF8</color>
+    <color name="notification_ink_sub">#D6CBD2</color>
+    <color name="notification_divider">#29FFFDF8</color>
+    <color name="notification_accept">#E5C16D</color>
+    <color name="notification_reject">#F08CA3</color>
+</resources>
