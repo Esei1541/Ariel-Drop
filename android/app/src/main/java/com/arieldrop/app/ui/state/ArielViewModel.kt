@@ -340,6 +340,7 @@ class ArielViewModel(
             }
             ArielIntent.SubmitDirectTransfer -> submitDirectTransfer()
             ArielIntent.RetryDirectTransfer -> submitDirectTransfer()
+            ArielIntent.CancelDirectTransfer -> cancelDirectTransfer()
             ArielIntent.BackToDirectTargetSelect -> {
                 if (_state.value.directTransfer.isSending) return
                 _state.update {
@@ -534,13 +535,14 @@ class ArielViewModel(
                 confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
-                directTransfer = if (route == ScreenRoute.DIRECT_TRANSFER && !it.directTransfer.isSending && it.directTransfer.phase != DirectTransferPhase.COMPOSE) {
-                    DirectTransferUiState(
+                directTransfer = when {
+                    route != ScreenRoute.DIRECT_TRANSFER || it.directTransfer.isSending -> it.directTransfer
+                    it.directTransfer.hasUnseenResult -> it.directTransfer.copy(hasUnseenResult = false)
+                    it.directTransfer.phase != DirectTransferPhase.COMPOSE -> DirectTransferUiState(
                         targets = it.directTransfer.targets,
                         selectedTargetId = it.directTransfer.selectedTargetId,
                     )
-                } else {
-                    it.directTransfer
+                    else -> it.directTransfer
                 },
             )
         }
@@ -553,6 +555,9 @@ class ArielViewModel(
     }
 
     private fun goHome() {
+        val current = _state.value
+        // Only its cancel button leaves a running transfer.
+        if (current.route == ScreenRoute.DIRECT_TRANSFER && current.directTransfer.isSending) return
         clearStatusDialogueRevert()
         _state.update {
             it.copy(
@@ -2441,6 +2446,7 @@ class ArielViewModel(
                             files = emptyList(),
                             lastTargetName = response.transfer.targetDeviceName.ifBlank { target.name },
                             isSending = false,
+                            hasUnseenResult = cur.route != ScreenRoute.DIRECT_TRANSFER,
                             errorMessage = null,
                         ),
                     )
@@ -2468,12 +2474,31 @@ class ArielViewModel(
                         directTransfer = cur.directTransfer.copy(
                             phase = DirectTransferPhase.FAILED,
                             isSending = false,
+                            hasUnseenResult = cur.route != ScreenRoute.DIRECT_TRANSFER,
                             lastTargetName = target.name,
                             errorMessage = message,
                         ),
                     )
                 }
             }
+        }
+    }
+
+    /** Stops the running transfer and returns to the device step with the picked files and device kept. */
+    private fun cancelDirectTransfer() {
+        if (!_state.value.directTransfer.isSending) return
+        directSendToken++
+        directSendJob?.cancel()
+        directSendJob = null
+        _state.update {
+            it.copy(
+                directTransfer = it.directTransfer.copy(
+                    isSending = false,
+                    phase = DirectTransferPhase.COMPOSE,
+                    step = 2,
+                    errorMessage = null,
+                ),
+            )
         }
     }
 

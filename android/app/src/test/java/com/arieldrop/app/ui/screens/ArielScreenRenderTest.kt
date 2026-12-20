@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
@@ -1298,6 +1300,54 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertDoesNotExist()
         assertCleanText()
         capture("direct_failed")
+    }
+
+    @Test
+    fun directSendingViewReplacesTheCloudContentAndOnlyCancelWorks() {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        val intents = mutableListOf<ArielIntent>()
+        lateinit var activity: ComponentActivity
+        composeRule.setContent {
+            activity = LocalActivity.current as ComponentActivity
+            ArielAppRoot(
+                state = baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                    directTransfer = DirectTransferUiState(
+                        step = 2,
+                        phase = phase.value,
+                        files = listOf(UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L)),
+                        lastTargetName = "Galaxy Tab S9",
+                        isSending = true,
+                    ),
+                ),
+                onIntent = { intents += it },
+                loadThumbnail = { null },
+                loadPreview = { null },
+                safeInsets = WindowInsets(0.dp, 36.dp, 0.dp, 0.dp),
+            )
+        }
+        DirectTransferPhase.entries.filter { it != DirectTransferPhase.SUCCESS }.forEach { current ->
+            phase.value = current
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("direct_sending_text", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals("전송 중이에요...")
+            composeRule.onNodeWithTag("direct_sending_spinner", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("direct_thought_dots", useUnmergedTree = true).assertIsDisplayed()
+            listOf("direct_pager", "direct_step_dots", "direct_failed_view").forEach {
+                composeRule.onNodeWithTag(it).assertDoesNotExist()
+            }
+            composeRule.onNodeWithTag("direct_back_button").assertIsNotEnabled()
+
+            intents.clear()
+            composeRule.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+            assertTrue("Back must do nothing: $intents", intents.isEmpty() && !activity.isFinishing)
+            composeRule.onNodeWithTag("direct_cancel_button").performClick()
+            assertEquals(listOf<ArielIntent>(ArielIntent.CancelDirectTransfer), intents)
+        }
+        assertCleanText()
+        capture("direct_sending")
     }
 
     /** Whether any visible pixel of Ariel lies inside [area], in root coordinates. */

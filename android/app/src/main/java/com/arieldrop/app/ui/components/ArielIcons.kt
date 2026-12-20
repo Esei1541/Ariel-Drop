@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.ui.theme.ArielColors
 import java.util.Locale
 
 private const val FILE_OUTLINE =
@@ -100,6 +102,51 @@ fun ArielIconImage(
     }
 }
 
+/** Angle of something that keeps turning, one turn every 0.9 seconds. */
+@Composable
+private fun spinAngle(): Float {
+    val transition = rememberInfiniteTransition(label = "spin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "spin_angle",
+    )
+    return angle
+}
+
+/** Design `.direct-spinner`: a pale ring with one turning gold quarter. */
+@Composable
+fun ArielSpinner(modifier: Modifier = Modifier) {
+    val angle = spinAngle()
+    Canvas(modifier.size(48.dp)) {
+        val stroke = 4.dp.toPx()
+        val topLeft = Offset(stroke / 2f, stroke / 2f)
+        val arcSize = Size(size.width - stroke, size.height - stroke)
+        drawArc(
+            color = ArielColors.GoldLine.copy(alpha = 0.24f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(stroke),
+        )
+        drawArc(
+            color = ArielColors.GoldRoyal,
+            startAngle = angle - 135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(stroke),
+        )
+    }
+}
+
 /** Refresh arrow that keeps turning while [spinning]. */
 @Composable
 fun ArielRefreshIcon(
@@ -108,21 +155,7 @@ fun ArielRefreshIcon(
     modifier: Modifier = Modifier,
     spinning: Boolean = false,
 ) {
-    val rotation = if (spinning) {
-        val transition = rememberInfiniteTransition(label = "refresh_spin")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "refresh_angle",
-        )
-        value
-    } else {
-        0f
-    }
+    val rotation = if (spinning) spinAngle() else 0f
     ArielIconImage(
         icon = ArielIcon.ROTATE,
         color = color,

@@ -52,7 +52,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,7 @@ import com.arieldrop.app.ui.components.ArielFramelessIconButton
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielRefreshIcon
+import com.arieldrop.app.ui.components.ArielSpinner
 import com.arieldrop.app.ui.components.ClearFilesLink
 import com.arieldrop.app.ui.components.DashedBox
 import com.arieldrop.app.ui.components.DirectPushMood
@@ -145,14 +149,17 @@ fun DirectTransferScreen(
     }
     BackHandler {
         when {
-            // The step stays put while sending, so back leaves the screen like the arrow in the title row.
-            dt.isSending -> onIntent(ArielIntent.GoHome)
+            // Only the cancel button leaves a running transfer.
+            dt.isSending -> Unit
             dt.phase == DirectTransferPhase.COMPOSE && dt.step == 2 -> onIntent(ArielIntent.SetDirectStep(1))
             dt.phase == DirectTransferPhase.FAILED -> onIntent(ArielIntent.BackToDirectTargetSelect)
             dt.phase == DirectTransferPhase.SUCCESS -> onIntent(ArielIntent.FinishDirectTransfer)
             else -> onIntent(ArielIntent.GoHome)
         }
     }
+
+    // Ariel keeps thinking while a transfer runs, also when it retries a failed one.
+    val scenePhase = if (dt.isSending) DirectTransferPhase.COMPOSE else dt.phase
 
     val insets = LocalSafeInsets.current
     val statusBar = insets.asPaddingValues().calculateTopPadding()
@@ -176,7 +183,7 @@ fun DirectTransferScreen(
         val characterTop = maxHeight + 16.dp - characterHeight
         // The dots hang from the cloud at full size, so beside a small Ariel they would land on her wing,
         // or on the sparkles of the success artwork. They end at the edge of her artwork there.
-        val dotsFitInside = characterHeight >= if (dt.phase == DirectTransferPhase.SUCCESS) 250.dp else 200.dp
+        val dotsFitInside = characterHeight >= if (scenePhase == DirectTransferPhase.SUCCESS) 250.dp else 200.dp
         val dotsRight = characterLeft + if (dotsFitInside) 82.5.dp * characterScale else 0.dp
         val dotsLeft = if (anchored) (dotsRight - 44.5.dp).coerceAtLeast(114.dp) else 114.dp
         val captionRight = characterLeft + 32.3f.dp * characterScale - 16.dp
@@ -200,7 +207,14 @@ fun DirectTransferScreen(
                 .padding(start = 14.dp, end = 14.dp, top = statusBar + 4.dp, bottom = 4.dp),
         ) {
             DirectHeader(dt, onIntent)
-            if (state.deviceStatus != DeviceStatus.APPROVED) {
+            if (dt.isSending) {
+                SendingPage(
+                    onCancel = { onIntent(ArielIntent.CancelDirectTransfer) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else if (state.deviceStatus != DeviceStatus.APPROVED) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -232,7 +246,7 @@ fun DirectTransferScreen(
             }
         }
 
-        if (dt.phase != DirectTransferPhase.FAILED) {
+        if (scenePhase != DirectTransferPhase.FAILED) {
             ThoughtDots(
                 Modifier
                     .offset(
@@ -242,7 +256,7 @@ fun DirectTransferScreen(
                     .testTag("direct_thought_dots"),
             )
         }
-        if (dt.phase == DirectTransferPhase.COMPOSE) {
+        if (scenePhase == DirectTransferPhase.COMPOSE) {
             // The handwriting font is 33dp tall at this size; CSS centers it on its 23dp line.
             val cloudTop = cloudHeight + 8.dp - 4.9f.dp
             HandCaption(
@@ -259,7 +273,7 @@ fun DirectTransferScreen(
                 },
             )
         }
-        val mood = when (dt.phase) {
+        val mood = when (scenePhase) {
             DirectTransferPhase.COMPOSE -> DirectPushMood.COMPOSE
             DirectTransferPhase.SUCCESS -> DirectPushMood.SUCCESS
             DirectTransferPhase.FAILED -> DirectPushMood.FAILED
@@ -345,6 +359,7 @@ private fun DirectHeader(dt: DirectTransferUiState, onIntent: (ArielIntent) -> U
                             },
                         )
                     },
+                    enabled = !dt.isSending,
                     touchSize = 34.dp,
                     modifier = Modifier.testTag("direct_back_button"),
                 ) {
@@ -358,7 +373,7 @@ private fun DirectHeader(dt: DirectTransferUiState, onIntent: (ArielIntent) -> U
                     maxLines = 1,
                 )
             }
-            if (dt.phase == DirectTransferPhase.COMPOSE) {
+            if (dt.phase == DirectTransferPhase.COMPOSE && !dt.isSending) {
                 Row(
                     modifier = Modifier.testTag("direct_step_dots"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -446,7 +461,6 @@ private fun ComposePager(
     }
     HorizontalPager(
         state = pagerState,
-        userScrollEnabled = !dt.isSending,
         modifier = modifier.testTag("direct_pager"),
     ) { page ->
         if (page == 0) {
@@ -515,14 +529,12 @@ private fun ArrowLink(
     forward: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -604,7 +616,7 @@ private fun FilesPage(
                     countTag = "direct_file_count",
                 ) {
                     ClearFilesLink(
-                        enabled = !dt.isSending,
+                        enabled = true,
                         onClick = { onIntent(ArielIntent.ClearDirectFiles) },
                         modifier = Modifier.testTag("direct_clear_button"),
                     )
@@ -614,7 +626,6 @@ private fun FilesPage(
                     loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
                     onPreview = { onPreview(it.key) },
                     action = RailAction.REMOVE,
-                    actionEnabled = !dt.isSending,
                     onAction = { onIntent(ArielIntent.RemoveDirectFile(it.key)) },
                     modifier = Modifier.testTag("direct_file_rail"),
                 )
@@ -623,7 +634,6 @@ private fun FilesPage(
         ArielButton(
             text = "파일 선택",
             onClick = onOpenPicker,
-            enabled = !dt.isSending,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("direct_pick_button"),
@@ -642,14 +652,13 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
             ArrowLink(
                 text = "파일 선택",
                 forward = false,
-                enabled = !dt.isSending,
                 onClick = { onIntent(ArielIntent.SetDirectStep(1)) },
                 modifier = Modifier.testTag("direct_prev_step_button"),
             )
             ArielButton(
-                text = if (dt.isSending) "전송 중..." else "전송",
+                text = "전송",
                 onClick = {
-                    if (!dt.isSending && dt.targets.isNotEmpty()) onIntent(ArielIntent.SubmitDirectTransfer)
+                    if (dt.targets.isNotEmpty()) onIntent(ArielIntent.SubmitDirectTransfer)
                 },
                 style = ArielButtonStyle.ROYAL,
                 enabled = dt.files.isNotEmpty() && (dt.targets.isNotEmpty() || dt.isLoadingTargets),
@@ -672,7 +681,6 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
                     TargetCard(
                         target = target,
                         selected = target.id == dt.selectedTargetId,
-                        enabled = !dt.isSending,
                         onClick = { onIntent(ArielIntent.SelectDirectTarget(target.id)) },
                     )
                 }
@@ -708,7 +716,6 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
 private fun TargetCard(
     target: DirectTransferTargetDto,
     selected: Boolean,
-    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -727,7 +734,7 @@ private fun TargetCard(
             .clip(shape)
             .background(if (selected) ArielBrushes.SelectedCard else SolidColor(ArielColors.FieldSurface))
             .border(if (selected) 1.33f.dp else 1.dp, borderColor, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -782,6 +789,38 @@ private fun TargetCard(
         ) {
             if (selected) ArielIconImage(ArielIcon.CHECK, ArielColors.OnRoyal, 13.dp)
         }
+    }
+}
+
+/** Design `.direct-sending`: takes the place of the cloud content until the transfer ends. */
+@Composable
+private fun SendingPage(onCancel: () -> Unit, modifier: Modifier) {
+    Column(
+        modifier = modifier
+            .testTag("direct_sending_view")
+            .padding(bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ArielSpinner(Modifier.testTag("direct_sending_spinner"))
+        ArielText(
+            text = "전송 중이에요...",
+            size = 18f,
+            weight = FontWeight.ExtraBold,
+            lineHeight = 23.4f,
+            letterSpacingEm = -0.02f,
+            modifier = Modifier
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .testTag("direct_sending_text"),
+        )
+        ArielButton(
+            text = "취소",
+            onClick = onCancel,
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .widthIn(min = 118.dp)
+                .testTag("direct_cancel_button"),
+        )
     }
 }
 
@@ -840,15 +879,14 @@ private fun FailedPage(
             ArrowLink(
                 text = "기기 선택",
                 forward = false,
-                enabled = !dt.isSending,
                 onClick = { onIntent(ArielIntent.BackToDirectTargetSelect) },
                 modifier = Modifier.testTag("direct_failed_device_button"),
             )
             ArielButton(
-                text = if (dt.isSending) "재시도 중..." else "재시도",
-                onClick = { if (!dt.isSending) onIntent(ArielIntent.RetryDirectTransfer) },
+                text = "재시도",
+                onClick = { onIntent(ArielIntent.RetryDirectTransfer) },
                 style = ArielButtonStyle.ROYAL,
-                icon = { ArielRefreshIcon(it, 15.dp, spinning = dt.isSending) },
+                icon = { ArielRefreshIcon(it, 15.dp) },
                 modifier = Modifier
                     .widthIn(min = 128.dp)
                     .testTag("direct_failed_retry_button"),
