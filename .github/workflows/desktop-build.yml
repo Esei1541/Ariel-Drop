@@ -82,6 +82,7 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: |
+            backend/pnpm-lock.yaml
             web/pnpm-lock.yaml
             desktop/pnpm-lock.yaml
 
@@ -161,10 +162,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f web/pnpm-lock.yaml ]]; then
-            pnpm --dir web install --frozen-lockfile
-          fi
-          pnpm --dir desktop install --frozen-lockfile
+          for dir in backend web desktop; do
+            pnpm --dir "$dir" install --frozen-lockfile
+          done
+
+      - name: Test the app core against the real backend (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target == 'universal-apple-darwin' && 'aarch64-apple-darwin' || matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          pnpm --dir backend run build
+          pnpm --dir web run build
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml --target "$RUST_TARGET" --workspace
 
       - name: Build Tauri v2 desktop app
         if: steps.detect.outputs.mode == 'build'
@@ -210,12 +221,14 @@ jobs:
           shopt -s nullglob
           COPIED=0
           if [[ "$PLATFORM" == "macos" ]]; then
-            for f in "$BUNDLE_ROOT"/dmg/*.dmg "$BUNDLE_ROOT"/macos/*.tar.gz "$BUNDLE_ROOT"/macos/*.tar.gz.sig; do
+            for f in "$BUNDLE_ROOT"/dmg/*.dmg; do
               cp "$f" "$OUT_DIR/"
+              # The updater replaces the app from an archive of the bundle, named like the disk image.
+              COPYFILE_DISABLE=1 tar -C "$BUNDLE_ROOT/macos" -czf "$OUT_DIR/$(basename "$f" .dmg).app.tar.gz" ArielDrop.app
               COPIED=$((COPIED + 1))
             done
           else
-            for f in "$BUNDLE_ROOT"/nsis/*.exe "$BUNDLE_ROOT"/nsis/*.sig "$BUNDLE_ROOT"/msi/*.msi "$BUNDLE_ROOT"/msi/*.sig; do
+            for f in "$BUNDLE_ROOT"/nsis/*.exe; do
               cp "$f" "$OUT_DIR/"
               COPIED=$((COPIED + 1))
             done
@@ -251,6 +264,66 @@ jobs:
           path: dist-artifacts/${{ matrix.platform }}
           retention-days: 14
           if-no-files-found: error
+
+      - name: Build two smoke test versions with a throwaway signing key (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          TAURI="pnpm --dir desktop exec tauri"
+          KEY="$PWD/smoke/throwaway.key"
+          if [[ "$PLATFORM" == "windows" ]]; then KEY="$(cygpath -m "$KEY")"; fi
+          $TAURI signer generate --ci -p "" -w "$KEY" > /dev/null
+          BUNDLE_ROOT="desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          for version in 0.0.1 0.0.2; do
+            node -e '
+              const [version, keyFile] = process.argv.slice(1);
+              const pubkey = require("node:fs").readFileSync(keyFile, "utf8").trim();
+              const config = { version, build: { beforeBuildCommand: "" }, plugins: { updater: { pubkey } } };
+              require("node:fs").writeFileSync("smoke/config.json", JSON.stringify(config));
+            ' "$version" "$KEY.pub"
+            if [[ "$PLATFORM" == "macos" ]]; then
+              $TAURI build --target "$RUST_TARGET" --features smoke --bundles app --config ../smoke/config.json
+              COPYFILE_DISABLE=1 tar -C "$BUNDLE_ROOT/macos" -czf "smoke/$version.app.tar.gz" ArielDrop.app
+            else
+              $TAURI build --target "$RUST_TARGET" --features smoke --bundles nsis --config ../smoke/config.json
+              cp "$BUNDLE_ROOT/nsis/ArielDrop_${version}_x64-setup.exe" "smoke/$version-setup.exe"
+            fi
+          done
+          NEW="$(ls "$PWD"/smoke/0.0.2*)"
+          if [[ "$PLATFORM" == "windows" ]]; then NEW="$(cygpath -m "$NEW")"; fi
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" $TAURI signer sign --private-key-path "$KEY" --app-version 0.0.2 "$NEW" > /dev/null
+
+      - name: Use a screen that fits the app (Windows, Tauri build mode)
+        if: steps.detect.outputs.mode == 'build' && matrix.platform == 'windows'
+        shell: powershell
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Drive the installed app through every feature (Tauri build mode)
+        if: steps.detect.outputs.mode == 'build'
+        shell: bash
+        timeout-minutes: 15
+        env:
+          NEW_VERSION: "0.0.2"
+        run: |
+          set -euo pipefail
+          OLD="$(ls smoke/0.0.1*)"
+          NEW="$(ls smoke/0.0.2* | grep -v '\.sig$')"
+          node desktop/smoke/run.mjs "$OLD" "$NEW" "$NEW.sig" smoke/screenshots
+
+      - name: Upload smoke test screenshots (Tauri build mode)
+        if: always() && steps.detect.outputs.mode == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arieldrop-desktop-${{ matrix.platform }}-smoke-screenshots
+          path: smoke/screenshots
+          retention-days: 14
+          if-no-files-found: warn
 
   release:
     name: Create Draft GitHub Release

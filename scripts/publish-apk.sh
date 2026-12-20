@@ -75,32 +75,7 @@ if [[ -z "${ANDROID_SDK_ROOT:-}" && -n "${ANDROID_HOME:-}" ]]; then
 fi
 
 if [[ -z "$RELEASE_DIR" ]]; then
-  RELEASE_DIR="$(node -e '
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const backendDir = process.argv[1];
-    let dataDir = "./data";
-    let apkReleaseDir = "";
-    const envPath = path.join(backendDir, ".env");
-    if (fs.existsSync(envPath)) {
-      for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("#")) continue;
-        const idx = trimmed.indexOf("=");
-        if (idx <= 0) continue;
-        const key = trimmed.slice(0, idx).trim();
-        let val = trimmed.slice(idx + 1).trim();
-        if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("\x27") && val.endsWith("\x27"))) {
-          val = val.slice(1, -1);
-        }
-        if (key === "DATA_DIR" && val) dataDir = val;
-        if (key === "APK_RELEASE_DIR" && val) apkReleaseDir = val;
-      }
-    }
-    const resolvedData = path.resolve(backendDir, dataDir);
-    const resolvedRelease = apkReleaseDir ? path.resolve(backendDir, apkReleaseDir) : path.join(resolvedData, "releases");
-    process.stdout.write(resolvedRelease);
-  ' "$BACKEND_DIR")"
+  RELEASE_DIR="$(node "$SCRIPT_DIR/release-dir.mjs" "$BACKEND_DIR")"
 fi
 
 if [[ "$SKIP_BUILD" == false ]]; then

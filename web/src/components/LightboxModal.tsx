@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { imageSrc, isDesktop } from '../desktop/bridge';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
 import { Icon } from './Icon';
@@ -22,7 +23,7 @@ function buildPreviewSources(file: FileDto): string[] {
   if (file.thumbnailUrl && !sources.includes(file.thumbnailUrl)) {
     sources.push(file.thumbnailUrl);
   }
-  return sources;
+  return sources.map(imageSrc);
 }
 
 function LightboxImage({
@@ -39,7 +40,7 @@ function LightboxImage({
   const src = sources[sourceIndex];
   const isLoaded = src !== undefined && loadedSrc === src;
   const showThumbPlaceholder =
-    !isLoaded && Boolean(file.thumbnailUrl && file.thumbnailUrl !== src);
+    !isLoaded && Boolean(file.thumbnailUrl && imageSrc(file.thumbnailUrl) !== src);
 
   if (src === undefined) {
     return (
@@ -57,7 +58,7 @@ function LightboxImage({
     >
       {showThumbPlaceholder && file.thumbnailUrl && (
         <img
-          src={file.thumbnailUrl}
+          src={imageSrc(file.thumbnailUrl)}
           alt=""
           aria-hidden="true"
           data-testid="lightbox-thumb-placeholder"
@@ -325,7 +326,10 @@ export function LightboxModal({
             href={file.downloadUrl}
             download={file.originalName}
             data-testid="lightbox-download-link"
-            onClick={() => onDownloadFile?.(file)}
+            onClick={(event) => {
+              if (isDesktop) event.preventDefault();
+              onDownloadFile?.(file);
+            }}
           >
             <Icon name="download" size={15} />
             <span>다운로드</span>

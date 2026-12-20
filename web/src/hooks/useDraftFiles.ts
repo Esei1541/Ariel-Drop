@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { desktop, isDesktopFile, localImageSrc, type DesktopFile } from '../desktop/bridge';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly } from '../utils/format';
 
@@ -6,13 +7,13 @@ const RASTER_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'a
 
 export interface DraftFile {
   id: number;
-  file: File;
-  /** Object URL of a browser-renderable image, or null for every other file. */
+  file: File | DesktopFile;
+  /** Address of a browser-renderable image, or null for every other file. */
   previewUrl: string | null;
   isImage: boolean;
 }
 
-function isPreviewableImage(file: File): boolean {
+function isPreviewableImage(file: File | DesktopFile): boolean {
   const mime = file.type.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   if (mime === 'image/svg+xml') return false;
   if (mime.length > 0) return canBrowserRenderImageDirectly(mime);
@@ -25,25 +26,43 @@ function revokeObjectUrl(url: string) {
   if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
 }
 
-/** Files picked on this device before they are sent, with their image previews and lightbox position. */
-export function useDraftFiles() {
+/**
+ * Files picked on this device before they are sent, with their image previews and lightbox position.
+ * `onDraftChange` learns whether leaving the screen would drop any.
+ */
+export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
   const [items, setItems] = useState<DraftFile[]>([]);
   const [previewFileId, setPreviewFileId] = useState<number | null>(null);
   const nextIdRef = useRef(0);
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const desktopFilesRef = useRef<Set<DesktopFile>>(new Set());
 
   useEffect(() => {
     const urls = objectUrlsRef.current;
+    const desktopFiles = desktopFilesRef.current;
     return () => {
       urls.forEach(revokeObjectUrl);
       urls.clear();
+      if (desktopFiles.size > 0) void desktop.forgetFiles([...desktopFiles]);
+      desktopFiles.clear();
     };
   }, []);
 
-  const releaseUrl = (url: string | null) => {
-    if (!url) return;
-    revokeObjectUrl(url);
-    objectUrlsRef.current.delete(url);
+  const hasDraft = items.length > 0;
+  useEffect(() => {
+    if (!hasDraft) return undefined;
+    onDraftChange?.(true);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
+
+  const release = ({ file, previewUrl }: DraftFile) => {
+    if (isDesktopFile(file)) {
+      void desktop.forgetFiles([file]);
+      desktopFilesRef.current.delete(file);
+    } else if (previewUrl) {
+      revokeObjectUrl(previewUrl);
+      objectUrlsRef.current.delete(previewUrl);
+    }
   };
 
   const images = useMemo(() => items.filter((item) => item.isImage), [items]);
@@ -70,12 +89,15 @@ export function useDraftFiles() {
   );
 
   /** Appends files and returns the resulting count. */
-  const add = (files: File[]): number => {
+  const add = (files: (File | DesktopFile)[]): number => {
     const added = files.map((file) => {
       nextIdRef.current += 1;
       const isImage = isPreviewableImage(file);
       let previewUrl: string | null = null;
-      if (isImage && typeof URL.createObjectURL === 'function') {
+      if (isDesktopFile(file)) {
+        desktopFilesRef.current.add(file);
+        if (isImage) previewUrl = localImageSrc(file);
+      } else if (isImage && typeof URL.createObjectURL === 'function') {
         previewUrl = URL.createObjectURL(file);
         objectUrlsRef.current.add(previewUrl);
       }
@@ -88,7 +110,7 @@ export function useDraftFiles() {
   const remove = (id: number) => {
     const target = items.find((item) => item.id === id);
     if (!target) return;
-    releaseUrl(target.previewUrl);
+    release(target);
     if (previewFileId !== null) {
       const removedIndex = images.findIndex((item) => item.id === id);
       const remaining = images.filter((item) => item.id !== id);
@@ -99,7 +121,7 @@ export function useDraftFiles() {
   };
 
   const clear = () => {
-    for (const item of items) releaseUrl(item.previewUrl);
+    items.forEach(release);
     setPreviewFileId(null);
     setItems([]);
   };

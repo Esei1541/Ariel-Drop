@@ -1,0 +1,152 @@
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { DirectTransferDto } from '../types/api';
+
+/** Whether these screens run inside the desktop app instead of a browser. */
+export const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+export type DesktopDeviceStatus = 'UNREGISTERED' | 'PENDING' | 'APPROVED' | 'REVOKED';
+
+export interface DesktopUpdate {
+  phase: 'idle' | 'checking' | 'downloading' | 'ready';
+  release: { version: string; changelog: string | null; size: number } | null;
+  moved: number;
+  total: number;
+  error: string | null;
+}
+
+export interface DesktopState {
+  appVersion: string;
+  serverUrl: string;
+  status: DesktopDeviceStatus;
+  online: boolean;
+  deviceName: string;
+  osName: string;
+  fingerprint: string | null;
+  autoReceive: boolean;
+  syncingAutoReceive: boolean;
+  saveFolder: string;
+  settingsError: string | null;
+  launchAtStartup: boolean;
+  /** Transfers waiting for this computer, oldest first. */
+  pending: DirectTransferDto[];
+  pendingKnown: boolean;
+  receiving: { transferId: string; moved: number; total: number } | null;
+  update: DesktopUpdate;
+}
+
+/** What a failed command rejects with. `status` is 0 when no server answered. */
+export interface DesktopError {
+  status: number;
+  code: string;
+  message: string;
+}
+
+/** A file picked in the app. Its content stays with the app, which sends it straight from disk. */
+export interface DesktopFile {
+  desktopId: string;
+  name: string;
+  type: string;
+  size: number;
+  lastModified: number;
+}
+
+interface PickedFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
+function toDesktopFile({ id, name, mimeType, size }: PickedFile): DesktopFile {
+  return { desktopId: id, name, type: mimeType, size, lastModified: 0 };
+}
+
+export function isDesktopFile(file: File | DesktopFile): file is DesktopFile {
+  return 'desktopId' in file;
+}
+
+export function desktopErrorMessage(error: unknown): string {
+  return (error as DesktopError | null)?.message ?? '요청을 처리하지 못했습니다';
+}
+
+/** Address an `<img>` can load: server pictures need a signature that only the app can make. */
+export function imageSrc(url: string): string {
+  return isDesktop && url.startsWith('/api/') ? convertFileSrc(url.slice(1), 'ariel') : url;
+}
+
+export function localImageSrc(file: DesktopFile): string {
+  return convertFileSrc(`local/${file.desktopId}`, 'ariel');
+}
+
+/** Calls `handler` for an event of the app until the returned function runs. */
+export function onDesktopEvent<T>(event: string, handler: (payload: T) => void): () => void {
+  const stop = listen<T>(event, ({ payload }) => handler(payload));
+  return () => void stop.then((unlisten) => unlisten());
+}
+
+let lastJob = 0;
+
+/** Runs a sending command that reports progress and stops when the signal aborts. */
+async function runJob<T>(
+  command: string,
+  args: Record<string, unknown>,
+  files: (File | DesktopFile)[],
+  options: {
+    onProgress?: (moved: number, total: number) => void;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  lastJob += 1;
+  const job = `job-${lastJob}`;
+  const cancel = () => void invoke('cancel_job', { job });
+  const stopProgress = onDesktopEvent<{ job: string; moved: number; total: number }>(
+    'job-progress',
+    (progress) => {
+      if (progress.job === job) options.onProgress?.(progress.moved, progress.total);
+    },
+  );
+  options.signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    return await invoke<T>(command, {
+      ...args,
+      job,
+      files: files.filter(isDesktopFile).map((file) => file.desktopId),
+    });
+  } finally {
+    options.signal?.removeEventListener('abort', cancel);
+    stopProgress();
+  }
+}
+
+export const desktop = {
+  state: () => invoke<DesktopState>('get_state'),
+  register: (server: string | null, name: string) => invoke<void>('register', { server, name }),
+  saveServer: (server: string) => invoke<void>('save_server', { server }),
+  refresh: () => invoke<void>('refresh'),
+  rename: (name: string) => invoke<void>('rename', { name }),
+  request: <T>(method: string, path: string) => invoke<T>('request', { method, path }),
+  pickFiles: async () => (await invoke<PickedFile[]>('pick_files')).map(toDesktopFile),
+  forgetFiles: (files: DesktopFile[]) =>
+    invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
+  uploadBundle: <T>(
+    input: { title: string; memo: string; files: (File | DesktopFile)[] },
+    options: Parameters<typeof runJob>[3],
+  ) => runJob<T>('upload_bundle', { title: input.title, memo: input.memo }, input.files, options),
+  sendDirect: <T>(
+    input: { target: string; files: (File | DesktopFile)[] },
+    options: Parameters<typeof runJob>[3],
+  ) => runJob<T>('send_direct', { target: input.target }, input.files, options),
+  download: (path: string, name: string) => invoke<{ name: string }>('download', { path, name }),
+  setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
+  setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
+  pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
+  acceptTransfer: (id: string) => invoke<number>('accept_transfer', { id }),
+  rejectTransfer: (id: string) => invoke<void>('reject_transfer', { id }),
+  checkUpdate: () => invoke<void>('check_update'),
+  downloadUpdate: () => invoke<void>('download_update'),
+  cancelUpdate: () => invoke<void>('cancel_job', { job: 'update' }),
+  installUpdate: () => invoke<void>('install_update'),
+  onFilesDropped: (handler: (files: DesktopFile[]) => void) =>
+    onDesktopEvent<PickedFile[]>('files-dropped', (files) => handler(files.map(toDesktopFile))),
+};

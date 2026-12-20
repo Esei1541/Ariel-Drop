@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import type {} from '@fastify/multipart';
 import archiver from 'archiver';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { ArielDatabase } from '../db/database.js';
 import { BadRequestError, NotFoundError, PayloadTooLargeError } from '../errors.js';
 import { loadLatestAppRelease } from '../storage/appReleaseService.js';
+import { DESKTOP_TARGETS, loadLatestDesktopRelease } from '../storage/desktopReleaseService.js';
 import {
   buildContentDisposition,
   deduplicateZipNames,
@@ -34,7 +35,10 @@ const listQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
 });
 
+const desktopTargetSchema = z.enum(DESKTOP_TARGETS);
+
 type IdParams = { Params: { id: string } };
+type DesktopTargetParams = { Params: { target: string } };
 
 async function statRegularFile(filePath: string): Promise<fs.Stats | null> {
   try {
@@ -63,6 +67,55 @@ function parseTextField(
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function sendReleaseFile(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  loaded: { release: { fileName: string; sha256: string }; filePath: string; size: number },
+  contentType: string,
+): FastifyReply {
+  const { release, filePath, size } = loaded;
+  const rangeHeader = request.headers.range;
+  const range = rangeHeader ? parseRangeHeader(rangeHeader, size) : 'ignore';
+
+  reply.headers({
+    'Accept-Ranges': 'bytes',
+    ETag: `"${release.sha256}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+
+  if (range === 'unsatisfiable') {
+    return reply
+      .code(416)
+      .header('Content-Range', `bytes */${size}`)
+      .type('application/json; charset=utf-8')
+      .send({
+        error: { code: 'RANGE_NOT_SATISFIABLE', message: 'Requested range is not satisfiable' },
+      });
+  }
+
+  reply.headers({
+    'Content-Type': contentType,
+    'Content-Disposition': buildContentDisposition(release.fileName, 'attachment'),
+  });
+
+  if (range !== 'ignore') {
+    const { start, end } = range;
+    return reply
+      .code(206)
+      .headers({
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+      })
+      .send(fs.createReadStream(filePath, { start, end }));
+  }
+
+  return reply
+    .code(200)
+    .header('Content-Length', String(size))
+    .send(fs.createReadStream(filePath));
+}
+
 export async function registerSharedRoutes(
   app: FastifyInstance,
   deps: SharedRoutesDeps,
@@ -85,47 +138,27 @@ export async function registerSharedRoutes(
     if (!loaded) {
       throw new NotFoundError('APP_UPDATE_NOT_FOUND', 'No app update APK is available');
     }
-
-    const { release, filePath, size } = loaded;
-    const rangeHeader = request.headers.range;
-    const range = rangeHeader ? parseRangeHeader(rangeHeader, size) : 'ignore';
-
-    reply.headers({
-      'Accept-Ranges': 'bytes',
-      ETag: `"${release.sha256}"`,
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    });
-
-    if (range === 'unsatisfiable') {
-      return reply
-        .code(416)
-        .header('Content-Range', `bytes */${size}`)
-        .type('application/json; charset=utf-8')
-        .send({
-          error: { code: 'RANGE_NOT_SATISFIABLE', message: 'Requested range is not satisfiable' },
-        });
-    }
-
-    reply.headers({
-      'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': buildContentDisposition(release.fileName, 'attachment'),
-    });
-
-    if (range !== 'ignore') {
-      const { start, end } = range;
-      return reply
-        .code(206)
-        .headers({
-          'Content-Range': `bytes ${start}-${end}/${size}`,
-          'Content-Length': String(end - start + 1),
-        })
-        .send(fs.createReadStream(filePath, { start, end }));
-    }
-
-    reply.code(200).header('Content-Length', String(size));
-    return reply.send(fs.createReadStream(filePath));
+    return sendReleaseFile(request, reply, loaded, 'application/vnd.android.package-archive');
   });
+
+  app.get<DesktopTargetParams>('/api/v1/app/update/desktop/:target', async (request, reply) => {
+    const target = desktopTargetSchema.parse(request.params.target);
+    const loaded = await loadLatestDesktopRelease(config.apkReleaseDir, target, request.log);
+    reply.header('Cache-Control', 'no-store');
+    return { available: loaded !== null, release: loaded?.release ?? null };
+  });
+
+  app.get<DesktopTargetParams>(
+    '/api/v1/app/update/desktop/:target/file',
+    async (request, reply) => {
+      const target = desktopTargetSchema.parse(request.params.target);
+      const loaded = await loadLatestDesktopRelease(config.apkReleaseDir, target, request.log);
+      if (!loaded) {
+        throw new NotFoundError('APP_UPDATE_NOT_FOUND', 'No desktop app update is available');
+      }
+      return sendReleaseFile(request, reply, loaded, 'application/octet-stream');
+    },
+  );
 
   app.post(
     '/api/v1/bundles',

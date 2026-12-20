@@ -1,3 +1,4 @@
+import { desktop, isDesktop, type DesktopError, type DesktopFile } from '../desktop/bridge';
 import type {
   ApiErrorBody,
   BundleListResponse,
@@ -60,7 +61,34 @@ function resolveErrorMessage(code: string, fallback: string): string {
   return DEFAULT_ERROR_MESSAGES[code] ?? fallback;
 }
 
+/** Waits for a command of the desktop app and turns its failure into the error the screens know. */
+async function fromDesktop<T>(answer: Promise<T>, networkMessage?: string): Promise<T> {
+  try {
+    return await answer;
+  } catch (err) {
+    const { status, code, message } = err as DesktopError;
+    throw new ApiClientError(
+      status,
+      code,
+      code === 'NETWORK_ERROR' && networkMessage
+        ? networkMessage
+        : resolveErrorMessage(code, message),
+    );
+  }
+}
+
+/** Progress callback in the form the desktop app reports it. */
+function desktopProgress(onProgress?: (progress: UploadProgress) => void) {
+  return (loaded: number, total: number) =>
+    onProgress?.({
+      loaded,
+      total,
+      percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0,
+    });
+}
+
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
+  if (isDesktop) return fromDesktop(desktop.request<T>(init?.method ?? 'GET', input));
   const response = await fetch(input, init);
   const text = await response.text();
   let parsed: unknown = null;
@@ -149,7 +177,7 @@ export function fetchDirectTransferStorage(
 
 export function sendDirectTransferWithProgress(input: {
   targetDeviceId: string;
-  files: File[];
+  files: (File | DesktopFile)[];
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
 }): Promise<CreateDirectTransferResponse> {
@@ -175,9 +203,22 @@ export function sendDirectTransferWithProgress(input: {
       return;
     }
 
+    if (isDesktop) {
+      resolve(
+        fromDesktop(
+          desktop.sendDirect<CreateDirectTransferResponse>(
+            { target: input.targetDeviceId, files: input.files },
+            { onProgress: desktopProgress(input.onProgress), signal: input.signal },
+          ),
+          '네트워크 연결이 불안정하거나 서버 응답이 지연됐어요.',
+        ),
+      );
+      return;
+    }
+
     const formData = new FormData();
     formData.append('targetDeviceId', input.targetDeviceId);
-    for (const file of input.files) {
+    for (const file of input.files as File[]) {
       formData.append('files', file, file.name);
     }
 
@@ -274,7 +315,7 @@ export function sendDirectTransferWithProgress(input: {
 }
 
 export function uploadBundleWithProgress(input: {
-  files: File[];
+  files: (File | DesktopFile)[];
   title?: string;
   memo?: string;
   onProgress?: (progress: UploadProgress) => void;
@@ -288,6 +329,19 @@ export function uploadBundleWithProgress(input: {
       return;
     }
 
+    if (isDesktop) {
+      resolve(
+        fromDesktop(
+          desktop.uploadBundle<UploadBundleResponse>(
+            { title: input.title ?? '', memo: input.memo ?? '', files: input.files },
+            { onProgress: desktopProgress(input.onProgress), signal: input.signal },
+          ),
+          '서버와 연결이 끊어졌거나 용량 제한으로 업로드가 거부되었습니다.',
+        ),
+      );
+      return;
+    }
+
     const formData = new FormData();
     const trimmedTitle = input.title?.trim() ?? '';
     const trimmedMemo = input.memo?.trim() ?? '';
@@ -297,7 +351,7 @@ export function uploadBundleWithProgress(input: {
     if (trimmedMemo.length > 0) {
       formData.append('memo', trimmedMemo);
     }
-    for (const file of input.files) {
+    for (const file of input.files as File[]) {
       formData.append('files', file, file.name);
     }
 

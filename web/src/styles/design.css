@@ -2169,3 +2169,443 @@
 .screen-pc .device-meta-line {
   font-size: calc(12px * var(--pc-scale));
 }
+
+/* Desktop app: the same header, character and panel as the PC web, with its own cards. */
+.toggle-switch {
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: #dfd6cb;
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease;
+  border: none;
+}
+
+.toggle-switch.on {
+  background: linear-gradient(135deg, #d7a645, #b47c1d);
+}
+
+.toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(46, 35, 43, 0.24);
+  transition: transform 0.18s ease;
+}
+
+.toggle-switch.on::after {
+  transform: translateX(20px);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
+}
+
+.status-dot.gold {
+  background: var(--gold-royal);
+}
+
+.status-dot.rose {
+  background: var(--rose);
+}
+
+.status-dot.grey {
+  background: var(--ink-muted);
+}
+
+.fingerprint-line {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+  margin-top: 4px;
+}
+
+.section-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--gold-deep);
+  margin-bottom: 10px;
+}
+
+.screen-pc.desk-only .pc-lobby-bubble {
+  max-width: calc(332px * var(--pc-scale));
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
+.desk-panel-body .toggle-switch {
+  width: calc(48px * var(--pc-scale));
+  height: calc(28px * var(--pc-scale));
+}
+
+.desk-panel-body .toggle-switch::after {
+  top: calc(3px * var(--pc-scale));
+  left: calc(3px * var(--pc-scale));
+  width: calc(22px * var(--pc-scale));
+  height: calc(22px * var(--pc-scale));
+}
+
+.desk-panel-body .toggle-switch.on::after {
+  transform: translateX(calc(20px * var(--pc-scale)));
+}
+
+.screen-pc .status-pill.desk-status .status-dot {
+  width: calc(8px * var(--pc-scale));
+  height: calc(8px * var(--pc-scale));
+}
+
+.pc-rect-btn-wrap .desk-update-dot {
+  position: absolute;
+  top: calc(-5px * var(--pc-scale));
+  right: calc(-4px * var(--pc-scale));
+  width: calc(15px * var(--pc-scale));
+  height: calc(15px * var(--pc-scale));
+  border-radius: 50%;
+  background: var(--rose);
+  border: calc(2.2px * var(--pc-scale)) solid #fffdf8;
+  box-shadow: 0 2px 6px rgba(200, 62, 93, 0.5);
+  z-index: 6;
+}
+
+.desk-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(206, 162, 78, 0.22);
+  flex-shrink: 0;
+}
+
+.desk-panel-head h1 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 800;
+}
+
+.desk-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 calc(-20px * var(--pc-scale)) calc(-24px * var(--pc-scale));
+  padding: 16px calc(20px * var(--pc-scale)) calc(24px * var(--pc-scale));
+  display: flex;
+  flex-direction: column;
+  gap: calc(12px * var(--pc-scale));
+  scrollbar-width: none;
+}
+
+.desk-panel-body::-webkit-scrollbar {
+  display: none;
+}
+
+.desk-panel-body .inner-card {
+  flex-shrink: 0;
+  padding: calc(16px * var(--pc-scale)) calc(18px * var(--pc-scale));
+  border-radius: calc(18px * var(--pc-scale));
+}
+
+.desk-panel-body .section-kicker {
+  font-size: calc(10.5px * var(--pc-scale));
+  margin-bottom: calc(10px * var(--pc-scale));
+}
+
+.desk-panel-body .ariel-btn {
+  height: calc(42px * var(--pc-scale));
+  font-size: calc(14px * var(--pc-scale));
+  padding: 0 calc(18px * var(--pc-scale));
+}
+
+.desk-panel-body .ariel-btn.small {
+  height: calc(34px * var(--pc-scale));
+  font-size: calc(12.5px * var(--pc-scale));
+  padding: 0 calc(15px * var(--pc-scale));
+}
+
+.desk-panel-body .ariel-btn.in-row {
+  height: calc(42px * var(--pc-scale));
+  min-width: calc(76px * var(--pc-scale));
+}
+
+.desk-panel-body .ariel-btn svg {
+  width: calc(16px * var(--pc-scale));
+  height: calc(16px * var(--pc-scale));
+}
+
+.desk-panel-body .ariel-input {
+  height: calc(42px * var(--pc-scale));
+  font-size: calc(13.5px * var(--pc-scale));
+  padding: 0 calc(13px * var(--pc-scale));
+}
+
+.desk-panel-body .status-pill {
+  height: calc(34px * var(--pc-scale));
+  font-size: calc(12.5px * var(--pc-scale));
+  padding: 0 calc(13px * var(--pc-scale));
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.desk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--pc-scale));
+}
+
+.desk-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.desk-title {
+  font-size: calc(15.5px * var(--pc-scale));
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.desk-name {
+  font-size: calc(17px * var(--pc-scale));
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.desk-sub {
+  font-size: calc(12.5px * var(--pc-scale));
+  color: var(--ink-sub);
+  margin-top: calc(2px * var(--pc-scale));
+  line-height: 1.4;
+}
+
+.desk-divider {
+  height: 1px;
+  background: rgba(206, 162, 78, 0.22);
+  margin: calc(14px * var(--pc-scale)) 0;
+}
+
+.desk-folder-icon {
+  width: calc(36px * var(--pc-scale));
+  height: calc(36px * var(--pc-scale));
+  border-radius: calc(10px * var(--pc-scale));
+  background: rgba(206, 162, 78, 0.14);
+  color: var(--gold-deep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.desk-folder-icon svg {
+  width: calc(18px * var(--pc-scale));
+  height: calc(18px * var(--pc-scale));
+}
+
+.desk-folder-path {
+  font-size: calc(13.5px * var(--pc-scale));
+  font-weight: 700;
+  color: var(--ink);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desk-new-badge {
+  padding: calc(4px * var(--pc-scale)) calc(10px * var(--pc-scale));
+  border-radius: 999px;
+  background: rgba(200, 62, 93, 0.1);
+  color: var(--rose);
+  font-size: calc(11.5px * var(--pc-scale));
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* INCOMING TRANSFER 줄까지 포함해 제목 구분선과 패널 바닥 사이의 정중앙에 둔다 */
+.desk-panel-body {
+  position: relative;
+}
+
+.desk-center-state {
+  position: absolute;
+  inset: 0;
+  padding: calc(3px * var(--pc-scale)) 0 0;
+  pointer-events: none;
+}
+
+.desk-error-icon {
+  width: calc(60px * var(--pc-scale));
+  height: calc(60px * var(--pc-scale));
+  border-radius: 50%;
+  background: rgba(200, 62, 93, 0.12);
+  color: var(--rose);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.desk-error-icon svg {
+  width: calc(32px * var(--pc-scale));
+  height: calc(32px * var(--pc-scale));
+}
+
+.desk-note {
+  margin-top: calc(12px * var(--pc-scale));
+  padding: calc(11px * var(--pc-scale)) calc(13px * var(--pc-scale));
+  border-radius: calc(12px * var(--pc-scale));
+  background: #fffaf0;
+  border: 1px solid rgba(206, 162, 78, 0.28);
+  font-size: calc(12.5px * var(--pc-scale));
+  line-height: 1.5;
+  color: #5c4d58;
+}
+
+.desk-btns {
+  display: flex;
+  gap: calc(10px * var(--pc-scale));
+  margin-top: calc(14px * var(--pc-scale));
+}
+
+.desk-btns .ariel-btn.grow {
+  flex: 1;
+}
+
+.screen-pc.desk-app .fingerprint-line {
+  font-size: calc(11.5px * var(--pc-scale));
+  overflow-wrap: anywhere;
+}
+
+.desk-fold-toggle {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+
+/* Values the design writes on single elements of the desktop app. */
+.desk-panel-body .section-kicker.named {
+  margin-bottom: calc(4px * var(--pc-scale));
+}
+
+.desk-panel-body .section-kicker.alone {
+  margin-bottom: 0;
+}
+
+.desk-panel-body .section-kicker.incoming {
+  margin: calc(4px * var(--pc-scale)) 0 0;
+}
+
+.desk-title.small {
+  font-size: calc(14px * var(--pc-scale));
+}
+
+.desk-fold-label {
+  font-size: calc(12px * var(--pc-scale));
+  font-weight: 700;
+  color: var(--gold-deep);
+}
+
+.desk-sub.flush,
+.desk-note.flush {
+  margin-top: 0;
+}
+
+.desk-hint {
+  margin-top: calc(10px * var(--pc-scale));
+}
+
+.desk-field,
+.desk-server {
+  margin-top: calc(12px * var(--pc-scale));
+}
+
+.desk-field.near,
+.desk-server-note {
+  margin-top: calc(8px * var(--pc-scale));
+}
+
+.desk-edit {
+  margin-top: calc(14px * var(--pc-scale));
+}
+
+.desk-notice {
+  margin-top: calc(12px * var(--pc-scale));
+}
+
+.desk-row.start {
+  justify-content: flex-start;
+}
+
+.desk-note-icon {
+  display: inline-flex;
+  color: var(--gold-deep);
+}
+
+.desk-note strong {
+  color: var(--ink);
+}
+
+.desk-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-btns.bottom {
+  margin-top: auto;
+}
+
+.desk-btns .ariel-btn.accept {
+  flex: 1.5;
+}
+
+.desk-revoked {
+  background: #fff4f6;
+  border-color: rgba(200, 62, 93, 0.35);
+}
+
+.desk-revoked .desk-title {
+  color: #b83553;
+}
+
+.desk-panel-body .status-pill {
+  cursor: default;
+}
+
+.fingerprint-label {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+
+.desk-unapproved {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.desk-unapproved .ariel-btn {
+  width: 100%;
+}
+
+.toggle-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

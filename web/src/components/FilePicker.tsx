@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
+import { desktop, isDesktop, type DesktopFile } from '../desktop/bridge';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { Filigree } from './Decor';
 import { Icon } from './Icon';
@@ -12,12 +13,12 @@ interface FilePickerProps {
   ref: Ref<FilePickerHandle>;
   testIdPrefix: 'upload-' | 'direct-';
   disabled: boolean;
-  onFiles: (files: File[]) => void;
+  onFiles: (files: (File | DesktopFile)[]) => void;
 }
 
 /**
  * Hidden file inputs. Opening goes straight to the system picker on PC, and through a sheet that
- * chooses between every file and photos on mobile.
+ * chooses between every file and photos on mobile. The desktop app opens its own picker.
  */
 export function FilePicker({ ref, testIdPrefix, disabled, onFiles }: FilePickerProps) {
   const isMobile = useIsMobileViewport();
@@ -28,7 +29,11 @@ export function FilePicker({ ref, testIdPrefix, disabled, onFiles }: FilePickerP
   useImperativeHandle(ref, () => ({
     open: () => {
       if (disabled) return;
-      if (isMobile) setSheetOpen(true);
+      if (isDesktop) {
+        void desktop.pickFiles().then((files) => {
+          if (files.length > 0) onFiles(files);
+        });
+      } else if (isMobile) setSheetOpen(true);
       else fileInputRef.current?.click();
     },
   }));

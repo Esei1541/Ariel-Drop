@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { ApiClientError, uploadBundleWithProgress, type UploadProgress } from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
+import type { DesktopFile } from '../desktop/bridge';
+import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { formatBytes } from '../utils/format';
@@ -45,9 +47,11 @@ export function UploadPanel({
   onTriggerDialogue,
   onAnnounceStatus,
   onUploadComplete,
+  notice,
+  onDraftChange,
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
-  const draft = useDraftFiles();
+  const draft = useDraftFiles(onDraftChange);
   const [title, setTitle] = useState('');
   const [memo, setMemo] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -78,7 +82,7 @@ export function UploadPanel({
     setErrorMessage(null);
   };
 
-  const addFiles = (files: File[]) => {
+  const addFiles = (files: (File | DesktopFile)[]) => {
     if (controllerRef.current || files.length === 0) return;
     const count = draft.add(files);
     resetNotices();
@@ -171,6 +175,8 @@ export function UploadPanel({
     setDragging(false);
     addFiles(Array.from(event.dataTransfer.files));
   };
+
+  useDesktopDrop((next) => setDragging(next && !uploading), addFiles);
 
   const openPicker = () => pickerRef.current?.open();
   const cancelUpload = () => controllerRef.current?.abort();
@@ -267,6 +273,7 @@ export function UploadPanel({
 
   const fields = (
     <>
+      {notice}
       {isEmpty ? (
         <EmptyFileBox
           testId="upload-empty-file-placeholder"

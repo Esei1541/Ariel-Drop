@@ -168,6 +168,9 @@ describe('DirectTransferPanel flow', () => {
     expect(screen.getAllByTestId('direct-success-title')[0]).toHaveTextContent(
       'Galaxy Tab S9로 파일을 보냈어요.',
     );
+    const success = screen.getAllByTestId('direct-success-view')[0]!;
+    expect(success).toHaveTextContent('1개12 B');
+    expect(success).toHaveTextContent('sample.txt');
     expect(screen.queryByText('더 보내기')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('direct-success-confirm-btn')[0]).toHaveTextContent('확인');
 
