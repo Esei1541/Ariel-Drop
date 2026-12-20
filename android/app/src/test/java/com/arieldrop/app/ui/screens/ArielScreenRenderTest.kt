@@ -6,11 +6,14 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -37,6 +40,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -1290,6 +1295,180 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertDoesNotExist()
         assertCleanText()
         capture("direct_failed")
+    }
+
+    /** Whether any visible pixel of Ariel lies inside [area], in root coordinates. */
+    private fun characterMeets(area: DpRect, mood: DirectPushMood = DirectPushMood.COMPOSE): Boolean {
+        val art = requireNotNull(
+            ArielCharacterAssets.load(context, ArielCharacterAssets.directPushMobilePath(mood)),
+        ).asAndroidBitmap()
+        val box = bounds("direct_character_image")
+        fun column(x: Dp) = ((x - box.left) / box.width * art.width).toInt().coerceIn(0, art.width)
+        fun row(y: Dp) = ((y - box.top) / box.height * art.height).toInt().coerceIn(0, art.height)
+        return (row(area.top) until row(area.bottom)).any { y ->
+            (column(area.left) until column(area.right)).any { x -> AndroidColor.alpha(art.getPixel(x, y)) > 40 }
+        }
+    }
+
+    /** The caption and the dots stay next to Ariel, as on the 412x915 design canvas. */
+    private fun assertThoughtStaysBesideCharacter(
+        name: String,
+        statusBar: Int = 0,
+        fontScale: Float = 1f,
+    ) {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                ArielAppRoot(
+                    state = baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                        directTransfer = DirectTransferUiState(
+                            step = 1,
+                            phase = phase.value,
+                            lastTargetName = "Galaxy Tab S9",
+                        ),
+                    ),
+                    onIntent = {},
+                    loadThumbnail = { null },
+                    loadPreview = { null },
+                    safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, 0.dp),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val root = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val caption = bounds("direct_hand_caption")
+        val dots = dotBounds()
+        capture("direct_thought_$name")
+        assertFalse("$name: caption $caption meets Ariel", characterMeets(caption))
+        assertTrue(
+            "$name: caption $caption is far from Ariel",
+            characterMeets(caption.copy(right = caption.right + 40.dp)),
+        )
+        assertTrue("$name: caption $caption leaves $root", caption.left >= 19.5.dp && caption.bottom <= root.bottom)
+        assertTrue(
+            "$name: caption $caption meets dots $dots",
+            dots.none {
+                it.left < caption.right && it.right > caption.left && it.top < caption.bottom && it.bottom > caption.top
+            },
+        )
+        assertTrue("$name: dots $dots meet Ariel", dots.none { characterMeets(it) })
+        assertDotsFollowCharacter(name)
+
+        phase.value = DirectTransferPhase.SUCCESS
+        composeRule.waitForIdle()
+        capture("direct_thought_${name}_success")
+        assertDotsFollowCharacter("$name success")
+        // On the design canvas the last dot already brushes the sparkle, which larger screens keep.
+        if (bounds("direct_character_image").height < 250.dp) {
+            assertTrue("$name success: dots meet Ariel", dotBounds().none { characterMeets(it, DirectPushMood.SUCCESS) })
+        }
+    }
+
+    /** Circles of the thought dots, from the one at the cloud to the one at Ariel. */
+    private fun dotBounds(): List<DpRect> {
+        val origin = bounds("direct_thought_dots")
+        return listOf(Triple(2f, 0f, 17f), Triple(22f, 19f, 12f), Triple(37f, 34f, 7.5f)).map { (x, y, size) ->
+            DpRect(
+                left = origin.left + x.dp,
+                top = origin.top + y.dp,
+                right = origin.left + (x + size).dp,
+                bottom = origin.top + (y + size).dp,
+            )
+        }
+    }
+
+    private fun assertDotsFollowCharacter(name: String) {
+        val character = bounds("direct_character_image")
+        val end = dotBounds().last().right
+        assertTrue("$name: dots are away from Ariel", end - character.left in (-1).dp..84.dp)
+        assertTrue("$name: dots leave the screen", end <= composeRule.onRoot().getUnclippedBoundsInRoot().right)
+    }
+
+    @Test
+    fun directThoughtKeepsDesignPositionOnDesignCanvas() {
+        assertThoughtStaysBesideCharacter("412x915")
+        val dots = bounds("direct_thought_dots")
+        assertEquals(114f, dots.left.value, 0.5f)
+        assertEquals(633f, dots.top.value, 0.5f)
+    }
+
+    @Test
+    fun directCaptionKeepsDesignPositionOnDesignCanvas() {
+        render(baseState(ScreenRoute.DIRECT_TRANSFER))
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        assertEquals(655.1f, caption.top.value, 0.5f)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h740dp-xxhdpi")
+    fun directThoughtShortPhone() = assertThoughtStaysBesideCharacter("360x740")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directThoughtStaysOnScreenOnNarrowTallPhone() {
+        render(baseState(ScreenRoute.DIRECT_TRANSFER))
+        capture("direct_thought_360x915")
+        assertEquals(20f, bounds("direct_hand_caption").left.value, 0.5f)
+        assertEquals(114f, bounds("direct_thought_dots").left.value, 0.5f)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w384dp-h832dp-xxhdpi")
+    fun directThoughtSmallPhone() = assertThoughtStaysBesideCharacter("384x832")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w430dp-h932dp-xxhdpi")
+    fun directThoughtLargePhone() = assertThoughtStaysBesideCharacter("430x932")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w448dp-h998dp-xxhdpi")
+    fun directThoughtTallPhone() = assertThoughtStaysBesideCharacter("448x998")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w640dp-h1024dp-xhdpi")
+    fun directThoughtTablet() = assertThoughtStaysBesideCharacter("640x1024", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w640dp-h1024dp-xhdpi")
+    fun directThoughtTabletLargeFont() = assertThoughtStaysBesideCharacter("640x1024_font", fontScale = 1.3f)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h1280dp-xhdpi")
+    fun directThoughtLargeTablet() = assertThoughtStaysBesideCharacter("800x1280")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h640dp-land-xhdpi")
+    fun directThoughtTabletLandscape() = assertThoughtStaysBesideCharacter("1024x640")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h640dp-land-xhdpi")
+    fun directThoughtTabletLandscapeTallStatusBar() =
+        assertThoughtStaysBesideCharacter("1024x640_inset", statusBar = 48)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w960dp-h600dp-land-xhdpi")
+    fun directThoughtSmallTabletLandscape() = assertThoughtStaysBesideCharacter("960x600", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h590dp-land-xhdpi")
+    fun directThoughtShortWindow() = assertThoughtStaysBesideCharacter("1024x590", statusBar = 36)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h620dp-land-xhdpi")
+    fun directThoughtShortTabletLandscape() = assertThoughtStaysBesideCharacter("1024x620")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h640dp-xhdpi")
+    fun directThoughtOldPhone() = assertThoughtStaysBesideCharacter("360x640", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h540dp-land-xhdpi")
+    fun directThoughtKeepsLeftWhenCharacterIsTiny() {
+        render(baseState(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(20f, bounds("direct_hand_caption").left.value, 0.5f)
+        assertEquals(114f, bounds("direct_thought_dots").left.value, 0.5f)
     }
 
     @Test

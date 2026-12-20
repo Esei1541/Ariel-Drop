@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.R
 import com.arieldrop.app.core.model.DeviceStatus
@@ -106,6 +108,12 @@ private val DesignStatusBar = 36.dp
 
 /** Shortest content area, status bar included, that fits the tallest step without clipping. */
 private val MinContentHeight = 466.dp
+
+/** Character size on the 412x915 design canvas. */
+private val DesignCharacterHeight = 432.dp
+
+/** Below this size only a sliver of Ariel shows, so the caption and the dots keep to the left edge. */
+private val MinAnchorCharacterHeight = 120.dp
 
 @Composable
 fun DirectTransferScreen(
@@ -159,7 +167,18 @@ fun DirectTransferScreen(
             (statusBar - DesignStatusBar).coerceAtLeast(0.dp)
         val cloudHeight = maxOf(652.dp * scale, contentHeight + 60.dp)
         // The halo may only reach the empty strip under the step buttons.
-        val characterHeight = minOf(432.dp * scale, maxHeight - contentHeight + 33.dp).coerceAtLeast(0.dp)
+        val characterHeight = minOf(DesignCharacterHeight * scale, maxHeight - contentHeight + 33.dp).coerceAtLeast(0.dp)
+
+        // The caption and the dots follow Ariel, who stands at the right edge of every screen size.
+        val anchored = characterHeight >= MinAnchorCharacterHeight
+        val characterScale = characterHeight / DesignCharacterHeight
+        val characterLeft = maxWidth + 96.dp - characterHeight
+        val characterTop = maxHeight + 16.dp - characterHeight
+        // The dots hang from the cloud at full size, so beside a small Ariel they would land on her wing,
+        // or on the sparkles of the success artwork. They end at the edge of her artwork there.
+        val dotsFitInside = characterHeight >= if (dt.phase == DirectTransferPhase.SUCCESS) 250.dp else 200.dp
+        val dotsRight = characterLeft + if (dotsFitInside) 82.5.dp * characterScale else 0.dp
+        val dotsLeft = if (anchored) (dotsRight - 44.5.dp).coerceAtLeast(114.dp) else 114.dp
 
         TopCloud(
             Modifier
@@ -209,13 +228,24 @@ fun DirectTransferScreen(
         if (dt.phase != DirectTransferPhase.FAILED) {
             ThoughtDots(
                 Modifier
-                    .testTag("direct_thought_dots")
-                    .offset(x = 114.dp, y = cloudHeight - 19.dp),
+                    .offset(x = dotsLeft, y = cloudHeight - 19.dp)
+                    .testTag("direct_thought_dots"),
             )
         }
         if (dt.phase == DirectTransferPhase.COMPOSE) {
             // The handwriting font is 33dp tall at this size; CSS centers it on its 23dp line.
-            HandCaption(Modifier.offset(x = 20.dp, y = cloudHeight + 8.dp - 4.9f.dp))
+            val cloudTop = cloudHeight + 8.dp - 4.9f.dp
+            HandCaption(
+                if (anchored) {
+                    Modifier.placeLeftOf(
+                        right = minOf(characterLeft + 32.3f.dp * characterScale - 16.dp, dotsLeft + 18.dp),
+                        top = maxOf(cloudTop, characterTop + 156.1f.dp * characterScale),
+                        minLeft = 20.dp,
+                    )
+                } else {
+                    Modifier.offset(x = 20.dp, y = cloudTop)
+                },
+            )
         }
         val mood = when (dt.phase) {
             DirectTransferPhase.COMPOSE -> DirectPushMood.COMPOSE
@@ -349,6 +379,17 @@ private fun StepDot(active: Boolean, onClick: () -> Unit) {
             .background(color)
             .clickable(role = Role.Button, onClick = onClick),
     )
+}
+
+/** Ends the content at [right] whatever its width is, unless that would start it before [minLeft]. */
+private fun Modifier.placeLeftOf(right: Dp, top: Dp, minLeft: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    layout(placeable.width, placeable.height) {
+        placeable.place(
+            x = (right.roundToPx() - placeable.width).coerceAtLeast(minLeft.roundToPx()),
+            y = top.roundToPx(),
+        )
+    }
 }
 
 @Composable
