@@ -61,16 +61,24 @@ find "$FROM_DIR" -type f \( -name 'SHA256SUMS*.txt' -o -name '*.app.tar.gz' -o -
 shopt -s nullglob
 MAC=("$WORK/files"/ArielDrop_*_aarch64.app.tar.gz)
 WINDOWS=("$WORK/files"/ArielDrop_*_x64-setup.exe)
+DMG=("$WORK/files"/ArielDrop_*_aarch64.dmg)
 shopt -u nullglob
-if [[ ${#MAC[@]} -ne 1 || ${#WINDOWS[@]} -ne 1 ]]; then
-  echo "Error: expected one macOS and one Windows build in $FROM_DIR" >&2
+if [[ ${#MAC[@]} -ne 1 || ${#WINDOWS[@]} -ne 1 || ${#DMG[@]} -ne 1 ]]; then
+  echo "Error: expected one macOS build with its DMG and one Windows build in $FROM_DIR" >&2
   exit 1
 fi
 VERSION="$(basename "${MAC[0]}" | sed -E 's/^ArielDrop_([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/')"
-if [[ "$(basename "${WINDOWS[0]}")" != "ArielDrop_${VERSION}_x64-setup.exe" ]]; then
+if [[ "$(basename "${WINDOWS[0]}")" != "ArielDrop_${VERSION}_x64-setup.exe" ||
+  "$(basename "${DMG[0]}")" != "ArielDrop_${VERSION}_aarch64.dmg" ]]; then
   echo "Error: the macOS and Windows builds have different versions" >&2
   exit 1
 fi
+for file in "${MAC[0]}" "${WINDOWS[0]}" "${DMG[0]}"; do
+  if ! cat "$WORK/files"/SHA256SUMS*.txt | awk '{ sub(/^\*/, "", $2); print $2 }' | grep -qxF "$(basename "$file")"; then
+    echo "Error: no checksum for $(basename "$file")" >&2
+    exit 1
+  fi
+done
 
 for file in "${MAC[0]}" "${WINDOWS[0]}"; do
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${ARIEL_DESKTOP_KEY_PASSWORD:-}" \
@@ -79,13 +87,13 @@ for file in "${MAC[0]}" "${WINDOWS[0]}"; do
 done
 
 mkdir -p "$RELEASE_DIR"
-node - "$RELEASE_DIR" "$VERSION" "$CHANGELOG" "${MAC[0]}" "${WINDOWS[0]}" \
+node - "$RELEASE_DIR" "$VERSION" "$CHANGELOG" "${MAC[0]}" "${WINDOWS[0]}" "${DMG[0]}" \
   "$REPO_ROOT/desktop/src-tauri/tauri.conf.json" <<'EOF'
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const [dir, version, changelog, mac, windows, configPath] = process.argv.slice(2);
+const [dir, version, changelog, mac, windows, dmgSource, configPath] = process.argv.slice(2);
 // Installed apps only accept the key they were built with, so a wrong one must not get published.
 const keyId = (encoded) =>
   Buffer.from(Buffer.from(encoded, 'base64').toString('utf8').split('\n')[1], 'base64').toString('hex', 2, 10);
@@ -118,17 +126,22 @@ const publish = (source) => {
   const temp = path.join(dir, `.${fileName}.tmp`);
   fs.writeFileSync(temp, content);
   fs.renameSync(temp, path.join(dir, fileName));
-  const signature = fs.readFileSync(`${source}.sig`, 'utf8').trim();
-  return { fileName, sha256, size: content.length, signature };
+  return { fileName, sha256, size: content.length };
 };
-const platforms = { 'darwin-aarch64': publish(mac), 'windows-x86_64': publish(windows) };
-const manifest = { version, changelog: changelog.trim() || null, publishedAt: Date.now(), platforms };
+const publishSigned = (source) => ({
+  ...publish(source),
+  signature: fs.readFileSync(`${source}.sig`, 'utf8').trim(),
+});
+const platforms = { 'darwin-aarch64': publishSigned(mac), 'windows-x86_64': publishSigned(windows) };
+// Only for the first installation, which the hub page offers. Installed apps update from `platforms`.
+const dmg = publish(dmgSource);
+const manifest = { version, changelog: changelog.trim() || null, publishedAt: Date.now(), platforms, dmg };
 fs.writeFileSync(`${manifestPath}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`);
 fs.renameSync(`${manifestPath}.tmp`, manifestPath);
 
-const kept = new Set(['latest.json', ...Object.values(platforms).map((file) => file.fileName)]);
+const kept = new Set([...Object.values(platforms), dmg].map((file) => file.fileName));
 for (const name of fs.readdirSync(dir)) {
-  const isOldBuild = /^ArielDrop_.*\.(app\.tar\.gz|exe)$/.test(name) && !kept.has(name);
+  const isOldBuild = /^ArielDrop_.*\.(app\.tar\.gz|exe|dmg)$/.test(name) && !kept.has(name);
   if (isOldBuild) fs.rmSync(path.join(dir, name));
 }
 console.log(`Published ArielDrop desktop v${version} to ${dir}`);
