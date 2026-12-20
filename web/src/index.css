@@ -182,8 +182,17 @@ a.ariel-btn {
   scrollbar-width: none;
 }
 
-.lobby-side-actions {
-  bottom: max(34px, calc(env(safe-area-inset-bottom) + 14px));
+/* Never wider than the download tile above it. */
+.mobile-secondary-row .pc-rect-btn {
+  max-width: calc((100% - 12px) / 2);
+}
+
+/* Wide screens have room for the button beside the bubble, so it takes no height there. */
+@media (min-width: 600px) {
+  .mobile-secondary-row {
+    z-index: 11;
+    margin-bottom: -65px;
+  }
 }
 
 /* Mobile screens behind the lobby: header, scrolling body and bottom bar above the portrait dock */

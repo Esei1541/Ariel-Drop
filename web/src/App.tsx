@@ -433,11 +433,7 @@ export function App() {
                     storage={storage}
                     onNavigate={navigateTo}
                   />
-                  <MobileLobbyCharacter
-                    dialogue={dialogue}
-                    onTapCharacter={tapAmbient}
-                    onOpenDirect={() => navigateTo('direct')}
-                  />
+                  <MobileLobbyCharacter dialogue={dialogue} onTapCharacter={tapAmbient} />
                 </>
               ) : (
                 <PcLobbyPanel

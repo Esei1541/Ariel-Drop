@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,11 +30,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.innerShadow
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow as TextShadow
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -52,6 +55,7 @@ import com.arieldrop.app.ui.components.ArielStandingCharacter
 import com.arieldrop.app.ui.components.ArielTitleBar
 import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.LobbyMenuTile
+import com.arieldrop.app.ui.components.LobbyRectButton
 import com.arieldrop.app.ui.components.SpeechBubble
 import com.arieldrop.app.ui.components.SpeechBubbleVariant
 import com.arieldrop.app.ui.components.StorageBar
@@ -66,6 +70,9 @@ import com.arieldrop.app.ui.theme.cssTextStyle
 import kotlinx.coroutines.delay
 
 private const val LOBBY_AUTO_DIALOGUE_INTERVAL_MS = 10_000L
+
+/** From this width on, the direct button fits beside the bubble and takes no height from the character. */
+private val WideLobbyWidth = 600.dp
 
 @Composable
 fun LobbyScreen(
@@ -139,6 +146,33 @@ fun LobbyScreen(
             }
         }
 
+        val noticeFollows = state.errorMessage != null
+        Row(
+            modifier = Modifier
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val besideBubble = !noticeFollows && constraints.maxWidth >= WideLobbyWidth.roundToPx()
+                    layout(placeable.width, if (besideBubble) 0 else placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                }
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Spacer(Modifier.weight(1f))
+            // Half of the row, so the button never gets wider than the download tile above it.
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                LobbyRectButton(
+                    title = "직접 전송",
+                    caption = "DIRECT",
+                    icon = ArielIcon.SEND,
+                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
+                    modifier = Modifier.testTag("lobby_direct_button"),
+                )
+            }
+        }
+
         state.errorMessage?.let {
             RoseNotice(
                 message = it,
@@ -154,18 +188,23 @@ fun LobbyScreen(
                 .fillMaxWidth(),
         ) {
             // 444dp on the 412dp wide design canvas; short screens give way to the bubble first.
-            val bubbleSlot = (maxHeight * 0.24f).coerceIn(106.dp, 152.dp)
+            // Larger fonts need the slot to grow with them, or lines that used to fit would scroll.
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val bubbleSlot = ((maxHeight * 0.28f).coerceIn(106.dp, 126.dp) * fontScale).coerceAtMost(200.dp)
             val standingHeight = minOf(maxWidth * (444f / 412f), maxHeight - bubbleSlot).coerceAtLeast(0.dp)
             val bubbleStart = standingHeight * (700f / 1024f) * 0.16f
             val bubbleGap = 10.dp
 
-            ArielStandingCharacter(
-                expression = state.dialogue.expr,
-                onTap = { onIntent(ArielIntent.TapCharacter) },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .height(standingHeight),
-            )
+            // Her aspect ratio would turn a zero height into the full width, as on a phone held sideways.
+            if (standingHeight > 0.dp) {
+                ArielStandingCharacter(
+                    expression = state.dialogue.expr,
+                    onTap = { onIntent(ArielIntent.TapCharacter) },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .height(standingHeight),
+                )
+            }
             SpeechBubble(
                 text = state.dialogue.text,
                 variant = SpeechBubbleVariant.LOBBY,
@@ -177,30 +216,22 @@ fun LobbyScreen(
                     .padding(start = bubbleStart, bottom = standingHeight + bubbleGap),
             )
 
-            Column(
+            val besideDirectButton = !noticeFollows && maxWidth >= WideLobbyWidth
+            LobbySideButton(
+                label = "설정",
+                icon = ArielIcon.SETTINGS,
+                onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
+                showUpdateBadge = state.appUpdate.hasUpdate,
                 modifier = Modifier
-                    .testTag("lobby_side_actions")
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = maxOf(34.dp, bottomInset + 14.dp)),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                LobbySideButton(
-                    label = "직접 전송",
-                    icon = ArielIcon.SEND,
-                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
-                    // The plane leans to the upper right, so it is nudged back to the optical center.
-                    iconModifier = Modifier.offset(x = (-1).dp, y = 1.dp),
-                    modifier = Modifier.testTag("lobby_direct_button"),
-                )
-                LobbySideButton(
-                    label = "설정",
-                    icon = ArielIcon.SETTINGS,
-                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
-                    showUpdateBadge = state.appUpdate.hasUpdate,
-                    modifier = Modifier.testTag("lobby_settings_button"),
-                )
-            }
+                    .padding(
+                        // Keeps a short stage from pushing it up over the direct button.
+                        top = if (besideDirectButton) 65.dp else 0.dp,
+                        end = 14.dp,
+                        bottom = maxOf(34.dp, bottomInset + 14.dp),
+                    )
+                    .testTag("lobby_settings_button"),
+            )
         }
     }
 }
@@ -215,7 +246,6 @@ private fun LobbySideButton(
     icon: ArielIcon,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    iconModifier: Modifier = Modifier,
     showUpdateBadge: Boolean = false,
 ) {
     Column(
@@ -247,7 +277,8 @@ private fun LobbySideButton(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                ArielIconImage(icon, Color(0xFFFFFAF0), 19.dp, iconModifier)
+                // A 19dp drawing on a 20dp canvas: an odd size would sit half a pixel off the circle's center.
+                ArielIconImage(icon, Color(0xFFFFFAF0), 20.dp, Modifier.scale(0.95f))
             }
             if (showUpdateBadge) {
                 Box(

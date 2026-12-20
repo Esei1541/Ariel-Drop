@@ -349,6 +349,133 @@ class ArielScreenRenderTest {
         capture("lobby")
     }
 
+    private fun renderLobby(
+        statusBar: Int,
+        fontScale: Float = 1f,
+        text: String = line.text,
+        errorMessage: String? = null,
+        onIntent: (ArielIntent) -> Unit = {},
+    ) {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                ArielAppRoot(
+                    state = baseState(ScreenRoute.LOBBY).copy(
+                        dialogue = DialogueLine(ArielExpression.DEFAULT, text),
+                        errorMessage = errorMessage,
+                    ),
+                    onIntent = onIntent,
+                    loadThumbnail = { null },
+                    safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, 0.dp),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    /** The direct button hangs under the download tile, right-aligned, and nothing in the stage reaches it. */
+    private fun assertDirectButtonUnderTiles() {
+        val download = bounds("download_tile")
+        val direct = bounds("lobby_direct_button")
+        assertEquals(download.bottom.value + 12f, direct.top.value, 0.5f)
+        assertEquals(download.right.value, direct.right.value, 0.5f)
+        assertTrue("$direct is wider than $download", direct.left >= download.left - 0.5.dp)
+        assertTrue("$direct", direct.bottom <= bounds("speech_bubble").top)
+        assertTrue(bounds("speech_bubble").bottom <= bounds("ariel_standing").top)
+    }
+
+    @Test
+    fun lobbyDirectButtonMatchesDesignCanvas() {
+        val intents = mutableListOf<ArielIntent>()
+        renderLobby(
+            statusBar = 36,
+            text = "그렇게 조심스럽게 다루지 않아도 돼요. 난 생각보다 튼튼해요.",
+            onIntent = { intents += it },
+        )
+
+        assertDirectButtonUnderTiles()
+        val direct = bounds("lobby_direct_button")
+        assertEquals(152f, direct.width.value, 0.5f)
+        assertEquals(53f, direct.height.value, 0.5f)
+        assertEquals(444f, bounds("ariel_standing").height.value, 0.5f)
+
+        composeRule.onNodeWithTag("lobby_direct_button").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)), intents)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h740dp-xxhdpi")
+    fun lobbyDirectButtonClearsBubbleOnShortPhone() {
+        renderLobby(statusBar = 24, text = "짧은 화면에서도 두 줄로 내려가는 대사가 버튼에 닿지 않아야 해요.")
+        assertDirectButtonUnderTiles()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h700dp-xxhdpi")
+    fun lobbyDirectButtonStaysWithinTileOnNarrowPhone() {
+        renderLobby(statusBar = 24)
+        assertDirectButtonUnderTiles()
+    }
+
+    @Test
+    fun lobbyDirectButtonGrowsWithLargeFont() {
+        renderLobby(statusBar = 36, fontScale = 2f)
+        assertDirectButtonUnderTiles()
+        val direct = bounds("lobby_direct_button")
+        assertTrue("$direct", direct.width > 152.dp && direct.height > 53.dp)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w915dp-h412dp-land-xxhdpi")
+    fun lobbySidewaysPhoneKeepsCharacterBesideDirectButton() {
+        val intents = mutableListOf<ArielIntent>()
+        renderLobby(statusBar = 24, onIntent = { intents += it })
+        val direct = bounds("lobby_direct_button")
+        assertEquals(bounds("download_tile").bottom.value + 12f, direct.top.value, 0.5f)
+        assertEquals(bounds("download_tile").right.value, direct.right.value, 0.5f)
+        assertEquals(38f, bounds("ariel_standing").height.value, 1f)
+        assertTrue(bounds("speech_bubble").right <= direct.left)
+        assertTrue("${bounds("lobby_settings_button")}", bounds("lobby_settings_button").top >= direct.bottom)
+        composeRule.onNodeWithTag("lobby_direct_button").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)), intents)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w780dp-h360dp-land-xxhdpi")
+    fun lobbyWithoutRoomForCharacterLeavesHerOut() {
+        renderLobby(statusBar = 24)
+        composeRule.onNodeWithTag("ariel_standing", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("lobby_direct_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun lobbyLongestDialogueFitsWithLargeFont() {
+        renderLobby(statusBar = 36, fontScale = 1.5f, text = "올 한 해 당신이 남긴 흔적, 하나도 빠짐없이 내가 다 기억하고 있어요. 내년에도 도망칠 생각은 마요.")
+        assertDirectButtonUnderTiles()
+        val scroll = composeRule.onNodeWithTag("speech_bubble_text", useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(0f, scroll.maxValue(), 0f)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h780dp-xxhdpi")
+    fun lobbyDirectButtonWrapsInsteadOfCuttingItsTitle() {
+        renderLobby(statusBar = 24, fontScale = 2f)
+        assertDirectButtonUnderTiles()
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText("직접 전송", useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertFalse(layouts.single().hasVisualOverflow)
+        assertEquals(2, layouts.single().lineCount)
+    }
+
+    @Test
+    fun lobbyErrorNoticeFollowsDirectButton() {
+        renderLobby(statusBar = 36, errorMessage = "네트워크 오류가 발생했습니다")
+        assertDirectButtonUnderTiles()
+        assertTrue(bounds("lobby_direct_button").bottom <= bounds("error_message").top)
+    }
+
     @Test
     fun lobbyStandingSizeIsIndependentOfDialogueLines() {
         val stateHolder = androidx.compose.runtime.mutableStateOf(

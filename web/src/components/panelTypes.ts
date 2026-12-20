@@ -52,5 +52,4 @@ export interface DirectTransferPanelProps
 export interface CharacterStageProps {
   dialogue: DialogueEntry;
   onTapCharacter: () => void;
-  onOpenDirect?: () => void;
 }

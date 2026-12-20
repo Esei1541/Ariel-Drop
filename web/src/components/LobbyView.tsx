@@ -174,6 +174,15 @@ export function MobileLobbyTop({
           </span>
         </div>
       </div>
+      <div className="mobile-secondary-row">
+        <PcRectButton
+          testId="mobile-nav-direct"
+          icon="send"
+          caption="DIRECT"
+          title="직접 전송"
+          onClick={() => onNavigate('direct')}
+        />
+      </div>
     </div>
   );
 }

@@ -49,7 +49,7 @@ describe('LobbyView direct transfer overhaul', () => {
     expect(onNavigate).toHaveBeenCalledWith('direct');
   });
 
-  it('renders mobile lobby STORAGE inside frosted card', () => {
+  it('renders mobile lobby STORAGE inside frosted card and the direct button under the tiles', () => {
     const onNavigate = vi.fn();
     render(
       <MobileLobbyTop
@@ -70,6 +70,15 @@ describe('LobbyView direct transfer overhaul', () => {
     expect(screen.getByTestId('mobile-private-badge')).toHaveTextContent('Private');
     expect(gauge).toHaveTextContent('STORAGE');
     expect(gauge).toHaveTextContent('500 MB / 30 GB');
+
+    const direct = screen.getByTestId('mobile-nav-direct');
+    expect(direct).toHaveTextContent(/^DIRECT직접 전송$/);
+    expect(
+      screen.getByTestId('mobile-nav-download').compareDocumentPosition(direct) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(direct);
+    expect(onNavigate).toHaveBeenCalledWith('direct');
   });
 });
 
