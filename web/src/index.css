@@ -547,6 +547,7 @@ ul.file-rail {
 .screen-mobile.direct {
   --cloud-inner: calc(max(430px, min(480px, 54.6dvh)) + env(safe-area-inset-top));
   --cloud: max(min(616px, 70.08dvh), calc(var(--cloud-inner) + 60px));
+  --char: min(432px, 49.15dvh, calc(100dvh - var(--cloud-inner) + 33px));
 }
 
 .screen-mobile.direct .top-cloud-layer {
@@ -560,7 +561,7 @@ ul.file-rail {
 
 /* The halo may only reach the empty strip under the step buttons. */
 .screen-mobile.direct .direct-char-img {
-  height: min(432px, 49.15dvh, calc(100dvh - var(--cloud-inner) + 33px));
+  height: var(--char);
 }
 
 .screen-mobile.direct .thought-dots {
@@ -569,6 +570,34 @@ ul.file-rail {
 
 .screen-mobile.direct .direct-hand-text {
   top: calc(var(--cloud) + 8px);
+}
+
+/* The caption and the dots follow Ariel, who stands at the right edge of every width. On shorter
+   pages only a sliver of her shows, so they keep to the left edge. */
+@media (min-height: 600px) {
+  .screen-mobile.direct {
+    --char-left: calc(100vw + 96px - var(--char));
+    /* Beside a small Ariel the dots would land on her wing, so they end at the edge of her artwork. */
+    --dots-left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 200px) * 999)) - 44.5px));
+    --caption-right: min(calc(var(--char-left) + var(--char) * 0.0748 - 16.3px), calc(var(--dots-left) + 18px));
+  }
+
+  .screen-mobile.direct .thought-dots {
+    left: var(--dots-left);
+  }
+
+  /* The success artwork has sparkles beside the wing. */
+  .screen-mobile.direct .thought-dots:not(:has(+ .direct-hand-text)) {
+    left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 250px) * 999)) - 44.5px));
+  }
+
+  /* Ends beside Ariel whatever the width of the text is. */
+  .screen-mobile.direct .direct-hand-text {
+    left: 0;
+    top: max(calc(var(--cloud) + 8px), calc(100% + 16px - var(--char) * 0.6273));
+    white-space: nowrap;
+    transform: translateX(max(20px, calc(var(--caption-right) - 100%)));
+  }
 }
 
 .slide-page-center {
