@@ -10,6 +10,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -79,6 +80,8 @@ import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.state.SettingsUiState
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sqrt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -1310,13 +1313,7 @@ class ArielScreenRenderTest {
         }
     }
 
-    /** The caption and the dots stay next to Ariel, as on the 412x915 design canvas. */
-    private fun assertThoughtStaysBesideCharacter(
-        name: String,
-        statusBar: Int = 0,
-        fontScale: Float = 1f,
-    ) {
-        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+    private fun renderDirect(phase: State<DirectTransferPhase>, statusBar: Int = 0, fontScale: Float = 1f) {
         composeRule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
@@ -1336,6 +1333,16 @@ class ArielScreenRenderTest {
             }
         }
         composeRule.waitForIdle()
+    }
+
+    /** The caption and the dots stay next to Ariel, as on the 412x915 design canvas. */
+    private fun assertThoughtStaysBesideCharacter(
+        name: String,
+        statusBar: Int = 0,
+        fontScale: Float = 1f,
+    ) {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        renderDirect(phase, statusBar, fontScale)
         val root = composeRule.onRoot().getUnclippedBoundsInRoot()
         val caption = bounds("direct_hand_caption")
         val dots = dotBounds()
@@ -1407,11 +1414,88 @@ class ArielScreenRenderTest {
 
     @Test
     @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
-    fun directThoughtStaysOnScreenOnNarrowTallPhone() {
-        render(baseState(ScreenRoute.DIRECT_TRANSFER))
-        capture("direct_thought_360x915")
-        assertEquals(20f, bounds("direct_hand_caption").left.value, 0.5f)
+    fun directCaptionRisesAboveWingOnNarrowTallPhone() = assertCaptionClearsWingAtLeftEdge("360x915")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h880dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnNarrowPhone() = assertCaptionClearsWingAtLeftEdge("360x880")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w344dp-h882dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnCoverScreen() = assertCaptionClearsWingAtLeftEdge("344x882")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h800dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnNarrowestPhone() = assertCaptionClearsWingAtLeftEdge("320x800")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directCaptionRisesAboveWingUnderTallStatusBar() =
+        assertCaptionClearsWingAtLeftEdge("360x915_inset", statusBar = 48)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directDotsGiveWayToLargeCaptionOnNarrowPhone() {
+        renderDirect(mutableStateOf(DirectTransferPhase.COMPOSE), fontScale = 1.3f)
+        capture("direct_thought_360x915_font")
+        val caption = bounds("direct_hand_caption")
+        val glyphs = DpRect(caption.left, caption.top + 5.2.dp, caption.right, caption.bottom)
+        assertTrue("$glyphs ${dotBounds()}", dotBounds().none { circleMeets(it, glyphs) })
+    }
+
+    @Test
+    fun directThoughtKeepsDesignPositionWithLargeFont() {
+        renderDirect(mutableStateOf(DirectTransferPhase.COMPOSE), fontScale = 1.4f)
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        assertEquals(655.1f, caption.top.value, 0.5f)
         assertEquals(114f, bounds("direct_thought_dots").left.value, 0.5f)
+        assertEquals(633f, bounds("direct_thought_dots").top.value, 0.5f)
+    }
+
+    private fun assertCaptionClearsWingAtLeftEdge(name: String, statusBar: Int = 0) {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        renderDirect(phase, statusBar)
+        capture("direct_thought_$name")
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        // The box is taller than the glyphs, which start 4dp below its top and end 51.5dp below it.
+        val glyphs = DpRect(caption.left, caption.top + 4.dp, caption.right, caption.top + 51.5.dp)
+        assertFalse("$name: glyphs $glyphs meet Ariel", characterMeets(glyphs))
+        dotBounds().forEach { dot ->
+            assertFalse("$name: dot $dot hides behind Ariel", circleMeetsCharacter(dot, DirectPushMood.COMPOSE))
+            assertFalse("$name: dot $dot meets glyphs $glyphs", circleMeets(dot, glyphs))
+        }
+
+        phase.value = DirectTransferPhase.SUCCESS
+        composeRule.waitForIdle()
+        capture("direct_thought_${name}_success")
+        dotBounds().forEach { dot ->
+            assertFalse("$name success: dot $dot hides", circleMeetsCharacter(dot, DirectPushMood.SUCCESS))
+        }
+    }
+
+    private fun circleMeets(circle: DpRect, area: DpRect): Boolean {
+        val radius = circle.width.value / 2
+        val x = circle.left.value + radius
+        val y = circle.top.value + radius
+        return hypot(
+            x - x.coerceIn(area.left.value, area.right.value),
+            y - y.coerceIn(area.top.value, area.bottom.value),
+        ) < radius
+    }
+
+    /** Checks the circle in rows, since the corners of its box are empty. */
+    private fun circleMeetsCharacter(circle: DpRect, mood: DirectPushMood): Boolean {
+        val radius = circle.width.value / 2
+        val x = circle.left.value + radius
+        val y = circle.top.value + radius
+        return (0 until 16).any { row ->
+            val top = -radius + radius * row / 8
+            val middle = top + radius / 16
+            val half = sqrt(radius * radius - middle * middle)
+            characterMeets(DpRect((x - half).dp, (y + top).dp, (x + half).dp, (y + top + radius / 8).dp), mood)
+        }
     }
 
     @Test

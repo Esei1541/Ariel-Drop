@@ -579,11 +579,16 @@ ul.file-rail {
     --char-left: calc(100vw + 96px - var(--char));
     /* Beside a small Ariel the dots would land on her wing, so they end at the edge of her artwork. */
     --dots-left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 200px) * 999)) - 44.5px));
-    --caption-right: min(calc(var(--char-left) + var(--char) * 0.0748 - 16.3px), calc(var(--dots-left) + 18px));
+    --beside-char: calc(var(--char-left) + var(--char) * 0.0748 - 16.3px);
+    --caption-right: min(var(--beside-char), calc(var(--dots-left) + 18px));
+    /* How far the caption misses its place beside Ariel because a narrow page ends. Her head is that
+       much closer to the dots, so they give way toward the cloud's edge. */
+    --squeeze: max(0px, 82px - var(--beside-char));
   }
 
   .screen-mobile.direct .thought-dots {
     left: var(--dots-left);
+    transform: translate(calc(-1 * min(var(--squeeze) * 0.85, 44px)), calc(-1 * min(var(--squeeze) * 0.25, 10px)));
   }
 
   /* The success artwork has sparkles beside the wing. */
@@ -591,12 +596,13 @@ ul.file-rail {
     left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 250px) * 999)) - 44.5px));
   }
 
-  /* Ends beside Ariel whatever the width of the text is. */
+  /* Ends beside Ariel whatever the width of the text is. Where the left edge of a narrow page stops
+     it over her wing, it rises above the tip. */
   .screen-mobile.direct .direct-hand-text {
     left: 0;
     top: max(calc(var(--cloud) + 8px), calc(100% + 16px - var(--char) * 0.6273));
     white-space: nowrap;
-    transform: translateX(max(20px, calc(var(--caption-right) - 100%)));
+    transform: translate(max(20px, calc(var(--caption-right) - 100%)), calc(-1 * min(var(--squeeze), 18.5px)));
   }
 }
 
