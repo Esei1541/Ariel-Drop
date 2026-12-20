@@ -46,7 +46,6 @@ data class DirectTransferUiState(
     val selectedTargetId: String? = null,
     val lastTargetName: String? = null,
     val isSending: Boolean = false,
-    val sendProgress: TransferProgress? = null,
     val errorMessage: String? = null,
 )
 
@@ -96,6 +95,7 @@ data class ArielUiState(
     val serverUrlInput: String,
     val hasDefaultServerUrl: Boolean = BuildConfig.HAS_DEFAULT_SERVER_URL,
     val deviceNameInput: String,
+    val deviceModel: String? = null,
     val registeredDeviceName: String? = null,
     val deviceStatus: DeviceStatus = DeviceStatus.UNREGISTERED,
     val deviceId: String? = null,
@@ -103,8 +103,6 @@ data class ArielUiState(
     val isRegistering: Boolean = false,
     val isRenamingDevice: Boolean = false,
     val isRefreshing: Boolean = false,
-    val isRotatingKey: Boolean = false,
-    val showKeyRotationConfirm: Boolean = false,
     val storage: StorageStatsDto? = null,
     val bundles: List<BundleDto> = emptyList(),
     val bundleTotal: Int = 0,
@@ -115,7 +113,6 @@ data class ArielUiState(
     val memoInput: String = "",
     val isUploading: Boolean = false,
     val uploadProgress: TransferProgress? = null,
-    val emptyUploadWarning: Boolean = false,
     val confirmingFifoUpload: Boolean = false,
     val activeDownload: ActiveDownload? = null,
     val deleteTarget: BundleDto? = null,
@@ -127,7 +124,11 @@ data class ArielUiState(
     val directTransfer: DirectTransferUiState = DirectTransferUiState(),
     val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
     val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
-)
+) {
+    /** True until a build without a default server address has registered with one. */
+    val needsServerAddress: Boolean
+        get() = !hasDefaultServerUrl && deviceStatus == DeviceStatus.UNREGISTERED
+}
 
 sealed interface ArielIntent {
     data class Navigate(val route: ScreenRoute) : ArielIntent
@@ -138,13 +139,11 @@ sealed interface ArielIntent {
     data object HostStopped : ArielIntent
 
     data class ServerUrlChanged(val value: String) : ArielIntent
+    data object SaveServerUrl : ArielIntent
     data class DeviceNameChanged(val value: String) : ArielIntent
     data object RegisterDevice : ArielIntent
     data object RenameDevice : ArielIntent
     data object RefreshConnection : ArielIntent
-    data object RequestKeyRotation : ArielIntent
-    data object DismissKeyRotation : ArielIntent
-    data object ConfirmKeyRotation : ArielIntent
 
     data object PickFiles : ArielIntent
     data object PickMedia : ArielIntent
@@ -189,10 +188,8 @@ sealed interface ArielIntent {
     data object ClearDirectFiles : ArielIntent
     data class SetDirectStep(val step: Int) : ArielIntent
     data class SelectDirectTarget(val deviceId: String) : ArielIntent
-    data object RefreshDirectTargets : ArielIntent
     data object SubmitDirectTransfer : ArielIntent
     data object RetryDirectTransfer : ArielIntent
-    data object CancelDirectTransfer : ArielIntent
     data object BackToDirectTargetSelect : ArielIntent
     data object FinishDirectTransfer : ArielIntent
 

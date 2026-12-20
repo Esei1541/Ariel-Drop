@@ -134,6 +134,10 @@ class MainActivity : ComponentActivity() {
                 darkScrim = android.graphics.Color.TRANSPARENT,
             ),
         )
+        // The screens paint behind the navigation bar, so the system must not tint it again.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         val dependencies = createDependencies()
         if (dependencies == null) {
@@ -412,7 +416,7 @@ private fun StartupFailure() {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "앱을 시작할 수 없습니다",
-                    color = ArielColors.TextPrimary,
+                    color = ArielColors.Ink,
                     modifier = Modifier.testTag("startup_failure"),
                 )
             }

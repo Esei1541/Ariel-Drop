@@ -163,6 +163,9 @@ if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
 fi
 "$APKSIGNER" verify --min-sdk-version 26 "$APK_PATH" >/dev/null
 
+# Refuse an APK whose name-loaded classes lost their constructors in R8: it crashes on launch.
+node "$SCRIPT_DIR/verify-apk-classes.mjs" "$APK_PATH"
+
 if [[ -n "$METADATA_JSON" && -f "$METADATA_JSON" ]]; then
   META_VERSION_CODE="$(node -e '
     const fs = require("node:fs");

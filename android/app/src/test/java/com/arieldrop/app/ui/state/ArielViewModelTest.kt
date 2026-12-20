@@ -189,7 +189,6 @@ class ArielViewModelTest {
         assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
         assertEquals(DeviceStatus.REVOKED, prefs.registrations[URL]?.status)
         assertEquals(0, backend.storageCalls)
-        assertEquals(0, keys.rotations)
     }
 
     @Test
@@ -232,24 +231,6 @@ class ArielViewModelTest {
 
         assertEquals(ScreenRoute.CONNECTION, vm.state.value.route)
         assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
-    }
-
-    @Test
-    fun keyRotationClearsRegistrationsOnAllServers() = vmTest {
-        val otherUrl = "https://other.drop.test"
-        prefs.registrations[otherUrl] = registration(DeviceStatus.APPROVED)
-        prefs.registrations[URL] = registration(DeviceStatus.REVOKED)
-        backend.meError = ArielApiException(403, "DEVICE_REVOKED", "revoked")
-        val vm = createVm()
-        advanceUntilIdle()
-
-        backend.meError = null
-        backend.registerStatus = DeviceStatus.PENDING
-        vm.onIntent(ArielIntent.ConfirmKeyRotation)
-        runCurrent()
-
-        assertNull(prefs.getDeviceRegistration(otherUrl))
-        assertEquals(DeviceStatus.PENDING, prefs.getDeviceRegistration(URL)?.status)
     }
 
     // Registration input
@@ -497,66 +478,15 @@ class ArielViewModelTest {
 
     // Revocation and key rotation
 
-    @Test
-    fun revokedDeviceRotatesKeyOnlyAfterConfirmation() = vmTest {
-        prefs.registrations[URL] = registration(DeviceStatus.APPROVED)
-        backend.meError = ArielApiException(403, "DEVICE_REVOKED", "revoked")
-        val vm = createVm()
-        advanceUntilIdle()
-        assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
-
-        vm.onIntent(ArielIntent.RegisterDevice)
-        advanceUntilIdle()
-        assertEquals(0, backend.registerCalls)
-
-        vm.onIntent(ArielIntent.RequestKeyRotation)
-        assertTrue(vm.state.value.showKeyRotationConfirm)
-        vm.onIntent(ArielIntent.DismissKeyRotation)
-        advanceUntilIdle()
-        assertFalse(vm.state.value.showKeyRotationConfirm)
-        assertEquals(0, keys.rotations)
-
-        backend.meError = null
-        backend.meStatus = DeviceStatus.PENDING
-        backend.registerStatus = DeviceStatus.PENDING
-        vm.onIntent(ArielIntent.RequestKeyRotation)
-        vm.onIntent(ArielIntent.ConfirmKeyRotation)
-        runCurrent()
-
-        assertEquals(1, keys.rotations)
-        assertEquals(1, backend.registerCalls)
-        assertEquals("spki-1", backend.lastRegisterKey)
-        assertEquals(DeviceStatus.PENDING, vm.state.value.deviceStatus)
-        assertFalse(vm.state.value.showKeyRotationConfirm)
-        assertDialogue(vm, DialogueAction.ANDROID_PENDING)
-    }
-
-    @Test
-    fun failedKeyRotationKeepsRevokedState() = vmTest {
-        prefs.registrations[URL] = registration(DeviceStatus.APPROVED)
-        backend.meError = ArielApiException(403, "DEVICE_REVOKED", "revoked")
-        val vm = createVm()
-        advanceUntilIdle()
-        keys.rotationError = IllegalStateException("keystore")
-
-        vm.onIntent(ArielIntent.ConfirmKeyRotation)
-        advanceUntilIdle()
-
-        assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
-        assertEquals(0, backend.registerCalls)
-        assertEquals("새 키를 발급하지 못했습니다", vm.state.value.errorMessage)
-        assertFalse(vm.state.value.isRotatingKey)
-    }
-
     // Upload
 
     @Test
-    fun emptyUploadSpeaksAndSendsNothing() = vmTest {
+    fun emptyUploadSendsNothing() = vmTest {
         val vm = approvedVm()
         vm.onIntent(ArielIntent.SubmitUpload)
         advanceUntilIdle()
 
-        assertDialogue(vm, DialogueAction.EMPTY_UPLOAD)
+        assertFalse(vm.state.value.isUploading)
         assertEquals(0, backend.uploadCalls)
     }
 
@@ -1211,11 +1141,11 @@ class ArielViewModelTest {
         runCurrent()
         assertEquals("업로드를 마쳤어요.", vm.state.value.dialogue.text)
 
-        // Submitting empty upload within 4s must cancel the pending UPLOAD_SUCCESS revert.
-        vm.onIntent(ArielIntent.SubmitUpload)
-        assertDialogue(vm, DialogueAction.EMPTY_UPLOAD)
+        // Opening another screen within 4s must cancel the pending UPLOAD_SUCCESS revert.
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        assertDialogue(vm, DialogueAction.ENTER_DOWNLOAD)
         advanceUntilIdle()
-        assertDialogue(vm, DialogueAction.EMPTY_UPLOAD)
+        assertDialogue(vm, DialogueAction.ENTER_DOWNLOAD)
 
         // Tapping character during a download status dialogue must also cancel revert.
         vm.onIntent(ArielIntent.DownloadOne(file("f1", "photo.png")))
@@ -1334,13 +1264,65 @@ class ArielViewModelTest {
 
         vm.onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION))
         vm.onIntent(ArielIntent.ServerUrlChanged(secondUrl))
+        vm.onIntent(ArielIntent.SaveServerUrl)
+        runCurrent()
+        assertEquals(secondUrl, vm.state.value.serverUrl)
+        assertEquals(DeviceStatus.UNREGISTERED, vm.state.value.deviceStatus)
+        assertNull(vm.state.value.errorMessage)
+
         vm.onIntent(ArielIntent.RegisterDevice)
         runCurrent()
-
-        assertEquals(secondUrl, vm.state.value.serverUrl)
         assertEquals(secondUrl, prefs.getServerUrl())
         assertEquals(DeviceStatus.PENDING, vm.state.value.deviceStatus)
         assertEquals(DeviceStatus.APPROVED, prefs.getDeviceRegistration(firstUrl)?.status)
+    }
+
+    @Test
+    fun savingServerAddressOfKnownServerRefreshesItsStatus() = vmTest {
+        val otherUrl = "https://other.drop.test"
+        prefs.registrations[otherUrl] = registration(DeviceStatus.PENDING)
+        val vm = approvedVm()
+        backend.meStatus = DeviceStatus.PENDING
+        val callsBefore = backend.meCalls
+
+        vm.onIntent(ArielIntent.ServerUrlChanged("$otherUrl/"))
+        vm.onIntent(ArielIntent.SaveServerUrl)
+        runCurrent()
+
+        assertEquals(otherUrl, vm.state.value.serverUrl)
+        assertEquals(otherUrl, prefs.getServerUrl())
+        assertEquals(DeviceStatus.PENDING, vm.state.value.deviceStatus)
+        assertEquals(callsBefore + 1, backend.meCalls)
+        assertNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun unsavedServerAddressDoesNotAffectRenameOrRefresh() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.ServerUrlChanged("https://typing.drop.test"))
+
+        vm.onIntent(ArielIntent.DeviceNameChanged("새 이름"))
+        vm.onIntent(ArielIntent.RenameDevice)
+        runCurrent()
+        assertEquals("새 이름", vm.state.value.registeredDeviceName)
+
+        vm.onIntent(ArielIntent.RefreshConnection)
+        runCurrent()
+        assertEquals(URL, vm.state.value.serverUrl)
+        assertEquals(DeviceStatus.APPROVED, vm.state.value.deviceStatus)
+    }
+
+    @Test
+    fun refreshOnUnregisteredDeviceKeepsTheSavedServerAddress() = vmTest {
+        val vm = createVm()
+        vm.onIntent(ArielIntent.ServerUrlChanged("https://typing.drop.test"))
+
+        vm.onIntent(ArielIntent.RefreshConnection)
+        runCurrent()
+
+        assertEquals(URL, vm.state.value.serverUrl)
+        assertEquals("https://typing.drop.test", vm.state.value.serverUrlInput)
+        assertEquals("등록된 기기가 없습니다", vm.state.value.errorMessage)
     }
 
     @Test
@@ -1542,6 +1524,7 @@ class ArielViewModelTest {
         backend.listCalls = 0
 
         vm.onIntent(ArielIntent.ServerUrlChanged(deadPortUrl))
+        vm.onIntent(ArielIntent.SaveServerUrl)
         vm.onIntent(ArielIntent.RegisterDevice)
         advanceUntilIdle()
 
@@ -1575,14 +1558,7 @@ class ArielViewModelTest {
     )
 
     private class FakeKeyStore : DeviceKeyStore {
-        var rotations = 0
-        var rotationError: Exception? = null
-        override fun getOrCreatePublicKey() = PublicKeyInfo("spki-$rotations", "fingerprint-$rotations")
-        override fun rotateKeyPair(): PublicKeyInfo {
-            rotationError?.let { throw it }
-            rotations++
-            return getOrCreatePublicKey()
-        }
+        override fun getOrCreatePublicKey() = PublicKeyInfo("spki-0", "fingerprint-0")
         override fun sign(data: ByteArray): String = "signature"
     }
 
@@ -1604,9 +1580,6 @@ class ArielViewModelTest {
         }
         override fun clearDeviceRegistration(serverUrl: String) {
             registrations.remove(serverUrl)
-        }
-        override fun clearAllDeviceRegistrations() {
-            registrations.clear()
         }
     }
 

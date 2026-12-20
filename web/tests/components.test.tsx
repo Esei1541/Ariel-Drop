@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
 import { DIALOGUE_BOOK } from '../src/assets/ariel';
-import { MobileLobbyCharacter, MobilePortraitDock } from '../src/components/CharacterStage';
+import { MobilePortraitDock } from '../src/components/CharacterStage';
 import { DevicesPanel } from '../src/components/DevicesPanel';
 import { DownloadPanel } from '../src/components/DownloadPanel';
-import { HeaderBar } from '../src/components/HeaderBar';
+import { MobileTitleBar } from '../src/components/HeaderBar';
 import { PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
 import type { BundleDto, PublicDeviceDto, StorageStats } from '../src/types/api';
@@ -108,8 +108,7 @@ describe('ArielDrop Web UI Components', () => {
   it('renders medallion badges with pure numbers and clips mobile circular portrait without extra badges', () => {
     const { rerender } = render(
       <>
-        <HeaderBar
-          storage={sampleStorage}
+        <MobileTitleBar
           pendingCount={0}
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
@@ -127,14 +126,12 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.queryByTestId('mobile-pending-badge')).toBeNull();
 
     const portraitBtn = screen.getByTestId('mobile-portrait-btn');
-    expect(portraitBtn.className).toContain('rounded-full');
-    expect(portraitBtn.className).toContain('overflow-hidden');
+    expect(portraitBtn).toHaveClass('portrait-circle');
     expect(portraitBtn.children).toHaveLength(1);
 
     rerender(
       <>
-        <HeaderBar
-          storage={sampleStorage}
+        <MobileTitleBar
           pendingCount={2}
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
@@ -146,7 +143,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.getByTestId('mobile-pending-badge')).toHaveTextContent(/^2$/);
   });
 
-  it('handles empty upload, manyFiles dialogue, oversize 413 block, and FIFO confirmation in UploadPanel', async () => {
+  it('keeps upload disabled while empty and handles manyFiles dialogue, oversize 413 block, and FIFO confirmation in UploadPanel', async () => {
     const onTriggerDialogue = vi.fn();
     const onAnnounceStatus = vi.fn();
     const onUploadComplete = vi.fn();
@@ -169,9 +166,10 @@ describe('ArielDrop Web UI Components', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('upload-submit-btn'));
-    expect(onTriggerDialogue).toHaveBeenCalledWith('emptyUpload');
-    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('upload-submit-btn')).toBeDisabled();
+    expect(screen.getByTestId('upload-empty-file-placeholder')).toHaveTextContent(
+      '클릭하거나 파일을 끌어다 놓으세요',
+    );
 
     const input = screen.getByTestId('upload-file-input') as HTMLInputElement;
     const manyFiles = Array.from({ length: 10 }, (_, idx) => new File(['a'], `f${idx}.txt`));
@@ -203,7 +201,6 @@ describe('ArielDrop Web UI Components', () => {
       '1개의 파일을 업로드했어요. 오래된 묶음 1개를 정리했어요.',
       'smile',
     );
-    expect(screen.queryByTestId('upload-success-banner')).toBeNull();
     // PC viewport must not render the mobile bottom sheet
     fireEvent.click(screen.getByTestId('upload-dropzone'));
     expect(screen.queryByTestId('upload-picker-sheet')).toBeNull();
@@ -248,14 +245,18 @@ describe('ArielDrop Web UI Components', () => {
       const titleInput = screen.getByTestId('upload-title-input');
       const memoInput = screen.getByTestId('upload-memo-input');
       const pickBtn = screen.getByTestId('upload-dropzone');
-      const panel = screen.getByTestId('upload-panel');
       const submitBtn = screen.getByTestId('upload-submit-btn');
 
       expect(placeholder.compareDocumentPosition(titleInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(titleInput.compareDocumentPosition(memoInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(memoInput.compareDocumentPosition(pickBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(panel.contains(submitBtn)).toBe(false);
       expect(screen.getByTestId('upload-bottom-action-bar').contains(submitBtn)).toBe(true);
+      expect(submitBtn).toBeDisabled();
+      expect(screen.getByLabelText('제목')).toBe(titleInput);
+      expect(screen.getByLabelText('메모')).toBe(memoInput);
+      fireEvent.change(titleInput, { target: { value: '여행' } });
+      expect(screen.getByText('2 / 200')).toBeInTheDocument();
+      expect(screen.getByText('0 / 4000')).toBeInTheDocument();
 
       // Click file pick button -> bottom sheet with exact title and 2-column Lobby-style cards
       const fileInput = screen.getByTestId('upload-file-input') as HTMLInputElement;
@@ -284,8 +285,8 @@ describe('ArielDrop Web UI Components', () => {
       fireEvent.change(mediaInput, { target: { files: [photoFile, pdfFile] } });
 
       expect(screen.queryByTestId('upload-empty-file-placeholder')).toBeNull();
-      const rail = screen.getByTestId('upload-file-rail');
-      expect(rail.className).toContain('overflow-x-auto');
+      expect(screen.getByTestId('upload-file-rail').children).toHaveLength(2);
+      expect(submitBtn).toBeEnabled();
 
       const previewBtn = screen.getByRole('button', { name: 'holiday.jpg 미리보기' });
       fireEvent.click(previewBtn);
@@ -348,11 +349,18 @@ describe('ArielDrop Web UI Components', () => {
       ];
       fireEvent.change(mediaInput, { target: { files } });
 
-      // Open on C (index 2), wrap next to A (index 0), remove A -> must stay at index 0 (B, 1 / 2)
+      // Navigation stops at both ends: C (index 2) is the last image, A (index 0) the first
       fireEvent.click(screen.getByRole('button', { name: 'c.jpg 미리보기' }));
       expect(screen.getByTestId('lightbox-filename')).toHaveTextContent('c.jpg');
-      fireEvent.click(screen.getByTestId('lightbox-next-btn'));
+      expect(screen.getByTestId('lightbox-next-btn')).toBeDisabled();
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      expect(screen.getByTestId('lightbox-filename')).toHaveTextContent('c.jpg');
+      fireEvent.click(screen.getByTestId('lightbox-prev-btn'));
+      fireEvent.click(screen.getByTestId('lightbox-prev-btn'));
       expect(screen.getByTestId('lightbox-filename')).toHaveTextContent('a.jpg');
+      expect(screen.getByTestId('lightbox-prev-btn')).toBeDisabled();
+
+      // Removing A must stay at index 0 (B, 1 / 2)
       fireEvent.click(screen.getByTestId('upload-lightbox-remove-btn'));
       expect(screen.getByTestId('lightbox-filename')).toHaveTextContent('b.jpg');
       expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
@@ -430,17 +438,17 @@ describe('ArielDrop Web UI Components', () => {
     // Borderless icon-only header buttons and card layout
     const backBtn = screen.getByTestId('panel-back-home-btn');
     expect(backBtn).toHaveAttribute('aria-label', '홈으로');
-    expect(backBtn.className).not.toContain('ariel-tile-champagne');
+    expect(backBtn).toHaveClass('icon-btn-frameless');
     const refreshBtn = screen.getByTestId('panel-refresh-btn');
     expect(refreshBtn).toHaveAttribute('aria-label', '새로고침');
-    expect(refreshBtn.className).not.toContain('ariel-tile-champagne');
+    expect(refreshBtn).toHaveClass('icon-btn-frameless');
 
     // Horizontal file rail sits before the bottom action row, and ZIP uses royal gold
     const rail = screen.getByTestId('bundle-file-rail-bundle-1');
     const actions = screen.getByTestId('bundle-actions-bundle-1');
-    expect(rail.className).toContain('overflow-x-auto');
+    expect(rail.children).toHaveLength(3);
     expect(rail.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId('bundle-zip-link-bundle-1').className).toContain('ariel-tile-royal');
+    expect(screen.getByTestId('bundle-zip-link-bundle-1')).toHaveClass('ariel-btn', 'royal');
     expect(screen.getByTestId('bundle-zip-link-bundle-1')).toHaveTextContent('ZIP으로 다운로드');
     expect(screen.getByTestId('bundle-save-all-btn-bundle-1')).toHaveTextContent('한 번에 다운로드');
     expect(screen.getByTestId('file-ext-file-3')).toHaveTextContent('PDF');
@@ -466,9 +474,7 @@ describe('ArielDrop Web UI Components', () => {
       '/api/v1/files/file-1/preview',
     );
     // Borderless left/right chevron navigation and swipe navigation
-    const nextBtn = screen.getByTestId('lightbox-next-btn');
-    expect(nextBtn.className).not.toContain('rounded-full');
-    fireEvent.click(nextBtn);
+    fireEvent.click(screen.getByTestId('lightbox-next-btn'));
     expect(screen.getByTestId('lightbox-image')).toHaveAttribute(
       'src',
       '/api/v1/files/file-2/preview',
@@ -541,6 +547,12 @@ describe('ArielDrop Web UI Components', () => {
       />,
     );
 
+    expect(screen.getByTestId('device-card-dev-pending')).toHaveTextContent('PENDING APPROVAL');
+    expect(screen.getByTestId('device-card-dev-revoked')).toHaveTextContent('재승인');
+    fireEvent.click(screen.getByRole('tab', { name: /차단/ }));
+    expect(screen.queryByTestId('device-card-dev-pending')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /전체/ }));
+
     fireEvent.click(screen.getByTestId('device-approve-btn-dev-pending'));
     await waitFor(() => expect(onDeviceUpdated).toHaveBeenCalled());
     expect(onTriggerDialogue).toHaveBeenCalledWith('approveDevice');
@@ -554,7 +566,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(onTriggerDialogue).toHaveBeenCalledWith('pendingDevice');
   });
 
-  it('triggers storageHigh on initial lobby load when storage is at or above 85% and keeps standing size fixed', async () => {
+  it('triggers storageHigh on initial lobby load when storage is at or above 85%', async () => {
     const highStorage: StorageStats = {
       usedBytes: 900,
       maxBytes: 1000,
@@ -580,38 +592,46 @@ describe('ArielDrop Web UI Components', () => {
       expect(storageHighTexts.has(text)).toBe(true);
     });
 
-    const standingBtn = screen.getByTestId('mobile-ariel-standing-btn');
-    expect(standingBtn.className).toContain('shrink-0');
-    expect(standingBtn.className).toContain('h-[min(50vh,410px)]');
-    expect(screen.getByTestId('mobile-ariel-standing-float').className).toContain('ariel-standing-float');
-    expect(screen.getByTestId('pc-ariel-standing-float').className).toContain('ariel-standing-float');
-    const pcStandingBtn = screen.getByTestId('pc-ariel-standing-btn');
-    expect(pcStandingBtn.className).toContain('h-[clamp(500px,68vh,calc(760px*var(--pc-scale)))]');
+    expect(screen.queryByTestId('mobile-ariel-standing-btn')).toBeNull();
   });
 
-  it('keeps MobileLobbyCharacter standing sizing fixed while preserving flex flow above standing', () => {
-    const { rerender } = render(
-      <MobileLobbyCharacter
-        dialogue={{ expr: 'default', text: '짧은 대사' }}
-        onTapCharacter={vi.fn()}
-      />,
-    );
-    const shortClasses = screen.getByTestId('mobile-ariel-standing-btn').className;
+  it('keeps files picked on a phone when rotating switches to the PC layout and back', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let isMobile = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      get matches() {
+        return isMobile;
+      },
+      media: query,
+      addEventListener: (_event: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_event: string, fn: () => void) => listeners.delete(fn),
+    }));
+    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+    vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
+    vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
 
-    rerender(
-      <MobileLobbyCharacter
-        dialogue={{
-          expr: 'smile',
-          text: '아주 긴 여러 줄 대사가 들어오더라도 스탠딩 이미지의 높이 클래스와 축소 방지 설정은 전혀 바뀌지 않아야 합니다.',
-        }}
-        onTapCharacter={vi.fn()}
-      />,
-    );
-    const longClasses = screen.getByTestId('mobile-ariel-standing-btn').className;
-    expect(longClasses).toBe(shortClasses);
-    expect(longClasses).toContain('shrink-0');
-    expect(longClasses).toContain('h-[min(50vh,410px)]');
-    expect(longClasses).not.toContain('absolute');
+    try {
+      window.history.replaceState({}, '', '/upload');
+      render(<App />);
+      await act(async () => {});
+      expect(screen.getByTestId('mobile-portrait-dock')).toBeInTheDocument();
+      fireEvent.change(screen.getByTestId('upload-file-input'), {
+        target: { files: [new File(['a'], 'kept.txt')] },
+      });
+
+      for (const mobile of [false, true]) {
+        act(() => {
+          isMobile = mobile;
+          listeners.forEach((fn) => fn());
+        });
+        expect(screen.getByText('kept.txt')).toBeInTheDocument();
+        expect(screen.queryByTestId('pc-speech-bubble') === null).toBe(mobile);
+      }
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('auto-rotates lobby dialogue every 10 seconds and reverts temporary status dialogue after 4 seconds', async () => {

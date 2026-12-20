@@ -3,66 +3,67 @@ package com.arieldrop.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Shadow as TextShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.arieldrop.app.core.model.DeviceStatus
-import com.arieldrop.app.ui.components.ArielSendIcon
-import com.arieldrop.app.ui.components.ArielSettingsIcon
+import com.arieldrop.app.ui.components.ArielIcon
+import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielStandingCharacter
+import com.arieldrop.app.ui.components.ArielTitleBar
 import com.arieldrop.app.ui.components.FloatingCountBadge
+import com.arieldrop.app.ui.components.LobbyMenuTile
 import com.arieldrop.app.ui.components.SpeechBubble
 import com.arieldrop.app.ui.components.SpeechBubbleVariant
 import com.arieldrop.app.ui.components.StorageBar
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
-import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielColors
+import com.arieldrop.app.ui.theme.RoseNotice
+import com.arieldrop.app.ui.theme.cssLineBox
+import com.arieldrop.app.ui.theme.cssShadow
+import com.arieldrop.app.ui.theme.cssTextStyle
+import kotlinx.coroutines.delay
 
 private const val LOBBY_AUTO_DIALOGUE_INTERVAL_MS = 10_000L
 
@@ -83,26 +84,33 @@ fun LobbyScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    val insets = LocalSafeInsets.current
+    val bottomInset = insets.asPaddingValues().calculateBottomPadding()
+    Column(
+        modifier = modifier.windowInsetsPadding(
+            insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        ),
+    ) {
+        ArielTitleBar(
+            status = state.deviceStatus,
+            onConnectionClick = { onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION)) },
+        )
         StorageBar(
             storage = state.storage,
             isLoading = state.isLoadingData ||
                 (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth(),
         )
-
-        Spacer(Modifier.height(16.dp))
-
         Row(
             modifier = Modifier
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp)
                 .testTag("lobby_menu_grid")
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MenuTile(
+            LobbyMenuTile(
                 title = "업로드",
                 caption = "UPLOAD",
                 royal = true,
@@ -113,7 +121,7 @@ fun LobbyScreen(
             )
             // The badge is a sibling of the clipped tile so its overhang is not cut off.
             Box(modifier = Modifier.weight(1f)) {
-                MenuTile(
+                LobbyMenuTile(
                     title = "다운로드",
                     caption = "DOWNLOAD",
                     royal = false,
@@ -132,10 +140,11 @@ fun LobbyScreen(
         }
 
         state.errorMessage?.let {
-            MessageBanner(
+            RoseNotice(
                 message = it,
-                isError = true,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                    .testTag("error_message"),
             )
         }
 
@@ -144,16 +153,11 @@ fun LobbyScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            val bubbleTopMargin = 10.dp
-            val bubbleGapAboveStanding = 8.dp
+            // 444dp on the 412dp wide design canvas; short screens give way to the bubble first.
             val bubbleSlot = (maxHeight * 0.24f).coerceIn(106.dp, 152.dp)
-            val standingHeight = minOf(
-                maxHeight - bubbleSlot,
-                maxWidth * 0.78f * (1024f / 700f),
-            ).coerceAtLeast(0.dp)
-            val bubbleMaxHeight = (maxHeight - standingHeight - bubbleTopMargin - bubbleGapAboveStanding)
-                .coerceAtLeast(76.dp)
-            val bubbleMaxWidth = (maxWidth - 40.dp).coerceIn(180.dp, 344.dp)
+            val standingHeight = minOf(maxWidth * (444f / 412f), maxHeight - bubbleSlot).coerceAtLeast(0.dp)
+            val bubbleStart = standingHeight * (700f / 1024f) * 0.16f
+            val bubbleGap = 10.dp
 
             ArielStandingCharacter(
                 expression = state.dialogue.expr,
@@ -165,239 +169,121 @@ fun LobbyScreen(
             SpeechBubble(
                 text = state.dialogue.text,
                 variant = SpeechBubbleVariant.LOBBY,
-                maxBubbleHeight = bubbleMaxHeight,
-                maxBubbleWidth = bubbleMaxWidth,
+                maxHeight = maxHeight - standingHeight - bubbleGap * 2,
+                maxWidth = minOf(348.dp, maxWidth - bubbleStart - 15.dp),
                 onClick = { onIntent(ArielIntent.TapCharacter) },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(
-                        start = 20.dp,
-                        end = 20.dp,
-                        bottom = standingHeight + bubbleGapAboveStanding,
-                    ),
+                    .padding(start = bubbleStart, bottom = standingHeight + bubbleGap),
             )
 
             Column(
                 modifier = Modifier
                     .testTag("lobby_side_actions")
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 26.dp),
+                    .padding(end = 14.dp, bottom = maxOf(34.dp, bottomInset + 14.dp)),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                LobbySideCircleButton(
+                LobbySideButton(
                     label = "직접 전송",
+                    icon = ArielIcon.SEND,
                     onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
-                    showBadge = false,
-                    badgeTag = null,
+                    // The plane leans to the upper right, so it is nudged back to the optical center.
+                    iconModifier = Modifier.offset(x = (-1).dp, y = 1.dp),
                     modifier = Modifier.testTag("lobby_direct_button"),
-                ) {
-                    ArielSendIcon(
-                        color = Color(0xFFFFFAF0),
-                        modifier = Modifier.offset(x = (-1).dp, y = 1.dp),
-                    )
-                }
-                LobbySideCircleButton(
+                )
+                LobbySideButton(
                     label = "설정",
+                    icon = ArielIcon.SETTINGS,
                     onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
-                    showBadge = state.appUpdate.hasUpdate,
-                    badgeTag = "settings_update_badge",
+                    showUpdateBadge = state.appUpdate.hasUpdate,
                     modifier = Modifier.testTag("lobby_settings_button"),
-                ) {
-                    ArielSettingsIcon(color = Color(0xFFFFFAF0))
-                }
+                )
             }
         }
     }
 }
 
-private val SideActionCircleBrush = Brush.verticalGradient(
-    listOf(Color(0x8F2E232B), Color(0xAD1C141A)),
+private val SideActionBrush = Brush.verticalGradient(
+    listOf(Color(46, 35, 43).copy(alpha = 0.56f), Color(28, 20, 26).copy(alpha = 0.68f)),
 )
 
 @Composable
-private fun LobbySideCircleButton(
+private fun LobbySideButton(
     label: String,
+    icon: ArielIcon,
     onClick: () -> Unit,
-    showBadge: Boolean,
-    badgeTag: String?,
     modifier: Modifier = Modifier,
-    icon: @Composable () -> Unit,
+    iconModifier: Modifier = Modifier,
+    showUpdateBadge: Boolean = false,
 ) {
     Column(
-        modifier = modifier.clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            role = Role.Button,
+            onClick = onClick,
+        ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(modifier = Modifier.size(44.dp)) {
+        // The badge sits outside the bordered circle so that the border is not drawn across it.
+        Box(Modifier.size(44.dp)) {
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .shadow(
-                        elevation = 6.dp,
-                        shape = CircleShape,
-                        clip = false,
-                        ambientColor = Color(0x2E2E232B),
-                        spotColor = Color(0x2E2E232B),
-                    )
-                    .clip(CircleShape)
-                    .background(SideActionCircleBrush)
-                    .border(1.dp, Color(0x7AFFF3D6), CircleShape),
+                    .fillMaxSize()
+                    .cssShadow(CircleShape, 6.dp, 16.dp, ArielColors.Ink.copy(alpha = 0.18f))
+                    .background(SideActionBrush, CircleShape)
+                    .border(1.dp, Color(255, 243, 214).copy(alpha = 0.48f), CircleShape)
+                    .padding(1.dp)
+                    .innerShadow(
+                        CircleShape,
+                        Shadow(
+                            radius = 0.dp,
+                            color = Color.White.copy(alpha = 0.24f),
+                            offset = DpOffset(0.dp, 1.dp),
+                        ),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                icon()
+                ArielIconImage(icon, Color(0xFFFFFAF0), 19.dp, iconModifier)
             }
-            if (showBadge) {
+            if (showUpdateBadge) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = (-1).dp, y = 1.dp)
+                        .offset(x = (-2).dp, y = 2.dp)
                         .size(10.dp)
-                        .clip(CircleShape)
-                        .background(ArielColors.RoseDeep)
-                        .border(1.5.dp, Color(0xFFFFFDF8), CircleShape)
+                        .testTag("settings_update_badge")
                         .semantics { contentDescription = "새 업데이트 있음" }
-                        .then(if (badgeTag != null) Modifier.testTag(badgeTag) else Modifier),
+                        .cssShadow(CircleShape, 2.dp, 6.dp, ArielColors.Rose.copy(alpha = 0.5f))
+                        .background(ArielColors.Rose, CircleShape)
+                        .border(1.33f.dp, ArielColors.OnRoyal, CircleShape),
                 )
             }
         }
+        val density = LocalDensity.current
         Text(
             text = label,
-            color = Color(0xFF3A2D36),
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
+            modifier = Modifier.cssLineBox(10.5f, 11.55f),
             maxLines = 1,
             softWrap = false,
-            style = TextStyle(
-                shadow = Shadow(
-                    color = Color(0xF5FFFEFA),
-                    offset = Offset(0f, 1f),
-                    blurRadius = 6f,
-                ),
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            style = cssTextStyle(
+                size = 10.5f,
+                weight = FontWeight.Bold,
+                color = Color(0xFF3A2D36),
+                lineHeight = 11.55f,
+                letterSpacingEm = -0.01f,
+            ).copy(
+                shadow = with(density) {
+                    TextShadow(
+                        color = Color(0xFFFFFEFA).copy(alpha = 0.96f),
+                        offset = Offset(0f, 1.dp.toPx()),
+                        blurRadius = 4.dp.toPx(),
+                    )
+                },
             ),
         )
     }
-}
-
-@Composable
-private fun MenuTile(
-    title: String,
-    caption: String,
-    royal: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(22.dp)
-    val content = if (royal) ArielColors.RoyalText else ArielColors.PearlText
-    val ornament = if (royal) ArielColors.RoyalBorder else ArielColors.PearlBorder
-    Column(
-        modifier = modifier
-            .height(116.dp)
-            .shadow(
-                elevation = 4.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color(0x33A77B2A),
-                spotColor = Color(0x33A77B2A),
-            )
-            .clip(shape)
-            .background(if (royal) ArielBrushes.Royal else ArielBrushes.Pearl)
-            .border(1.dp, ornament, shape)
-            .drawBehind {
-                drawFiligree(ornament)
-                drawTransferIcon(
-                    color = if (royal) ArielColors.RoyalText else ArielColors.RoyalEnd,
-                    upward = royal,
-                )
-            }
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.Bottom,
-    ) {
-        Text(
-            text = caption,
-            color = content.copy(alpha = 0.78f),
-            fontSize = 10.sp,
-            lineHeight = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 1.8.sp,
-            maxLines = 1,
-        )
-        Text(
-            text = title,
-            color = content,
-            fontSize = 19.sp,
-            lineHeight = 24.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
-}
-
-internal fun DrawScope.drawFiligree(color: Color) {
-    val inset = 7.dp.toPx()
-    val arm = 17.dp.toPx()
-    val stroke = 1.dp.toPx()
-    val radius = 16.dp.toPx()
-    val inner = Stroke(width = stroke, cap = StrokeCap.Round)
-
-    val topLeft = Path().apply {
-        moveTo(inset, inset + radius + arm)
-        lineTo(inset, inset + radius)
-        quadraticTo(inset, inset, inset + radius, inset)
-        lineTo(inset + radius + arm, inset)
-    }
-    val bottomRight = Path().apply {
-        moveTo(size.width - inset, size.height - inset - radius - arm)
-        lineTo(size.width - inset, size.height - inset - radius)
-        quadraticTo(size.width - inset, size.height - inset, size.width - inset - radius, size.height - inset)
-        lineTo(size.width - inset - radius - arm, size.height - inset)
-    }
-    drawPath(topLeft, color, style = inner)
-    drawPath(bottomRight, color, style = inner)
-    drawCircle(
-        brush = Brush.radialGradient(
-            listOf(color.copy(alpha = 0.22f), color.copy(alpha = 0f)),
-            center = Offset(size.width * 0.84f, size.height * 0.16f),
-            radius = size.width * 0.55f,
-        ),
-        radius = size.width * 0.55f,
-        center = Offset(size.width * 0.84f, size.height * 0.16f),
-    )
-}
-
-private fun DrawScope.drawTransferIcon(color: Color, upward: Boolean) {
-    val box = 34.dp.toPx()
-    val origin = Offset(16.dp.toPx(), 16.dp.toPx())
-    val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-    fun x(fraction: Float) = origin.x + box * fraction
-    fun y(fraction: Float) = origin.y + box * fraction
-
-    drawOval(
-        color = color.copy(alpha = 0.65f),
-        topLeft = Offset(x(0.24f), y(-0.06f)),
-        size = Size(box * 0.52f, box * 0.18f),
-        style = Stroke(width = 1.4.dp.toPx()),
-    )
-    val arrow = Path().apply {
-        if (upward) {
-            moveTo(x(0.5f), y(0.76f))
-            lineTo(x(0.5f), y(0.20f))
-            moveTo(x(0.27f), y(0.43f))
-            lineTo(x(0.5f), y(0.20f))
-            lineTo(x(0.73f), y(0.43f))
-        } else {
-            moveTo(x(0.5f), y(0.20f))
-            lineTo(x(0.5f), y(0.76f))
-            moveTo(x(0.27f), y(0.53f))
-            lineTo(x(0.5f), y(0.76f))
-            lineTo(x(0.73f), y(0.53f))
-        }
-        moveTo(x(0.10f), y(0.78f))
-        lineTo(x(0.10f), y(0.96f))
-        lineTo(x(0.90f), y(0.96f))
-        lineTo(x(0.90f), y(0.78f))
-    }
-    drawPath(arrow, color, style = stroke)
 }

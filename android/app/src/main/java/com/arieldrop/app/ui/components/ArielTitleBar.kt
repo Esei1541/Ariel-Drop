@@ -6,14 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -22,17 +20,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielColors
+import com.arieldrop.app.ui.theme.ArielText
+import com.arieldrop.app.ui.theme.PillShape
+import com.arieldrop.app.ui.theme.cssLineBox
+import com.arieldrop.app.ui.theme.cssShadow
+import com.arieldrop.app.ui.theme.cssTextStyle
 
 fun DeviceStatus.label(): String = when (this) {
     DeviceStatus.APPROVED -> "승인됨"
@@ -49,10 +47,52 @@ fun DeviceStatus.headerStatusLabel(): String = when (this) {
 }
 
 fun DeviceStatus.indicatorColor(): Color = when (this) {
-    DeviceStatus.APPROVED -> Color(0xFF5E9B6E)
-    DeviceStatus.PENDING -> ArielColors.GaugeEnd
+    DeviceStatus.APPROVED -> ArielColors.Green
+    DeviceStatus.PENDING -> ArielColors.GoldRoyal
     DeviceStatus.REVOKED -> ArielColors.Rose
-    DeviceStatus.UNREGISTERED -> ArielColors.TextMuted
+    DeviceStatus.UNREGISTERED -> ArielColors.InkMuted
+}
+
+/** Design `.status-pill` with a colored dot. */
+@Composable
+fun StatusPill(
+    text: String,
+    dotColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .cssShadow(PillShape, 2.dp, 8.dp, ArielColors.ShadowGold.copy(alpha = 0.08f))
+            .clip(PillShape)
+            .background(ArielColors.PanelSurface)
+            .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.44f), PillShape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.semantics(mergeDescendants = true) {}
+                },
+            )
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .background(dotColor, CircleShape),
+        )
+        ArielText(
+            text = text,
+            size = 12.5f,
+            weight = FontWeight.Bold,
+            lineHeight = 12.5f,
+            maxLines = 1,
+            modifier = Modifier.offset(y = (-0.5).dp),
+        )
+    }
 }
 
 @Composable
@@ -60,62 +100,35 @@ fun ArielTitleBar(
     status: DeviceStatus,
     onConnectionClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onHomeClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = ArielColors.TextPrimary)) { append("ARIEL") }
-                withStyle(SpanStyle(brush = ArielBrushes.LogoGold)) { append("DROP") }
-            },
-            fontSize = 23.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.5.sp,
-            modifier = Modifier
-                .testTag("title_logo")
-                .then(
-                    if (onHomeClick != null) {
-                        Modifier.clickable(role = Role.Button, onClick = onHomeClick)
-                    } else {
-                        Modifier
-                    },
-                ),
-        )
-
-        val shape = RoundedCornerShape(999.dp)
         Row(
             modifier = Modifier
-                .testTag("header_connection_button")
-                .defaultMinSize(minHeight = 40.dp)
-                .clip(shape)
-                .background(ArielBrushes.Pearl)
-                .border(1.dp, ArielColors.PearlBorder, shape)
-                .clickable(role = Role.Button, onClick = onConnectionClick)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .testTag("title_logo")
+                .semantics(mergeDescendants = true) {},
         ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(status.indicatorColor()),
-            )
-            Spacer(Modifier.width(8.dp))
+            val style = cssTextStyle(24f, FontWeight.ExtraBold, lineHeight = 24f, letterSpacingEm = 0.055f)
+            val line = Modifier.cssLineBox(24f, 24f)
+            Text(text = "ARIEL", style = style, maxLines = 1, softWrap = false, modifier = line)
             Text(
-                text = status.headerStatusLabel(),
-                color = ArielColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = "DROP",
+                style = style.copy(brush = ArielBrushes.LogoGold),
                 maxLines = 1,
                 softWrap = false,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = line,
             )
         }
+        StatusPill(
+            text = status.headerStatusLabel(),
+            dotColor = status.indicatorColor(),
+            onClick = onConnectionClick,
+            modifier = Modifier.testTag("header_connection_button"),
+        )
     }
 }

@@ -65,8 +65,10 @@ describe('LobbyView direct transfer overhaul', () => {
     );
 
     const gauge = screen.getByTestId('mobile-storage-gauge');
-    expect(gauge).toHaveClass('ariel-panel');
+    expect(gauge).toHaveClass('frosted-panel');
+    expect(screen.getByTestId('mobile-private-badge')).toHaveTextContent('Private');
     expect(gauge).toHaveTextContent('STORAGE');
+    expect(gauge).toHaveTextContent('500 MB / 30 GB');
   });
 });
 
@@ -127,9 +129,7 @@ describe('DirectTransferPanel flow', () => {
     render(
       <DirectTransferPanel
         onBackHome={onBackHome}
-        onOpenDevices={vi.fn()}
         onTriggerDialogue={vi.fn()}
-        onTapAmbient={vi.fn()}
       />,
     );
 
@@ -173,9 +173,7 @@ describe('DirectTransferPanel flow', () => {
     render(
       <DirectTransferPanel
         onBackHome={vi.fn()}
-        onOpenDevices={vi.fn()}
         onTriggerDialogue={vi.fn()}
-        onTapAmbient={vi.fn()}
       />,
     );
 
@@ -204,9 +202,7 @@ describe('DirectTransferPanel flow', () => {
     render(
       <DirectTransferPanel
         onBackHome={vi.fn()}
-        onOpenDevices={vi.fn()}
         onTriggerDialogue={vi.fn()}
-        onTapAmbient={vi.fn()}
       />,
     );
 
@@ -217,15 +213,59 @@ describe('DirectTransferPanel flow', () => {
     const viewport = screen.getByTestId('direct-swipe-viewport');
     fireEvent(viewport, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 200, clientY: 100 }));
     fireEvent(viewport, new MouseEvent('pointermove', { bubbles: true, clientX: 160, clientY: 100 }));
-    expect(viewport.className).toContain('cursor-grabbing');
+    expect(viewport).toHaveClass('swiping');
 
     // Release pointer outside viewport on window
     fireEvent(window, new MouseEvent('pointerup', { bubbles: true, clientX: 160, clientY: 100 }));
-    expect(viewport.className).toContain('cursor-grab');
-    expect(viewport.className).not.toContain('cursor-grabbing');
+    expect(viewport).not.toHaveClass('swiping');
 
     // Subsequent pointermove without pointerdown must not re-engage swiping
     fireEvent(viewport, new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 100 }));
-    expect(viewport.className).not.toContain('cursor-grabbing');
+    expect(viewport).not.toHaveClass('swiping');
+  });
+
+  it('shows only the sending label while a transfer runs and ignores a second tap', async () => {
+    let finish: () => void = () => {};
+    vi.mocked(apiClient.sendDirectTransferWithProgress).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({} as never);
+        }),
+    );
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('direct-send-btn')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('direct-file-input'), {
+      target: { files: [new File(['abc'], 'doc.pdf', { type: 'application/pdf' })] },
+    });
+
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    expect(screen.getByTestId('direct-send-btn')).toHaveTextContent('전송 중...');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    expect(apiClient.sendDirectTransferWithProgress).toHaveBeenCalledTimes(1);
+
+    finish();
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-success-view')).toBeInTheDocument();
+    });
+  });
+
+  it('refreshes the device list on every entry to the device step', async () => {
+    vi.mocked(apiClient.fetchDirectTransferTargets).mockResolvedValueOnce({ items: [] });
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-no-devices')).toHaveTextContent(
+        '전송할 수 있는 승인된 기기가 없어요.',
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
   });
 });

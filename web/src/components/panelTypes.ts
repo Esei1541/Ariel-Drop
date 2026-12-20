@@ -44,9 +44,7 @@ export interface DevicesPanelProps extends PanelCommonProps {
   onDeviceDeleted: (deviceId: string) => void;
 }
 
-export interface DirectTransferPanelProps extends PanelCommonProps {
-  onOpenDevices: () => void;
-}
+export type DirectTransferPanelProps = Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'>;
 
 export interface CharacterStageProps {
   dialogue: DialogueEntry;

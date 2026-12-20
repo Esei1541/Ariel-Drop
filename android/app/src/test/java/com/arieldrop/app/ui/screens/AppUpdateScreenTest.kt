@@ -1,6 +1,7 @@
 package com.arieldrop.app.ui.screens
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -117,7 +118,6 @@ class AppUpdateScreenTest {
                         currentVersionCode = 8,
                         currentVersionName = "1.6.1",
                         availableRelease = release,
-                        statusMessage = "새 버전 v1.7.0 (9)이 있습니다",
                     ),
                 ),
                 onIntent = { intents += it },
@@ -127,11 +127,14 @@ class AppUpdateScreenTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("settings_update_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_current_version").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_update_latest").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_current_version").assertTextEquals("현재 버전 v1.6.1")
+        composeRule.onNodeWithTag("settings_update_badge_text").assertTextEquals("v1.7.0 새 버전")
         composeRule.onNodeWithTag("settings_update_changelog").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_update_check_button").performScrollTo().performClick()
-        composeRule.onNodeWithTag("settings_update_install_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_update_install_button")
+            .performScrollTo()
+            .assertTextEquals("지금 업데이트")
+            .performClick()
 
         assertEquals(
             listOf(ArielIntent.CheckForAppUpdate, ArielIntent.StartAppUpdate),

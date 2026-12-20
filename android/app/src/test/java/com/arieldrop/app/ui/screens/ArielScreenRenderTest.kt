@@ -1,9 +1,17 @@
 package com.arieldrop.app.ui.screens
 
+import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -20,12 +28,15 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -34,12 +45,6 @@ import androidx.core.view.WindowCompat
 import androidx.test.core.app.ApplicationProvider
 import com.arieldrop.app.GetMultipleMediaContentContract
 import com.arieldrop.app.MainActivity
-import android.app.Activity
-import android.content.ClipData
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.runtime.mutableStateOf
-import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
@@ -54,16 +59,21 @@ import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.ui.components.ArielCharacterAssets
 import com.arieldrop.app.ui.components.DirectPushMood
+import com.arieldrop.app.ui.components.LocalDraftThumbnailCache
 import com.arieldrop.app.ui.components.PreviewByteCache
+import com.arieldrop.app.ui.components.ThumbnailByteCache
 import com.arieldrop.app.ui.components.decodeSampledUriBitmapLegacy
 import com.arieldrop.app.ui.components.isPotentiallyAnimatedImage
 import com.arieldrop.app.ui.state.ActiveDownload
+import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.DirectReceiveUiState
 import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.state.SettingsUiState
+import java.io.File
+import kotlin.math.abs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -81,8 +91,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
-import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -180,8 +188,8 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("portrait_dock", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("portrait_image", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertWidthIsEqualTo(62.dp)
-            .assertHeightIsEqualTo(62.dp)
+            .assertWidthIsEqualTo(58.dp)
+            .assertHeightIsEqualTo(58.dp)
 
         val dock = bounds("portrait_dock")
         val portrait = bounds("portrait_image")
@@ -301,7 +309,10 @@ class ArielScreenRenderTest {
         assertTrue("Character must be large", standing.height >= 300.dp)
         assertTrue(abs(standing.width.value / standing.height.value - 700f / 1024f) < 0.02f)
         assertTrue("Character must be anchored to the left", standing.left <= 24.dp)
-        assertTrue("Bubble must be left aligned", bubble.left <= 32.dp)
+        assertTrue(
+            "Bubble must start at 16% of the character width",
+            abs((bubble.left - (standing.left + standing.width * 0.16f)).value) <= 1f,
+        )
         assertTrue(bubble.width >= 144.dp)
 
         val badge = bounds("download_count_badge")
@@ -439,6 +450,25 @@ class ArielScreenRenderTest {
     }
 
     @Test
+    fun koreanPhotoNameWrapsToTwoLines() {
+        val name = "주말여행사진모음집원본파일모두모음최종본.png"
+        LocalDraftThumbnailCache.put(
+            "content://test/korean",
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap(),
+        )
+        render(
+            baseState(ScreenRoute.UPLOAD).copy(
+                uploadFiles = listOf(UploadFileDraft("content://test/korean", name, "image/png", 1_024L)),
+            ),
+        )
+
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(name, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(2, layouts.single().lineCount)
+    }
+
+    @Test
     fun uploadEmptyPlaceholderAndBottomSheetDispatchFileAndMediaIntents() {
         val intents = mutableListOf<ArielIntent>()
         composeRule.setContent {
@@ -451,7 +481,7 @@ class ArielScreenRenderTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("upload_empty_file_placeholder").assertIsDisplayed()
-        composeRule.onNodeWithTag("upload_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("upload_submit_button").assertIsDisplayed().assertIsNotEnabled()
         assertCleanText()
 
         // Open bottom sheet via file pick button -> select '파일'
@@ -617,7 +647,9 @@ class ArielScreenRenderTest {
         )
 
         composeRule.onNodeWithTag("upload_progress", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("upload_submit_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("upload_submit_button").assertDoesNotExist()
+        assertTrue(collectTexts().contains("업로드 중 41%"))
+        composeRule.onNodeWithTag("upload_remove_0", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("upload_cancel_button").assertExists()
         composeRule.onNodeWithTag("upload_pick_button").assertIsNotEnabled()
         assertCleanText()
@@ -635,7 +667,6 @@ class ArielScreenRenderTest {
 
         composeRule.onNodeWithTag("upload_clear_button").assertExists()
         composeRule.onNodeWithTag("upload_oversize_banner", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("upload_fifo_confirm", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("upload_fifo_cancel_button").assertExists()
         composeRule.onNodeWithTag("upload_fifo_confirm_button").assertExists()
         assertCleanText()
@@ -736,7 +767,7 @@ class ArielScreenRenderTest {
         render(baseState(ScreenRoute.DOWNLOAD, DeviceStatus.PENDING).copy(bundles = emptyList()))
 
         assertPortraitDock()
-        composeRule.onNodeWithTag("download_unapproved", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("unapproved_card", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("download_go_connection_button").assertIsDisplayed()
         assertCleanText()
     }
@@ -776,7 +807,7 @@ class ArielScreenRenderTest {
         )
 
         composeRule.onNodeWithTag("transfer_indeterminate", useUnmergedTree = true).assertExists()
-        assertTrue(collectTexts().contains("4 KB 전송됨"))
+        assertTrue(collectTexts().contains("4.0 KB 전송됨"))
         assertCleanText()
     }
 
@@ -795,6 +826,8 @@ class ArielScreenRenderTest {
     @Test
     fun downloadLightboxOpensNavigatesAndCloses() {
         PreviewByteCache.clear(context.cacheDir)
+        // Another test may have cached a thumbnail for the same file id.
+        fixtureBundles().flatMap { it.files }.forEach { ThumbnailByteCache.remove(ThumbnailByteCache.key(it)) }
         val sampleBmp = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.rgb(219, 170, 71))
         }
@@ -842,9 +875,11 @@ class ArielScreenRenderTest {
 
         capture("lightbox")
 
-        // Navigate via right chevron, then left chevron, then horizontal swipe.
+        // Navigate via right chevron, then left chevron, then horizontal swipe. Arrows stop at both ends.
+        composeRule.onNodeWithTag("lightbox_prev_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("lightbox_next_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lightbox_next_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("lightbox_counter", useUnmergedTree = true).assertTextEquals("2 / 2")
         composeRule.onNodeWithTag("lightbox_filename", useUnmergedTree = true).assertTextEquals("sunset.jpg")
 
@@ -868,7 +903,7 @@ class ArielScreenRenderTest {
     }
 
     @Test
-    fun downloadLightboxHidesArrowsForSingleImage() {
+    fun downloadLightboxDisablesArrowsForSingleImage() {
         PreviewByteCache.clear(context.cacheDir)
         val singleImageBundle = fixtureBundles().first().let { b ->
             b.copy(fileCount = 1, files = b.files.take(1))
@@ -882,8 +917,8 @@ class ArielScreenRenderTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("lightbox_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("lightbox_prev_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("lightbox_next_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("lightbox_prev_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("lightbox_next_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("lightbox_counter", useUnmergedTree = true).assertTextEquals("1 / 1")
         assertCleanText()
     }
@@ -971,7 +1006,7 @@ class ArielScreenRenderTest {
         )
 
         assertPortraitDock()
-        composeRule.onNodeWithTag("header_connection_button").assertTextEquals("승인 대기")
+        composeRule.onNodeWithTag("title_logo").assertDoesNotExist()
         composeRule.onNodeWithTag("connection_status_badge").assertTextEquals("대기")
         composeRule.onNodeWithTag("connection_register_button").assertExists()
         composeRule.onNodeWithTag("connection_refresh_button").assertExists()
@@ -1000,16 +1035,27 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("connection_status_badge").assertTextEquals("승인됨")
         composeRule.onNodeWithTag("connection_revoked_panel", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("connection_register_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("connection_rename_button").assertIsDisplayed().assertIsNotEnabled()
         composeRule.onNodeWithTag("connection_server_input").assertDoesNotExist()
         composeRule.onNodeWithTag("connection_advanced_toggle").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("connection_server_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("connection_server_save_button").performClick()
+        assertTrue(intents.contains(ArielIntent.SaveServerUrl))
 
+        // Renaming happens in place: the field stays open until the server accepted the new name.
+        composeRule.onNodeWithTag("connection_name_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("connection_rename_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         stateHolder.value = stateHolder.value.copy(deviceNameInput = "새 기기 이름")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("connection_rename_button").assertIsEnabled().performClick()
-        assertTrue(intents.contains(com.arieldrop.app.ui.state.ArielIntent.RenameDevice))
+        composeRule.onNodeWithTag("connection_name_save_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(intents.contains(ArielIntent.RenameDevice))
+        composeRule.onNodeWithTag("connection_name_input").assertIsDisplayed()
+        stateHolder.value = stateHolder.value.copy(registeredDeviceName = "새 기기 이름")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("connection_name_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("connection_device_name", useUnmergedTree = true).assertTextEquals("새 기기 이름")
 
         assertCleanText()
         capture("connection_approved")
@@ -1037,7 +1083,7 @@ class ArielScreenRenderTest {
     }
 
     @Test
-    fun connectionApprovedWithoutDefaultServerUrlKeepsServerInputVisibleAndEditable() {
+    fun connectionApprovedWithoutDefaultServerUrlEditsAddressInAdvancedCard() {
         val stateHolder = mutableStateOf(
             baseState(ScreenRoute.CONNECTION, DeviceStatus.APPROVED, hasDefaultServerUrl = false),
         )
@@ -1050,16 +1096,40 @@ class ArielScreenRenderTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("connection_advanced_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("connection_server_setup_hint").assertDoesNotExist()
-        composeRule.onNodeWithTag("connection_server_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("connection_rename_button").assertIsDisplayed()
-
-        stateHolder.value = stateHolder.value.copy(serverUrlInput = "https://other.example.test:10000")
+        composeRule.onNodeWithTag("connection_server_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("connection_advanced_toggle").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("connection_rename_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("connection_register_button").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("connection_server_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("connection_server_save_button").assertIsDisplayed().assertIsEnabled()
         assertCleanText()
+    }
+
+    @Test
+    fun portraitDockSurfaceContinuesBehindNavigationBar() {
+        composeRule.setContent {
+            ArielAppRoot(
+                state = baseState(ScreenRoute.SETTINGS),
+                onIntent = {},
+                loadThumbnail = { null },
+                safeInsets = WindowInsets(0.dp, 36.dp, 0.dp, 48.dp),
+            )
+        }
+        composeRule.waitForIdle()
+
+        val root = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val dock = bounds("portrait_dock")
+        assertTrue("Dock must reach the screen bottom", abs((root.bottom - dock.bottom).value) <= 0.5f)
+        assertTrue("Dock content must clear the navigation bar", bounds("speech_bubble").bottom <= root.bottom - 48.dp)
+
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        val aboveBar = image.getPixel(12, image.height - 160)
+        val insideBar = image.getPixel(12, image.height - 20)
+        listOf<(Int) -> Int>(
+            android.graphics.Color::red,
+            android.graphics.Color::green,
+            android.graphics.Color::blue,
+        ).forEach { channel -> assertTrue(abs(channel(aboveBar) - channel(insideBar)) <= 2) }
     }
 
     @Test
@@ -1081,22 +1151,11 @@ class ArielScreenRenderTest {
         render(baseState(ScreenRoute.CONNECTION, DeviceStatus.REVOKED))
 
         assertPortraitDock()
-        composeRule.onNodeWithTag("header_connection_button").assertTextEquals("차단됨")
         composeRule.onNodeWithTag("connection_status_badge").assertTextEquals("차단")
         composeRule.onNodeWithTag("connection_register_button").assertIsNotEnabled()
-        composeRule.onNodeWithTag("connection_rotate_button").assertExists()
+        composeRule.onNodeWithTag("connection_revoked_panel").assertTextEquals("차단된 기기입니다")
         assertCleanText()
         capture("connection_revoked")
-        composeRule.onNodeWithTag("connection_rotate_button").performScrollTo().assertIsDisplayed()
-    }
-
-    @Test
-    fun connectionKeyRotationDialog() {
-        render(baseState(ScreenRoute.CONNECTION, DeviceStatus.REVOKED).copy(showKeyRotationConfirm = true))
-
-        composeRule.onNodeWithTag("key_rotation_confirm_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("key_rotation_cancel_button").assertIsDisplayed()
-        assertCleanText()
     }
 
     // Settings, Direct Transfer, Direct Receive

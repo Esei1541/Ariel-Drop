@@ -31,7 +31,6 @@ import java.time.LocalDateTime
 
 interface DeviceKeyStore {
     fun getOrCreatePublicKey(): PublicKeyInfo
-    fun rotateKeyPair(): PublicKeyInfo
     fun sign(data: ByteArray): String
 }
 
@@ -43,7 +42,6 @@ interface DevicePreferencesStore {
     fun getDeviceRegistration(serverUrl: String): StoredDeviceRegistration?
     fun saveDeviceRegistration(serverUrl: String, registration: StoredDeviceRegistration)
     fun clearDeviceRegistration(serverUrl: String)
-    fun clearAllDeviceRegistrations()
     fun getPendingAppUpdateInstall(): PendingAppUpdateInstall? = null
     fun savePendingAppUpdateInstall(pending: PendingAppUpdateInstall) = Unit
     fun clearPendingAppUpdateInstall() = Unit

@@ -1,40 +1,48 @@
 package com.arieldrop.app.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.arieldrop.app.core.model.FileDto
-import com.arieldrop.app.ui.components.ArielArrowBackIcon
 import com.arieldrop.app.ui.components.ArielBackground
 import com.arieldrop.app.ui.components.ArielFramelessIconButton
+import com.arieldrop.app.ui.components.ArielIcon
+import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielPortraitDock
-import com.arieldrop.app.ui.components.ArielTitleBar
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.theme.ArielButton
+import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
+import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.ArielTheme
+import com.arieldrop.app.ui.theme.RoseNotice
+import com.arieldrop.app.ui.theme.innerCard
+
+/**
+ * System bar, cutout and keyboard insets. Every screen paints its background edge to edge and only
+ * moves its content by these insets.
+ */
+internal val LocalSafeInsets = staticCompositionLocalOf { WindowInsets(0, 0, 0, 0) }
 
 @Composable
 fun ArielAppRoot(
@@ -44,64 +52,36 @@ fun ArielAppRoot(
     loadPreview: suspend (FileDto) -> ByteArray? = { null },
     loadDirectThumbnail: suspend (String, String) -> ByteArray? = { _, _ -> null },
     loadDirectPreview: suspend (String, FileDto) -> ByteArray? = { _, _ -> null },
+    safeInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     ArielTheme {
         BackHandler(enabled = state.route != ScreenRoute.LOBBY && state.route != ScreenRoute.DIRECT_TRANSFER) {
             onIntent(ArielIntent.GoHome)
         }
-        ArielBackground {
-            if (state.route == ScreenRoute.DIRECT_TRANSFER) {
-                DirectTransferScreen(
-                    state = state,
-                    onIntent = onIntent,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .safeDrawingPadding(),
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .safeDrawingPadding(),
-                ) {
-                    ArielTitleBar(
-                        status = state.deviceStatus,
-                        onHomeClick = {
-                            if (state.route != ScreenRoute.LOBBY) {
-                                onIntent(ArielIntent.GoHome)
-                            }
-                        },
-                        onConnectionClick = {
-                            if (state.route != ScreenRoute.CONNECTION) {
-                                onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION))
-                            }
-                        },
+        CompositionLocalProvider(LocalSafeInsets provides safeInsets) {
+            ArielBackground(direct = state.route == ScreenRoute.DIRECT_TRANSFER) {
+                val screen = Modifier.fillMaxSize()
+                when (state.route) {
+                    ScreenRoute.LOBBY -> LobbyScreen(state, onIntent, screen)
+                    ScreenRoute.CONNECTION -> ConnectionScreen(state, onIntent, screen)
+                    ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, screen)
+                    ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen)
+                    ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, screen, loadPreview)
+                    ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen)
+                    ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
+                        state = state,
+                        onIntent = onIntent,
+                        loadDirectThumbnail = loadDirectThumbnail,
+                        loadDirectPreview = loadDirectPreview,
+                        modifier = screen,
                     )
-                    val body = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                    when (state.route) {
-                        ScreenRoute.LOBBY -> LobbyScreen(state, onIntent, body)
-                        ScreenRoute.CONNECTION -> ConnectionScreen(state, onIntent, body)
-                        ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, body)
-                        ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, body)
-                        ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, body, loadPreview)
-                        ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
-                            state = state,
-                            onIntent = onIntent,
-                            loadDirectThumbnail = loadDirectThumbnail,
-                            loadDirectPreview = loadDirectPreview,
-                            modifier = body,
-                        )
-                        ScreenRoute.DIRECT_TRANSFER -> Unit
-                    }
                 }
             }
         }
     }
 }
 
-/** Shared frame of the screens behind the lobby: header, body, and the fixed portrait dock. */
+/** Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock. */
 @Composable
 internal fun InnerScreen(
     title: String,
@@ -110,82 +90,99 @@ internal fun InnerScreen(
     modifier: Modifier = Modifier,
     titleBadge: (@Composable () -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
+    bottomBar: (@Composable () -> Unit)? = null,
     body: @Composable (Modifier) -> Unit,
 ) {
+    val insets = LocalSafeInsets.current
+    val sides = Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
     Column(modifier = modifier) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .weight(1f)
+                .windowInsetsPadding(insets.only(WindowInsetsSides.Top))
+                .then(sides),
         ) {
-            ArielFramelessIconButton(
-                contentDescription = "홈으로",
-                onClick = { onIntent(ArielIntent.GoHome) },
-                modifier = Modifier.testTag("back_home_button"),
-            ) {
-                ArielArrowBackIcon(color = ArielColors.RoyalEnd)
-            }
-            Spacer(Modifier.width(4.dp))
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    color = ArielColors.TextPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                )
-                if (titleBadge != null) {
-                    Spacer(Modifier.width(8.dp))
-                    titleBadge()
+                ArielFramelessIconButton(
+                    contentDescription = "홈으로",
+                    onClick = { onIntent(ArielIntent.GoHome) },
+                    modifier = Modifier.testTag("back_home_button"),
+                ) {
+                    ArielIconImage(ArielIcon.ARROW_LEFT, ArielColors.GoldDeep, 20.dp)
                 }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ArielText(
+                        text = title,
+                        size = 20f,
+                        weight = FontWeight.ExtraBold,
+                        lineHeight = 24f,
+                        letterSpacingEm = -0.02f,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("screen_title"),
+                    )
+                    titleBadge?.invoke()
+                }
+                headerAction?.invoke()
             }
-            headerAction?.invoke()
-        }
-        state.errorMessage?.let {
-            MessageBanner(
-                message = it,
-                isError = true,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            state.errorMessage?.let {
+                RoseNotice(
+                    message = it,
+                    modifier = Modifier
+                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                        .testTag("error_message"),
+                )
+            }
+            body(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             )
+            bottomBar?.invoke()
         }
-        body(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        )
         ArielPortraitDock(
             expression = state.dialogue.expr,
             text = state.dialogue.text,
             onTap = { onIntent(ArielIntent.TapCharacter) },
+            bottomInset = insets.asPaddingValues().calculateBottomPadding(),
+            horizontalInsets = insets.only(WindowInsetsSides.Horizontal),
         )
     }
 }
 
+/** Card that leads an unapproved device to the connection screen. */
 @Composable
-internal fun MessageBanner(
-    message: String,
-    isError: Boolean,
+internal fun UnapprovedCard(
+    onIntent: (ArielIntent) -> Unit,
+    buttonTag: String,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    Box(
+    Column(
         modifier = modifier
-            .testTag(if (isError) "error_message" else "notice_message")
+            .testTag("unapproved_card")
             .fillMaxWidth()
-            .clip(shape)
-            .background(if (isError) ArielColors.RoseSoft else ArielColors.PearlMiddle)
-            .border(1.dp, if (isError) ArielColors.Rose.copy(alpha = 0.4f) else ArielColors.CardBorder, shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .innerCard()
+            .padding(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = message,
-            color = if (isError) ArielColors.RoseDeep else ArielColors.TextPrimary,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+        ArielText(text = "기기 승인이 필요합니다", size = 15f, weight = FontWeight.Bold)
+        ArielButton(
+            text = "연결 화면으로 이동",
+            onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION)) },
+            style = ArielButtonStyle.ROYAL,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(buttonTag),
         )
     }
 }

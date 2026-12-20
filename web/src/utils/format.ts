@@ -12,6 +12,11 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unitIndex]}`;
 }
 
+/** Storage totals drop a trailing ".0" so round limits read as "30 GB". */
+export function formatStorageUsage(usedBytes: number, maxBytes: number): string {
+  return [usedBytes, maxBytes].map((bytes) => formatBytes(bytes).replace('.0 ', ' ')).join(' / ');
+}
+
 export function formatDateTime(epochMs: number | null): string {
   if (epochMs === null || !Number.isFinite(epochMs)) return '';
   const date = new Date(epochMs);
@@ -54,6 +59,14 @@ const BROWSER_DIRECT_IMAGE_MIMES = new Set([
 export function canBrowserRenderImageDirectly(mimeType: string): boolean {
   const normalized = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   return BROWSER_DIRECT_IMAGE_MIMES.has(normalized);
+}
+
+export function extractExtensionLabel(fileName: string): string {
+  const dotIndex = fileName.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === fileName.length - 1) return 'FILE';
+  const ext = fileName.slice(dotIndex + 1).trim();
+  if (ext.length === 0 || ext.length > 5 || !/^[a-zA-Z0-9]+$/.test(ext)) return 'FILE';
+  return ext.toUpperCase();
 }
 
 export function formatShortFingerprint(fingerprint: string): string {

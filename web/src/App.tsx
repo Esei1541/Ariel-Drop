@@ -10,19 +10,20 @@ import {
   STORAGE_HIGH_RATIO,
   type WebDialogueAction,
 } from './character/dialogueEngine';
-import { CelestialBackdrop } from './components/CelestialBackdrop';
 import {
   MobileLobbyCharacter,
   MobilePortraitDock,
   PcCharacterStage,
 } from './components/CharacterStage';
+import { MobileRings, PcRings } from './components/Decor';
 import { DevicesPanel } from './components/DevicesPanel';
 import { DirectTransferPanel } from './components/DirectTransferPanel';
 import { DownloadPanel } from './components/DownloadPanel';
-import { HeaderBar } from './components/HeaderBar';
+import { MobileTitleBar, PcHeader } from './components/HeaderBar';
 import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
 import { UploadPanel } from './components/UploadPanel';
+import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import type { BundleDto, PublicDeviceDto, StorageStats } from './types/api';
 
 const PAGE_LIMIT = 50;
@@ -43,6 +44,7 @@ function pathnameForView(view: ActiveView): string {
 }
 
 export function App() {
+  const isMobile = useIsMobileViewport();
   const [activeView, setActiveView] = useState<ActiveView>(() =>
     typeof window !== 'undefined' ? viewFromPathname(window.location.pathname) : 'lobby',
   );
@@ -380,69 +382,59 @@ export function App() {
     setDevices((prev) => prev.filter((device) => device.id !== deviceId));
   }, []);
 
+  const isDirect = activeView === 'direct';
+  const goHome = () => navigateTo('lobby');
+
+  // Both layouts keep the open panel at the same position in the tree, so rotating a phone or
+  // resizing the window does not drop the files picked so far.
   return (
-    <div className="ariel-backdrop relative flex min-h-screen flex-col overflow-x-hidden">
-      <CelestialBackdrop />
+    <div className={`${isMobile ? 'screen-mobile' : 'screen-pc'} ${isDirect ? 'direct' : ''}`}>
+      {isMobile ? isDirect ? <MobileRings cx={292} cy={742} /> : <MobileRings /> : <PcRings />}
 
-      <div className={activeView === 'direct' ? 'hidden md:block' : 'block'}>
-        <HeaderBar
-          storage={storage}
-          pendingCount={pendingCount}
-          onGoHome={() => navigateTo('lobby')}
-          onOpenDevices={() => navigateTo('devices')}
-        />
-      </div>
+      <div className={isMobile ? 'contents' : 'pc-inner-bounds'}>
+        {!isMobile && <PcHeader storage={storage} onGoHome={goHome} />}
 
-      {activeView === 'direct' ? (
-        <main className="relative z-10 mx-auto flex w-full max-w-[calc(1680px*var(--pc-scale))] flex-1 flex-col md:px-[clamp(28px,3.8vw,calc(76px*var(--pc-scale)))]">
-          <DirectTransferPanel
-            onBackHome={() => navigateTo('lobby')}
-            onOpenDevices={() => navigateTo('devices')}
-            onTriggerDialogue={triggerDialogue}
-            onTapAmbient={tapAmbient}
-            onAnnounceStatus={announceStatus}
-          />
-        </main>
-      ) : (
-        <main className="relative z-10 mx-auto flex w-full max-w-[calc(1680px*var(--pc-scale))] flex-1 flex-col px-4 pb-5 md:grid md:grid-cols-[minmax(420px,41%)_minmax(540px,1fr)] md:items-stretch md:gap-[clamp(32px,4.2vw,calc(72px*var(--pc-scale)))] md:px-[clamp(28px,3.8vw,calc(76px*var(--pc-scale)))] md:pt-2 md:pb-[calc(34px*var(--pc-scale))]">
-          <div className="hidden md:flex md:min-h-[580px] md:items-end md:justify-center">
+        <main className={isMobile || isDirect ? 'contents' : 'pc-body'}>
+          {!isMobile && !isDirect && (
             <PcCharacterStage dialogue={dialogue} onTapCharacter={tapAmbient} />
-          </div>
-
-          {/* Mobile lobby layout */}
-          {activeView === 'lobby' && (
-            <div className="flex flex-1 flex-col justify-between md:hidden">
-              <MobileLobbyTop
-                bundleCount={badgeBundleCount}
-                storage={storage}
-                onNavigate={(view) => navigateTo(view)}
-              />
-              <MobileLobbyCharacter
-                dialogue={dialogue}
-                onTapCharacter={tapAmbient}
-                onOpenDirect={() => navigateTo('direct')}
-              />
-            </div>
           )}
 
-          {/* PC right panel + Mobile sub-views */}
-          <div
-            className={`min-w-0 flex-1 md:flex md:flex-col md:justify-center ${
-              activeView === 'lobby' ? 'hidden md:flex' : 'block pb-24 md:pb-0'
-            }`}
-          >
-            {activeView === 'lobby' && (
-              <PcLobbyPanel
-                bundleCount={badgeBundleCount}
-                pendingCount={pendingCount}
-                onNavigate={(view) => navigateTo(view)}
-              />
+          <div className={isMobile || isDirect ? 'contents' : 'pc-right-col'}>
+            {activeView === 'lobby' &&
+              (isMobile ? (
+                <>
+                  <MobileTitleBar
+                    pendingCount={pendingCount}
+                    onGoHome={goHome}
+                    onOpenDevices={() => navigateTo('devices')}
+                  />
+                  <MobileLobbyTop
+                    bundleCount={badgeBundleCount}
+                    storage={storage}
+                    onNavigate={navigateTo}
+                  />
+                  <MobileLobbyCharacter
+                    dialogue={dialogue}
+                    onTapCharacter={tapAmbient}
+                    onOpenDirect={() => navigateTo('direct')}
+                  />
+                </>
+              ) : (
+                <PcLobbyPanel
+                  bundleCount={badgeBundleCount}
+                  pendingCount={pendingCount}
+                  onNavigate={navigateTo}
+                />
+              ))}
+
+            {activeView === 'direct' && (
+              <DirectTransferPanel onBackHome={goHome} onTriggerDialogue={triggerDialogue} />
             )}
 
             {activeView === 'upload' && (
               <UploadPanel
                 storage={storage}
-                onBackHome={() => navigateTo('lobby')}
+                onBackHome={goHome}
                 onTriggerDialogue={triggerDialogue}
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
@@ -457,7 +449,7 @@ export function App() {
                 loading={bundlesLoading}
                 loadingMore={bundlesLoadingMore}
                 errorMessage={bundlesError}
-                onBackHome={() => navigateTo('lobby')}
+                onBackHome={goHome}
                 onTriggerDialogue={triggerDialogue}
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
@@ -472,7 +464,7 @@ export function App() {
                 devices={devices}
                 loading={devicesLoading}
                 errorMessage={devicesError}
-                onBackHome={() => navigateTo('lobby')}
+                onBackHome={goHome}
                 onTriggerDialogue={triggerDialogue}
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
@@ -485,9 +477,9 @@ export function App() {
             )}
           </div>
         </main>
-      )}
+      </div>
 
-      {activeView !== 'lobby' && activeView !== 'direct' && (
+      {isMobile && activeView !== 'lobby' && !isDirect && (
         <MobilePortraitDock dialogue={dialogue} onTapCharacter={tapAmbient} />
       )}
     </div>
