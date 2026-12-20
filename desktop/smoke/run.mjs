@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const [oldPackage, newPackage, signatureFile, outDir] = process.argv.slice(2).map((p) => path.resolve(p));
 const isMac = process.platform === 'darwin';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const APP = isMac
+let APP = isMac
   ? path.join(os.homedir(), 'Applications/ArielDrop.app/Contents/MacOS/ArielDrop')
   : path.join(process.env.LOCALAPPDATA ?? '', 'ArielDrop', 'ArielDrop.exe');
 const SAVED = path.join(os.homedir(), 'Downloads', 'ArielDrop');
@@ -134,6 +134,34 @@ function install(file) {
 
 const launch = (...args) => spawn(APP, args, { detached: true, stdio: 'ignore' }).unref();
 
+const powershell = (script) =>
+  execFileSync('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`]).toString().trim();
+let lastTask = 0;
+/** Starts a Windows program without the administrator rights that this script has. */
+function startAsUser(file, args = '') {
+  lastTask += 1;
+  const task = `ariel-smoke-${lastTask}`;
+  const quoted = (value) => `'${value.replaceAll("'", "''")}'`;
+  powershell(`
+    $action = New-ScheduledTaskAction -Execute ${quoted(file)} ${args && `-Argument ${quoted(args)}`};
+    $user = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited;
+    $null = Register-ScheduledTask -TaskName ${task} -Action $action -Principal $user -Force;
+    Start-ScheduledTask -TaskName ${task}`);
+  return task;
+}
+/** Runs a Windows program like `startAsUser` and returns its exit code. */
+async function runAsUser(file, args) {
+  const task = startAsUser(file, args);
+  await sleep(1000);
+  return until(`the end of ${path.basename(file)}`, () => {
+    const [state, code] = powershell(
+      `(Get-ScheduledTask ${task}).State; (Get-ScheduledTaskInfo ${task}).LastTaskResult`,
+    ).split(/\s+/);
+    const notStarted = code === '267011';
+    return state === 'Ready' && !notStarted && { code: Number(code) };
+  }, 120);
+}
+
 async function startBackend() {
   const child = spawn(
     process.execPath,
@@ -160,6 +188,46 @@ async function main() {
     const sent = await api('/api/v1/direct-transfers', { method: 'POST', body: form });
     assert.equal(sent.transfer?.status, 'PENDING', JSON.stringify(sent));
   };
+  const register = async () => {
+    await fill('서버 주소', backend.external);
+    await clickText('기기 등록');
+    await until('the registration', async () => (await state()).status === 'PENDING');
+    const [device] = (await api('/api/v1/admin/devices')).items;
+    assert.equal(device.model, (await state()).osName);
+    await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
+    await until('the approval', async () => (await state()).status === 'APPROVED');
+  };
+  const publishNewVersion = () => {
+    const releases = path.join(WORK, 'server/releases/desktop');
+    fs.mkdirSync(releases, { recursive: true });
+    const fileName = isMac ? 'new.app.tar.gz' : 'new-setup.exe';
+    fs.copyFileSync(newPackage, path.join(releases, fileName));
+    const content = fs.readFileSync(newPackage);
+    const platform = {
+      fileName,
+      sha256: sha256(content),
+      size: content.length,
+      signature: fs.readFileSync(signatureFile, 'utf8').trim(),
+    };
+    fs.writeFileSync(
+      path.join(releases, 'latest.json'),
+      JSON.stringify({
+        version: process.env.NEW_VERSION,
+        changelog: '흐름 시험',
+        publishedAt: Date.now(),
+        platforms: { [isMac ? 'darwin-aarch64' : 'windows-x86_64']: platform },
+      }),
+    );
+  };
+  const installUpdate = async () => {
+    await clickText('지금 업데이트');
+    await until('the download', async () => (await state()).update.phase === 'ready');
+    await clickText('설치하기');
+    return until('the new version', async () => {
+      const now = await state();
+      return now.appVersion === process.env.NEW_VERSION && now;
+    }, 180);
+  };
   const waitingOnServer = async () => (await api('/api/v1/direct-transfers/storage')).pendingCount;
   const saved = (name) => path.join(SAVED, name);
   const picture = fs.readFileSync(path.join(HERE, '../src-tauri/icons/128x128.png'));
@@ -181,13 +249,7 @@ async function main() {
   });
 
   await step('register and get approved', async () => {
-    await fill('서버 주소', backend.external);
-    await clickText('기기 등록');
-    await until('the registration', async () => (await state()).status === 'PENDING');
-    const [device] = (await api('/api/v1/admin/devices')).items;
-    assert.equal(device.model, (await state()).osName);
-    await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
-    await until('the approval', async () => (await state()).status === 'APPROVED');
+    await register();
     await click('[data-testid=panel-back-home-btn]');
     await until('the lobby', async () => (await text()).includes('연결됨'));
     await sleep(1500);
@@ -263,38 +325,13 @@ async function main() {
   });
 
   await step('update to the new version', async () => {
-    const releases = path.join(WORK, 'server/releases/desktop');
-    fs.mkdirSync(releases, { recursive: true });
-    const fileName = isMac ? 'new.app.tar.gz' : 'new-setup.exe';
-    fs.copyFileSync(newPackage, path.join(releases, fileName));
-    const content = fs.readFileSync(newPackage);
-    const platform = {
-      fileName,
-      sha256: sha256(content),
-      size: content.length,
-      signature: fs.readFileSync(signatureFile, 'utf8').trim(),
-    };
-    fs.writeFileSync(
-      path.join(releases, 'latest.json'),
-      JSON.stringify({
-        version: process.env.NEW_VERSION,
-        changelog: '흐름 시험',
-        publishedAt: Date.now(),
-        platforms: { [isMac ? 'darwin-aarch64' : 'windows-x86_64']: platform },
-      }),
-    );
+    publishNewVersion();
     launch();
     await home();
     await click('[data-testid=pc-nav-settings]');
     await until('the offer', async () => (await state()).update.release?.version === process.env.NEW_VERSION);
     screenshot('8-update');
-    await clickText('지금 업데이트');
-    await until('the download', async () => (await state()).update.phase === 'ready');
-    await clickText('설치하기');
-    const after = await until('the new version', async () => {
-      const now = await state();
-      return now.appVersion === process.env.NEW_VERSION && now;
-    }, 180);
+    const after = await installUpdate();
     assert.equal(after.status, 'APPROVED');
     assert.equal(after.autoReceive, true);
     await until('its window', async () => (await command('smoke_window')).visible);
@@ -309,6 +346,124 @@ async function main() {
     await api(`/api/v1/admin/devices/${device.id}`, { method: 'DELETE' });
     await until('the missing registration', async () => (await state()).status === 'UNREGISTERED');
   });
+
+  if (!isMac) {
+    const folder = path.join(process.env.ProgramFiles, 'ArielDrop');
+    const acl = (target) => execFileSync('icacls', [target]).toString();
+    const closeApp = async () => {
+      try {
+        execFileSync('taskkill', ['/F', '/T', '/IM', 'ArielDrop.exe'], { stdio: 'ignore' });
+      } catch {
+        // It was not running.
+      }
+      await sleep(2000);
+    };
+    const forgetApp = async () => {
+      await closeApp();
+      for (const root of [process.env.LOCALAPPDATA, process.env.APPDATA]) {
+        fs.rmSync(path.join(root, 'com.arieldrop.desktop'), { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+      }
+    };
+    const uac = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+
+    /** Lets questions for an administrator wait for an answer while `run` runs. Otherwise they get a yes. */
+    const askingAdministrator = async (run) => {
+      const answer = powershell(`(Get-ItemProperty '${uac}').ConsentPromptBehaviorAdmin`);
+      powershell(`Set-ItemProperty '${uac}' ConsentPromptBehaviorAdmin 2`);
+      try {
+        return await run();
+      } finally {
+        powershell(`Set-ItemProperty '${uac}' ConsentPromptBehaviorAdmin ${answer}`);
+      }
+    };
+    const registerAndFindUpdate = async () => {
+      APP = path.join(folder, 'ArielDrop.exe');
+      startAsUser(APP);
+      await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'));
+      await register();
+      startAsUser(APP); // Brings the running app back, which looks for an update then.
+      await home();
+      await click('[data-testid=pc-nav-settings]');
+      await until('the offer', async () => (await state()).update.release?.version === process.env.NEW_VERSION);
+    };
+    const installedVersion = () => powershell(`(Get-Item '${APP}').VersionInfo.ProductVersion`);
+    const userMayChange = new RegExp(`${process.env.USERNAME}:\\(OI\\)\\(CI\\)\\(M\\)`, 'i');
+
+    await step('install into the default folder without asking for an administrator', async () => {
+      await forgetApp();
+      const usual = path.join(process.env.LOCALAPPDATA, 'ArielDrop');
+      const { code } = await askingAdministrator(() => runAsUser(oldPackage, `/S /D=${usual}`));
+      assert.equal(code, 0);
+    });
+
+    await step('install into Program Files without administrator rights', async () => {
+      console.log(`  ${powershell(`Get-ItemProperty '${uac}' | Format-List EnableLUA, ConsentPromptBehaviorAdmin | Out-String`)}`);
+      const probe = path.join(process.env.ProgramFiles, 'ariel-probe');
+      await runAsUser('cmd.exe', `/c mkdir "${probe}"`);
+      assert.ok(!fs.existsSync(probe), 'the test must run without administrator rights');
+
+      const before = acl(process.env.ProgramFiles);
+      const { code } = await runAsUser(oldPackage, `/S /D=${folder}`);
+      assert.equal(code, 0);
+      assert.ok(fs.existsSync(path.join(folder, 'ArielDrop.exe')));
+      assert.match(acl(folder), userMayChange);
+      assert.equal(acl(process.env.ProgramFiles), before);
+    });
+
+    await step('update in Program Files without asking for an administrator', async () => {
+      await registerAndFindUpdate();
+      await askingAdministrator(installUpdate);
+      assert.ok(installedVersion().startsWith(process.env.NEW_VERSION));
+      screenshot('10-program-files');
+    });
+
+    await step('update an app that an administrator installed into Program Files', async () => {
+      await forgetApp();
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+      powershell(`Start-Process -Wait '${oldPackage}' '/S /D=${folder}'`);
+      assert.doesNotMatch(acl(folder), userMayChange);
+      await registerAndFindUpdate();
+
+      // Refused: the installer says so and brings the old version back.
+      await askingAdministrator(async () => {
+        await clickText('지금 업데이트');
+        await until('the download', async () => (await state()).update.phase === 'ready');
+        await clickText('설치하기');
+        const running = (name) => powershell(`@(Get-Process ${name} -ErrorAction SilentlyContinue).Count`) !== '0';
+        await until('the question for an administrator', () => running('consent'));
+        assert.ok(!running('ArielDrop'));
+        execFileSync('taskkill', ['/F', '/IM', 'consent.exe']);
+        await sleep(3000);
+        screenshot('11-refused');
+        await until('the old version', () => {
+          powershell(`$shell = New-Object -ComObject WScript.Shell;
+            if ($shell.AppActivate('ArielDrop 설치')) { Start-Sleep -Milliseconds 300; $shell.SendKeys('{ENTER}') }`);
+          return running('ArielDrop');
+        });
+        assert.equal((await until('its page', state)).appVersion, '0.0.1');
+      });
+
+      // Allowed once.
+      await home();
+      await click('[data-testid=pc-nav-settings]');
+      await until('the offer', async () => (await state()).update.release?.version === process.env.NEW_VERSION);
+      await installUpdate();
+      assert.ok(installedVersion().startsWith(process.env.NEW_VERSION));
+      assert.match(acl(folder), userMayChange);
+    });
+
+    await step('leave a folder with other files alone', async () => {
+      await closeApp();
+      const other = path.join(process.env.ProgramFiles, 'ariel-other');
+      fs.mkdirSync(other, { recursive: true });
+      fs.writeFileSync(path.join(other, 'keep.txt'), 'keep');
+      const before = acl(other);
+      const { code } = await runAsUser(oldPackage, `/S /D=${other}`);
+      assert.equal(code, 2);
+      assert.equal(acl(other), before);
+      assert.deepEqual(fs.readdirSync(other), ['keep.txt']);
+    });
+  }
   backend.child.kill();
   if (failures.length > 0) throw new Error(`failed: ${failures.join(', ')}`);
   console.log('all steps passed');
