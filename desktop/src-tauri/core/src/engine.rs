@@ -6,12 +6,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures_util::StreamExt;
 use reqwest::Method;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -58,9 +58,64 @@ pub trait EngineHost: Send + Sync + 'static {
     fn receive_failed(&self, reason: &str);
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct SavedFile {
+/// A shared file, or a whole bundle as ZIP, to download.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadItem {
+    pub path: String,
     pub name: String,
+    /// None when only the server finds out while it sends, like for a ZIP.
+    pub size: Option<u64>,
+}
+
+/// Where the user wants a download.
+#[derive(Debug, Clone)]
+pub enum DownloadTarget {
+    /// One item under exactly this name.
+    File { path: PathBuf, replaced: Option<names::Stamp> },
+    /// Every item under its own name.
+    Folder(PathBuf),
+}
+
+impl DownloadTarget {
+    /// The answer to a dialog that opened at `asked` and asks before it takes the name of a file.
+    pub fn file(path: PathBuf, asked: SystemTime) -> Self {
+        let replaced = names::agreed(&path, asked);
+        Self::File { path, replaced }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DownloadKind {
+    File,
+    Zip,
+    All,
+}
+
+/// A download the user started, kept after its end to tell where the files are.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Download {
+    id: String,
+    bundle_id: String,
+    kind: DownloadKind,
+    /// Path of the first item on the server.
+    source: String,
+    name: String,
+    file_count: usize,
+    running: bool,
+    moved: u64,
+    /// 0 while unknown.
+    total: u64,
+    saved_count: usize,
+    failed_count: usize,
+    /// Where the files are, for the user to read.
+    location: Option<String>,
+    error: Option<String>,
+    #[serde(skip)]
+    saved: Option<PathBuf>,
+    #[serde(skip)]
+    token: CancellationToken,
 }
 
 pub struct ImageData {
@@ -114,6 +169,7 @@ struct Inner {
     syncing_auto_receive: bool,
     update: UpdateState,
     jobs: BTreeMap<String, CancellationToken>,
+    downloads: Vec<Download>,
 }
 
 pub struct Engine {
@@ -160,6 +216,7 @@ impl Engine {
                 syncing_auto_receive: false,
                 update: UpdateState::NONE,
                 jobs: BTreeMap::new(),
+                downloads: Vec::new(),
             }),
             wake: Notify::new(),
             disconnect: Notify::new(),
@@ -218,6 +275,7 @@ impl Engine {
             "pendingKnown": inner.pending_known,
             "receiving": inner.receiving,
             "update": inner.update,
+            "downloads": inner.downloads,
         })
     }
 
@@ -233,10 +291,12 @@ impl Engine {
         self.config.downloads_dir.join("ArielDrop")
     }
 
-    /// `Downloads / ArielDrop`, leaving out the home folder.
     fn folder_label(&self, chosen: Option<&Path>) -> String {
-        let default = self.default_folder();
-        let folder = chosen.unwrap_or(&default);
+        chosen.map_or_else(|| self.path_label(&self.default_folder()), |folder| self.path_label(folder))
+    }
+
+    /// `Downloads / ArielDrop`, leaving out the home folder.
+    fn path_label(&self, folder: &Path) -> String {
         let shown = folder.strip_prefix(&self.config.home_dir).unwrap_or(folder);
         let parts: Vec<_> = shown
             .components()
@@ -589,29 +649,161 @@ impl Engine {
         self.cancelable(job, work).await
     }
 
-    /// Saves a shared file, or a whole bundle as ZIP, into the ArielDrop folder in Downloads.
-    pub async fn download(self: &Arc<Self>, path: &str, name: &str) -> Result<SavedFile> {
-        if !matches!(segments(path).as_slice(), ["files", _, "download"] | ["bundles", _, "archive"]) {
-            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
-        }
-        let folder = receive::ready_folder(None, self.default_folder()).await?;
-        let partial = folder.join(format!(".arieldrop-{}.part", uuid::Uuid::new_v4()));
-        let result = self
-            .call(|s| {
-                let partial = &partial;
-                async move { s.download(path, partial, Arc::new(|_, _| {})).await }
-            })
-            .await;
-        let saved = result.and_then(|_| names::place(&partial, &folder, name, |_| Ok(())));
-        match saved {
-            Ok(target) => {
-                Ok(SavedFile { name: target.file_name().unwrap_or_default().to_string_lossy().into_owned() })
+    // ---- downloads ----
+
+    /// The folder to offer for a download: the last one, or the ArielDrop folder in Downloads.
+    pub fn download_folder(&self) -> PathBuf {
+        let last = self.lock().saved.download_folder.clone();
+        last.filter(|folder| folder.is_dir()).unwrap_or_else(|| {
+            let default = self.default_folder();
+            // Without it the dialog still opens, just somewhere else.
+            let _ = std::fs::create_dir_all(&default);
+            default
+        })
+    }
+
+    /// Downloads into the place the user chose, in the background and whatever screen is open.
+    /// The state tells how it goes.
+    pub fn start_download(
+        self: &Arc<Self>,
+        bundle_id: &str,
+        items: Vec<DownloadItem>,
+        target: DownloadTarget,
+    ) -> Result<String> {
+        let is_zip =
+            |item: &DownloadItem| matches!(segments(&item.path).as_slice(), ["bundles", _, "archive"]);
+        let is_file =
+            |item: &DownloadItem| matches!(segments(&item.path).as_slice(), ["files", _, "download"]);
+        let refused = || ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다");
+        let first = items.first().ok_or_else(refused)?;
+        let (kind, folder, name) = match &target {
+            DownloadTarget::File { path, .. } if items.len() == 1 => {
+                let name = path.file_name().ok_or_else(refused)?.to_string_lossy().into_owned();
+                let kind = if is_zip(first) { DownloadKind::Zip } else { DownloadKind::File };
+                (kind, path.parent().ok_or_else(refused)?.to_owned(), name)
             }
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&partial).await;
-                Err(error)
+            DownloadTarget::File { .. } => return Err(refused()),
+            DownloadTarget::Folder(folder) => (DownloadKind::All, folder.clone(), first.name.clone()),
+        };
+        if !items.iter().all(|item| is_file(item) || is_zip(item)) {
+            return Err(refused());
+        }
+        let download = Download {
+            id: uuid::Uuid::new_v4().to_string(),
+            bundle_id: bundle_id.to_owned(),
+            kind,
+            source: first.path.clone(),
+            name,
+            file_count: items.len(),
+            running: true,
+            moved: 0,
+            total: items.iter().map(|item| item.size).sum::<Option<u64>>().unwrap_or(0),
+            saved_count: 0,
+            failed_count: 0,
+            location: None,
+            error: None,
+            saved: None,
+            token: CancellationToken::new(),
+        };
+        let (id, token) = (download.id.clone(), download.token.clone());
+        self.change(|inner| {
+            inner.saved.download_folder = Some(folder.clone());
+            inner.downloads.retain(|other| other.running || other.bundle_id != bundle_id);
+            inner.downloads.push(download);
+        });
+        let (engine, started) = (self.clone(), id.clone());
+        tokio::spawn(async move { engine.run_download(&started, items, &folder, target, token).await });
+        Ok(id)
+    }
+
+    async fn run_download(
+        self: &Arc<Self>,
+        id: &str,
+        items: Vec<DownloadItem>,
+        folder: &Path,
+        target: DownloadTarget,
+        token: CancellationToken,
+    ) {
+        let mut before = 0;
+        for item in &items {
+            let partial = folder.join(format!(".arieldrop-{}.part", uuid::Uuid::new_v4()));
+            self.change(|inner| inner.saved.partial_downloads.insert(partial.clone()));
+            let report: OnProgress = {
+                let (engine, id) = (self.clone(), id.to_owned());
+                Arc::new(move |moved, _| engine.show_download(&id, |shown| shown.moved = before + moved))
+            };
+            let work = async {
+                let (_, size) = self
+                    .call(|s| {
+                        let (partial, report) = (&partial, report.clone());
+                        async move { s.download(&item.path, partial, report).await }
+                    })
+                    .await?;
+                let path = match &target {
+                    DownloadTarget::File { path, replaced } => names::place_at(&partial, path, *replaced)?,
+                    DownloadTarget::Folder(_) => {
+                        names::place_new(&partial, folder, &names::sanitize(&item.name))?
+                    }
+                };
+                Ok::<_, ArielError>((path, size))
+            };
+            let result = tokio::select! {
+                biased;
+                () = token.cancelled() => None,
+                result = work => Some(result),
+            };
+            if matches!(result, Some(Ok(_))) || is_cleared(&partial) {
+                self.change(|inner| inner.saved.partial_downloads.remove(&partial));
+            }
+            let Some(result) = result else { break };
+            before += item.size.unwrap_or_else(|| result.as_ref().map_or(0, |(_, size)| *size));
+            self.show_download(id, |shown| shown.moved = before);
+            match result {
+                Ok((path, _)) => self.show_download(id, |shown| {
+                    shown.saved_count += 1;
+                    shown.saved.get_or_insert(path);
+                }),
+                // The other files may still arrive.
+                Err(error) => self.show_download(id, |shown| {
+                    shown.failed_count += 1;
+                    shown.error = Some(error.message);
+                }),
             }
         }
+        self.show(|inner| {
+            // A canceled download without any file leaves nothing to tell.
+            inner.downloads.retain(|shown| shown.id != id || shown.saved_count + shown.failed_count > 0);
+            let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) else { return };
+            shown.running = false;
+            shown.location = shown.saved.as_deref().map(|path| match shown.kind {
+                DownloadKind::All => self.path_label(folder),
+                _ => self.path_label(path),
+            });
+            if let (Some(path), DownloadKind::File | DownloadKind::Zip) = (&shown.saved, shown.kind) {
+                // It got a number when the name was taken meanwhile.
+                shown.name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            }
+        });
+    }
+
+    fn show_download(&self, id: &str, edit: impl FnOnce(&mut Download)) {
+        self.show(|inner| {
+            if let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) {
+                edit(shown);
+            }
+        });
+    }
+
+    /// Files that a download of several already saved stay.
+    pub fn cancel_download(&self, id: &str) {
+        if let Some(download) = self.lock().downloads.iter().find(|download| download.id == id) {
+            download.token.cancel();
+        }
+    }
+
+    /// The first file that a download saved.
+    pub fn downloaded_file(&self, id: &str) -> Option<PathBuf> {
+        self.lock().downloads.iter().find(|download| download.id == id)?.saved.clone()
     }
 
     // ---- receiving ----
@@ -962,6 +1154,11 @@ impl Engine {
 
     /// Clears downloads that a crash cut off. Files waiting for their final name stay.
     fn remove_partial_files(&self) {
+        let cut_off = self.lock().saved.partial_downloads.clone();
+        if !cut_off.is_empty() {
+            let gone: Vec<_> = cut_off.into_iter().filter(|path| is_cleared(path)).collect();
+            self.change(|inner| inner.saved.partial_downloads.retain(|path| !gone.contains(path)));
+        }
         let (chosen, kept) = {
             let inner = self.lock();
             let receipts = inner.saved.receipts.values().flat_map(BTreeMap::values);
@@ -1024,6 +1221,16 @@ impl Ledger for Engine {
 
     fn clear(&self, transfer_id: &str) {
         self.change(|inner| inner.saved.receipts.remove(transfer_id));
+    }
+}
+
+/// Removes an unfinished download. False while its drive is out, so that it has to be tried again.
+fn is_cleared(partial: &Path) -> bool {
+    match std::fs::remove_file(partial) {
+        Ok(()) => true,
+        Err(error) => {
+            error.kind() == std::io::ErrorKind::NotFound && partial.parent().is_some_and(Path::is_dir)
+        }
     }
 }
 

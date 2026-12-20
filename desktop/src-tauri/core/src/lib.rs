@@ -12,7 +12,8 @@ mod store;
 mod update;
 
 pub use client::UploadFile;
-pub use engine::{Engine, EngineConfig, EngineHost, ImageData, SavedFile};
+pub use engine::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, ImageData};
 pub use error::{ArielError, Result};
+pub use names::sanitize as sanitize_name;
 pub use receive::Transfer;
 pub use update::DesktopRelease;

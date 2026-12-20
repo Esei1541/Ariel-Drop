@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -44,6 +44,10 @@ pub struct Saved {
     pub auto_receive: bool,
     /// None means the ArielDrop folder in Downloads.
     pub save_folder: Option<PathBuf>,
+    /// Where the last shared file was downloaded to.
+    pub download_folder: Option<PathBuf>,
+    /// Unfinished downloads of shared files, which a crash leaves behind in any folder.
+    pub partial_downloads: BTreeSet<PathBuf>,
     /// Files already saved of transfers the server still holds, by transfer and file id.
     pub receipts: BTreeMap<String, BTreeMap<String, SavedReceipt>>,
 }

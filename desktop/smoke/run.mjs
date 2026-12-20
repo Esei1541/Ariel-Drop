@@ -167,6 +167,56 @@ const asUser = (file, args, wait) =>
 const runAsUser = (file, args) => asUser(file, args, true);
 const startAsUser = (file) => asUser(file, '', false);
 
+function pressMacKey(code) {
+  const script = `tell application "System Events"
+    set frontmost of process "ArielDrop" to true
+    key code ${code}
+  end tell`;
+  execFileSync('osascript', ['-e', script], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 20_000 });
+}
+
+let macKeysWork;
+/** Whether macOS lets this script press keys in the app. */
+function canPressMacKeys() {
+  if (macKeysWork === undefined) {
+    try {
+      pressMacKey(63); // The fn key does nothing by itself.
+      macKeysWork = true;
+    } catch (err) {
+      macKeysWork = false;
+      console.log(`  (no keys on this system, so the dialogs are skipped: ${err.message})`);
+    }
+  }
+  return macKeysWork;
+}
+
+/**
+ * Presses a button that asks where to save and answers the dialog. `place` is the file or folder to choose,
+ * or null to close it. Returns what was chosen: on macOS a script only takes what the dialog offers.
+ */
+async function choosePlace(press, { place, offered, shot }) {
+  const skipped = isMac && !canPressMacKeys();
+  if (skipped) await command('smoke_answer', { folder: place && SAVED });
+  await press();
+  await sleep(3000);
+  if (skipped) return offered;
+  screenshot(shot);
+  if (isMac) {
+    pressMacKey(place === null ? 53 : 36); // Escape or Return
+    return offered;
+  }
+  const answer = () =>
+    powershell(
+      `[Smoke]::AnswerDialog((Get-Process ArielDrop | Select-Object -First 1).Id, ${quoted(place ?? '')}, $${place !== null})`,
+    );
+  console.log(`  dialog: ${await until('the dialog', answer)}`);
+  await until('the closed dialog', async () => {
+    await sleep(1000);
+    return answer() === '';
+  });
+  return place;
+}
+
 async function startBackend() {
   const child = spawn(
     process.execPath,
@@ -275,14 +325,61 @@ async function main() {
     assert.deepEqual(hashes, { '여행 사진.png': sha256(picture), '큰 파일.bin': sha256(big) });
   });
 
-  await step('download into the ArielDrop folder', async () => {
+  let chosen = path.join(WORK, '고른 곳');
+  const downloads = async () => (await state()).downloads;
+  const finishedDownload = (kind) =>
+    until('the end of the download', async () => {
+      const last = (await downloads()).at(-1);
+      return last?.kind === kind && !last.running && last;
+    });
+
+  await step('ask where to save a file and tell where it is', async () => {
+    fs.mkdirSync(chosen);
+    chosen = fs.realpathSync.native(chosen); // The folder of temporary files may have a short name.
     await home();
     await click('[data-testid=pc-nav-download]');
     await loaded('여행 사진.png');
     screenshot('4-download');
-    await clickText('한 번에 다운로드');
-    await until('both files', () => fs.existsSync(saved('큰 파일.bin')) && fs.existsSync(saved('여행 사진.png')));
-    assert.equal(sha256(fs.readFileSync(saved('큰 파일.bin'))), sha256(big));
+    const file = await choosePlace(() => click('[aria-label="여행 사진.png 다운로드"]'), {
+      place: path.join(chosen, '내 사진.png'),
+      offered: saved('여행 사진.png'),
+      shot: '4a-save-dialog',
+    });
+    const done = await finishedDownload('file');
+    assert.equal(done.error, null);
+    assert.equal(sha256(fs.readFileSync(file)), sha256(picture));
+    assert.ok(done.location.endsWith(path.basename(file)), done.location);
+    await until('the place on the screen', async () => (await text()).includes(done.location));
+    screenshot('4b-saved');
+  });
+
+  await step('download nothing when the dialog is closed', async () => {
+    const before = JSON.stringify(await downloads());
+    await choosePlace(() => clickText('ZIP으로 다운로드'), { place: null, offered: null, shot: '4c-zip-dialog' });
+    await sleep(2000);
+    assert.equal(JSON.stringify(await downloads()), before);
+  });
+
+  await step('save all files into one folder and open it', async () => {
+    const folder = await choosePlace(() => clickText('한 번에 다운로드'), {
+      place: chosen,
+      offered: SAVED,
+      shot: '4d-folder-dialog',
+    });
+    const done = await finishedDownload('all');
+    assert.deepEqual([done.savedCount, done.failedCount], [2, 0]);
+    assert.equal(sha256(fs.readFileSync(path.join(folder, '큰 파일.bin'))), sha256(big));
+    assert.ok(!fs.readdirSync(folder).some((name) => name.endsWith('.part')));
+    await clickText('폴더 열기');
+    if (!isMac) {
+      const selected = `@((New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Document.SelectedItems() } | ForEach-Object Path)`;
+      const file = quoted(path.join(folder, '여행 사진.png'));
+      await until('the file selected in Explorer', () => powershell(`${selected} -contains ${file}`) === 'True');
+    }
+    await sleep(2000);
+    screenshot('4e-folder');
+    assert.ok(!(await text()).includes('저장한 파일을 찾을 수 없습니다'));
+    launch(); // Brings the app back to the front.
   });
 
   await step('receive a direct transfer after asking', async () => {

@@ -1,7 +1,7 @@
 //! Drives the real app from the workflow: runs each script put into the `ariel-smoke` folder of the
 //! temporary files in the page and writes its result next to it. Only compiled with `smoke`.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -47,6 +47,19 @@ pub fn smoke_report(id: String, value: Value) {
 pub fn smoke_drop(app: AppHandle, paths: Vec<PathBuf>) {
     let files = register_files(&app, paths);
     let _ = app.emit_to("main", "files-dropped", json!(files));
+}
+
+/// Answer to the next question for a place to save, on systems that do not let a script press its buttons.
+static ANSWER: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+pub fn next_answer() -> Option<Option<PathBuf>> {
+    ANSWER.lock().unwrap().take()
+}
+
+/// `folder` is the chosen folder, or nothing to close the dialog.
+#[tauri::command]
+pub fn smoke_answer(folder: Option<PathBuf>) {
+    *ANSWER.lock().unwrap() = Some(folder);
 }
 
 /// Closes the window the way its close button does.

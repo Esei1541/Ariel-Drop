@@ -1,4 +1,4 @@
-# Runs programs as another account and reads message boxes, for run.mjs.
+# Runs programs as another account, reads message boxes and answers file dialogs, for run.mjs.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -23,6 +23,11 @@ public static class Smoke {
   [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr process, out int code);
   [DllImport("user32")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr data);
+  [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr window);
+  [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
   [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
   [DllImport("user32", CharSet = CharSet.Unicode)]
   static extern IntPtr SendMessageTimeoutW(IntPtr window, int message, IntPtr size, StringBuilder text, int flags, int timeout, out IntPtr result);
@@ -40,6 +45,38 @@ public static class Smoke {
     int code;
     GetExitCodeProcess(info.process, out code);
     return code;
+  }
+
+  // Answers the file dialog of the process: types `path`, unless it is empty, and presses OK, or Cancel.
+  // Returns the title of the dialog, or nothing if there is none yet.
+  public static string AnswerDialog(int process, string path, bool accept) {
+    string title = "";
+    EnumWindows((window, _) => {
+      int owner;
+      GetWindowThreadProcessId(window, out owner);
+      var name = new StringBuilder(256);
+      GetClassNameW(window, name, name.Capacity);
+      if (owner != process || name.ToString() != "#32770" || !IsWindowVisible(window)) return true;
+      var edit = IntPtr.Zero;
+      EnumChildWindows(window, (child, __) => {
+        GetClassNameW(child, name, name.Capacity);
+        if (name.ToString() != "Edit" || !IsWindowVisible(child)) return true;
+        if (edit == IntPtr.Zero) edit = child;
+        int id = GetDlgCtrlID(child);
+        if (id != 1001 && id != 1148 && id != 1152) return true; // Names of files and of folders
+        edit = child;
+        return false;
+      }, IntPtr.Zero);
+      if (edit == IntPtr.Zero) return true;
+      GetWindowTextW(window, name, name.Capacity);
+      title = name.ToString();
+      IntPtr result;
+      if (path != "") SendMessageTimeoutW(edit, 0x000C, IntPtr.Zero, new StringBuilder(path), 2, 5000, out result); // WM_SETTEXT
+      int button = accept ? 1 : 2;
+      PostMessageW(window, 0x0111, (IntPtr)button, GetDlgItem(window, button)); // WM_COMMAND
+      return false;
+    }, IntPtr.Zero);
+    return title;
   }
 
   // Closes the message box that contains `part` and returns its text, or nothing if there is none.

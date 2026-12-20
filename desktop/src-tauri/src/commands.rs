@@ -5,12 +5,13 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
+    time::SystemTime,
 };
 
-use ariel_core::{ArielError, Engine, Result, SavedFile, UploadFile};
+use ariel_core::{sanitize_name, ArielError, DownloadItem, DownloadTarget, Engine, Result, UploadFile};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{ipc::Invoke, AppHandle, Manager, State, Wry};
+use tauri::{ipc::Invoke, AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -169,9 +170,56 @@ fn cancel_job(engine: App<'_>, job: String) {
     engine.cancel(&job);
 }
 
+/// Asks where to save, for several files for one folder, and starts the download. Returns its id, or
+/// None when the user closed the dialog.
 #[tauri::command]
-async fn download(engine: App<'_>, path: String, name: String) -> Result<SavedFile> {
-    engine.download(&path, &name).await
+async fn download(
+    window: WebviewWindow,
+    engine: App<'_>,
+    bundle: String,
+    files: Vec<DownloadItem>,
+    all: bool,
+) -> Result<Option<String>> {
+    let Some(first) = files.first() else { return Ok(None) };
+    let name = sanitize_name(&first.name);
+    let folder = engine.download_folder();
+    let dialog = window.dialog().file().set_parent(&window).set_directory(&folder);
+    let ask = move || {
+        #[cfg(feature = "smoke")]
+        if let Some(answer) = crate::smoke::next_answer() {
+            return answer.map(|chosen| if all { chosen } else { chosen.join(&name) });
+        }
+        let chosen =
+            if all { dialog.blocking_pick_folder() } else { dialog.set_file_name(name).blocking_save_file() };
+        chosen.and_then(|path| path.into_path().ok())
+    };
+    let asked = SystemTime::now();
+    let Some(path) = tauri::async_runtime::spawn_blocking(ask).await.map_err(failed)? else {
+        return Ok(None);
+    };
+    let target = if all { DownloadTarget::Folder(path) } else { DownloadTarget::file(path, asked) };
+    engine.start_download(&bundle, files, target).map(Some)
+}
+
+#[tauri::command]
+fn cancel_download(engine: App<'_>, id: String) {
+    engine.cancel_download(&id);
+}
+
+/// Opens the folder of a download with its file selected.
+#[tauri::command]
+async fn show_download(engine: App<'_>, id: String) -> Result<()> {
+    let missing = || ArielError::local("FILE_MISSING", "저장한 파일을 찾을 수 없습니다");
+    let file = engine.downloaded_file(&id).ok_or_else(missing)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if file.exists() {
+            return system::show_in_folder(&file).map_err(failed);
+        }
+        let folder = file.parent().filter(|folder| folder.is_dir()).ok_or_else(missing)?;
+        system::open_folder(folder).map_err(failed)
+    })
+    .await
+    .map_err(failed)?
 }
 
 #[tauri::command]
@@ -262,6 +310,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         send_direct,
         cancel_job,
         download,
+        cancel_download,
+        show_download,
         set_auto_receive,
         set_launch_at_startup,
         pick_save_folder,
@@ -274,6 +324,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_report,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_drop,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_answer,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_close,
         #[cfg(feature = "smoke")]

@@ -15,6 +15,25 @@ export interface DesktopUpdate {
   error: string | null;
 }
 
+/** A download of shared files. It goes on whatever screen is open and stays listed after its end. */
+export interface DesktopDownload {
+  id: string;
+  bundleId: string;
+  kind: 'file' | 'zip' | 'all';
+  /** Address of the file, for several files of the first one. */
+  source: string;
+  name: string;
+  fileCount: number;
+  running: boolean;
+  moved: number;
+  /** 0 while unknown, as for a ZIP. */
+  total: number;
+  savedCount: number;
+  failedCount: number;
+  location: string | null;
+  error: string | null;
+}
+
 export interface DesktopState {
   appVersion: string;
   serverUrl: string;
@@ -33,6 +52,7 @@ export interface DesktopState {
   pendingKnown: boolean;
   receiving: { transferId: string; moved: number; total: number } | null;
   update: DesktopUpdate;
+  downloads: DesktopDownload[];
 }
 
 /** What a failed command rejects with. `status` is 0 when no server answered. */
@@ -119,6 +139,25 @@ async function runJob<T>(
   }
 }
 
+let placeDialogs = 0;
+/** Whether the user is choosing where to save, or just did. */
+export const isChoosingPlace = () => placeDialogs > 0;
+
+/** Asks where to save and starts the download. False when the user closed the dialog. */
+async function download(
+  bundleId: string,
+  files: { path: string; name: string; size: number | null }[],
+  all: boolean,
+): Promise<boolean> {
+  placeDialogs += 1;
+  try {
+    return (await invoke<string | null>('download', { bundle: bundleId, files, all })) !== null;
+  } finally {
+    // The window gets its focus back around the moment the dialog closes.
+    window.setTimeout(() => (placeDialogs -= 1), 500);
+  }
+}
+
 export const desktop = {
   state: () => invoke<DesktopState>('get_state'),
   register: (server: string | null, name: string) => invoke<void>('register', { server, name }),
@@ -137,7 +176,9 @@ export const desktop = {
     input: { target: string; files: (File | DesktopFile)[] },
     options: Parameters<typeof runJob>[3],
   ) => runJob<T>('send_direct', { target: input.target }, input.files, options),
-  download: (path: string, name: string) => invoke<{ name: string }>('download', { path, name }),
+  download,
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
+  showDownload: (id: string) => invoke<void>('show_download', { id }),
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
