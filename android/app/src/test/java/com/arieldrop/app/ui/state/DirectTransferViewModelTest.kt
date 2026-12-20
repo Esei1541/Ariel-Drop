@@ -31,10 +31,13 @@ import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.formatWithKoreanRo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -167,7 +170,7 @@ class DirectTransferViewModelTest {
         vm.onIntent(ArielIntent.RetryDirectTransfer)
         vm.onIntent(ArielIntent.BackToDirectTargetSelect)
         vm.onIntent(ArielIntent.GoHome)
-        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(ScreenRoute.DIRECT_TRANSFER, vm.state.value.route)
         assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
         assertTrue(vm.state.value.directTransfer.isSending)
         assertEquals(listOf(draft), vm.state.value.directTransfer.files)
@@ -177,6 +180,141 @@ class DirectTransferViewModelTest {
         assertEquals("Galaxy Tab S9", vm.state.value.directTransfer.lastTargetName)
         assertEquals(1, vm.state.value.directTransfer.sentFiles.size)
         assertTrue(vm.state.value.directTransfer.files.isEmpty())
+    }
+
+    private class HeldTransfer {
+        val answers = mutableListOf<CompletableDeferred<CreateDirectTransferResponse>>()
+        var cancelled = 0
+
+        suspend fun send(): CreateDirectTransferResponse {
+            val answer = CompletableDeferred<CreateDirectTransferResponse>()
+            answers += answer
+            try {
+                return answer.await()
+            } catch (e: CancellationException) {
+                cancelled++
+                throw e
+            }
+        }
+    }
+
+    private suspend fun TestScope.startSending(
+        transfer: HeldTransfer,
+        incoming: DirectTransferDto? = null,
+        onReject: suspend (String) -> Unit = {},
+    ): ArielViewModel {
+        val prefs = InMemoryPrefs(
+            serverUrl = "https://drop.example.test",
+            reg = StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", DeviceStatus.APPROVED),
+        )
+        val targets = listOf("dev-2", "dev-3").map {
+            DirectTransferTargetDto(it, it, null, directReceiveEnabled = true, hasFcmToken = true)
+        }
+        val backend = FakeDirectBackend(
+            me = approvedDevice(),
+            targets = targets,
+            incoming = incoming,
+            onSend = transfer::send,
+            onReject = onReject,
+        )
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.DirectFilesPicked(listOf(UploadFileDraft("content://test/1", "photo.jpg", "image/jpeg", 100L))))
+        vm.onIntent(ArielIntent.SetDirectStep(2))
+        vm.onIntent(ArielIntent.SelectDirectTarget("dev-3"))
+        vm.onIntent(ArielIntent.SubmitDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(1, transfer.answers.size)
+        return vm
+    }
+
+    @Test
+    fun cancellingATransferOrARetryReturnsToTheDeviceStepWithThePicksKept() = runTest(dispatcher) {
+        val transfer = HeldTransfer()
+        val vm = startSending(transfer)
+        fun assertDeviceStep() = with(vm.state.value.directTransfer) {
+            assertFalse(isSending)
+            assertEquals(DirectTransferPhase.COMPOSE, phase)
+            assertEquals(2, step)
+            assertEquals("dev-3", selectedTargetId)
+            assertEquals(1, files.size)
+            assertEquals(null, errorMessage)
+        }
+
+        vm.onIntent(ArielIntent.CancelDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(1, transfer.cancelled)
+        assertDeviceStep()
+
+        vm.onIntent(ArielIntent.SubmitDirectTransfer)
+        advanceUntilIdle()
+        transfer.answers[1].completeExceptionally(ArielApiException(500, "INTERNAL", "boom"))
+        advanceUntilIdle()
+        assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
+
+        vm.onIntent(ArielIntent.RetryDirectTransfer)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.CancelDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(2, transfer.cancelled)
+        assertDeviceStep()
+    }
+
+    @Test
+    fun resultOfATransferThatEndsBehindAnotherScreenIsShownOnceOnReturn() = runTest(dispatcher) {
+        val transfer = HeldTransfer()
+        val vm = startSending(transfer)
+
+        vm.onIntent(ArielIntent.OpenIncomingDirectTransfer("tr-in-1"))
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.DIRECT_RECEIVE, vm.state.value.route)
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals(ScreenRoute.LOBBY, vm.state.value.route)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        assertTrue(vm.state.value.directTransfer.isSending)
+
+        vm.onIntent(ArielIntent.OpenIncomingDirectTransfer("tr-in-1"))
+        transfer.answers[0].completeExceptionally(ArielApiException(500, "INTERNAL", "boom"))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.GoHome)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
+        assertEquals(1, vm.state.value.directTransfer.files.size)
+
+        vm.onIntent(ArielIntent.GoHome)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(DirectTransferPhase.COMPOSE, vm.state.value.directTransfer.phase)
+        assertTrue(vm.state.value.directTransfer.files.isEmpty())
+    }
+
+    @Test
+    fun incomingTransferThatEndsLaterDoesNotLeaveARunningTransfer() = runTest(dispatcher) {
+        val incoming = DirectTransferDto(
+            id = "tr-in-1",
+            senderName = "Galaxy Tab S9",
+            targetDeviceId = "dev-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 2048L,
+            fileCount = 1,
+            createdAt = 1L,
+            expiresAt = 2L,
+        )
+        val rejected = CompletableDeferred<Unit>()
+        val vm = startSending(HeldTransfer(), incoming) { rejected.await() }
+
+        vm.onIntent(ArielIntent.OpenIncomingDirectTransfer("tr-in-1"))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.RejectIncomingDirectTransfer)
+        vm.onIntent(ArielIntent.GoHome)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        rejected.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(null, vm.state.value.directReceive.transferId)
+        assertEquals(ScreenRoute.DIRECT_TRANSFER, vm.state.value.route)
+        assertTrue(vm.state.value.directTransfer.isSending)
     }
 
     @Test
@@ -396,8 +534,8 @@ class DirectTransferViewModelTest {
         var targets: List<DirectTransferTargetDto> = emptyList(),
         private val incoming: DirectTransferDto? = null,
         private val onUpdatePrefs: (Boolean?) -> Unit = {},
-        private val onSend: () -> CreateDirectTransferResponse = { error("unused") },
-        private val onReject: (String) -> Unit = {},
+        private val onSend: suspend () -> CreateDirectTransferResponse = { error("unused") },
+        private val onReject: suspend (String) -> Unit = {},
     ) : ArielBackendClient {
         override suspend fun registerDevice(serverUrl: String, deviceName: String, model: String?, publicKeyBase64: String) = me
         override suspend fun getDeviceMe(serverUrl: String, deviceId: String) = me

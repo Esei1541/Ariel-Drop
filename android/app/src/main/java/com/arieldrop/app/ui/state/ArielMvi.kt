@@ -46,6 +46,8 @@ data class DirectTransferUiState(
     val selectedTargetId: String? = null,
     val lastTargetName: String? = null,
     val isSending: Boolean = false,
+    /** A transfer ended while another screen was open, so its result is still to be shown. */
+    val hasUnseenResult: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -190,6 +192,7 @@ sealed interface ArielIntent {
     data class SelectDirectTarget(val deviceId: String) : ArielIntent
     data object SubmitDirectTransfer : ArielIntent
     data object RetryDirectTransfer : ArielIntent
+    data object CancelDirectTransfer : ArielIntent
     data object BackToDirectTargetSelect : ArielIntent
     data object FinishDirectTransfer : ArielIntent
 

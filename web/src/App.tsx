@@ -43,6 +43,11 @@ function pathnameForView(view: ActiveView): string {
   return `/${view}`;
 }
 
+function historyIndex(): number {
+  const state = window.history.state as { index?: number } | null;
+  return state?.index ?? 0;
+}
+
 export function App() {
   const isMobile = useIsMobileViewport();
   const [activeView, setActiveView] = useState<ActiveView>(() =>
@@ -50,6 +55,10 @@ export function App() {
   );
   const activeViewRef = useRef<ActiveView>(activeView);
   activeViewRef.current = activeView;
+  /** While a direct transfer runs, only its cancel button may leave the screen. */
+  const directSendingRef = useRef(false);
+  /** Place of the current entry in the session history, so that a blocked move can be undone. */
+  const historyIndexRef = useRef(historyIndex());
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const storageRef = useRef<StorageStats | null>(null);
   storageRef.current = storage;
@@ -269,6 +278,12 @@ export function App() {
   useEffect(() => {
     const onPopState = () => {
       const view = viewFromPathname(window.location.pathname);
+      if (directSendingRef.current) {
+        const offset = historyIndexRef.current - historyIndex();
+        if (offset !== 0) window.history.go(offset);
+        return;
+      }
+      historyIndexRef.current = historyIndex();
       activeViewRef.current = view;
       setActiveView(view);
       if (view === 'lobby') triggerDialogue('returnHome');
@@ -303,13 +318,14 @@ export function App() {
 
   const navigateTo = useCallback(
     (nextView: ActiveView) => {
-      if (nextView === activeView) return;
+      if (nextView === activeView || directSendingRef.current) return;
       clearStatusRevert();
       activeViewRef.current = nextView;
       setActiveView(nextView);
       const nextPath = pathnameForView(nextView);
       if (window.location.pathname !== nextPath) {
-        window.history.pushState({ view: nextView }, '', nextPath);
+        historyIndexRef.current += 1;
+        window.history.pushState({ view: nextView, index: historyIndexRef.current }, '', nextPath);
       }
       if (nextView === 'lobby') {
         triggerDialogue('returnHome');
@@ -382,6 +398,10 @@ export function App() {
     setDevices((prev) => prev.filter((device) => device.id !== deviceId));
   }, []);
 
+  const handleDirectSendingChange = useCallback((sending: boolean) => {
+    directSendingRef.current = sending;
+  }, []);
+
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
 
@@ -428,7 +448,11 @@ export function App() {
               ))}
 
             {activeView === 'direct' && (
-              <DirectTransferPanel onBackHome={goHome} onTriggerDialogue={triggerDialogue} />
+              <DirectTransferPanel
+                onBackHome={goHome}
+                onTriggerDialogue={triggerDialogue}
+                onSendingChange={handleDirectSendingChange}
+              />
             )}
 
             {activeView === 'upload' && (

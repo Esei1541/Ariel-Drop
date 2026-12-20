@@ -44,7 +44,10 @@ export interface DevicesPanelProps extends PanelCommonProps {
   onDeviceDeleted: (deviceId: string) => void;
 }
 
-export type DirectTransferPanelProps = Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'>;
+export interface DirectTransferPanelProps
+  extends Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'> {
+  onSendingChange?: (sending: boolean) => void;
+}
 
 export interface CharacterStageProps {
   dialogue: DialogueEntry;

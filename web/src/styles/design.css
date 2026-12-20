@@ -1843,6 +1843,70 @@
   margin: 0 0 calc(14px * var(--pc-scale));
 }
 
+@keyframes directSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+.direct-sending {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding-bottom: 22px;
+}
+
+.direct-spinner {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 4px solid rgba(206, 162, 78, 0.24);
+  border-top-color: var(--gold-royal);
+  animation: directSpin 0.9s linear infinite;
+}
+
+.direct-sending-text {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+.direct-sending .ariel-btn {
+  min-width: 118px;
+  margin-top: 8px;
+}
+
+.direct-back-btn:disabled,
+.pc-cloud-inner .icon-btn-frameless:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: transparent;
+}
+
+.screen-pc .direct-sending {
+  gap: calc(22px * var(--pc-scale));
+}
+
+.screen-pc .direct-spinner {
+  width: calc(60px * var(--pc-scale));
+  height: calc(60px * var(--pc-scale));
+  border-width: calc(5px * var(--pc-scale));
+}
+
+.screen-pc .direct-sending-text {
+  font-size: calc(21px * var(--pc-scale));
+}
+
+.screen-pc .direct-sending .ariel-btn {
+  min-width: calc(130px * var(--pc-scale));
+  margin-top: calc(8px * var(--pc-scale));
+}
+
 .field-label {
   display: block;
   font-size: 12px;

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../src/api/client';
+import { App } from '../src/App';
 import { DirectTransferPanel } from '../src/components/DirectTransferPanel';
 import { MobileLobbyTop, PcLobbyPanel } from '../src/components/LobbyView';
 import { withRo } from '../src/utils/format';
@@ -224,33 +225,116 @@ describe('DirectTransferPanel flow', () => {
     expect(viewport).not.toHaveClass('swiping');
   });
 
-  it('shows only the sending label while a transfer runs and ignores a second tap', async () => {
-    let finish: () => void = () => {};
-    vi.mocked(apiClient.sendDirectTransferWithProgress).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({} as never);
-        }),
-    );
-    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+  const sendPickedFile = async () => {
     await waitFor(() => {
       expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('direct-send-btn')).toBeDisabled();
     fireEvent.change(screen.getByTestId('direct-file-input'), {
       target: { files: [new File(['abc'], 'doc.pdf', { type: 'application/pdf' })] },
     });
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    fireEvent.click(screen.getByTestId('direct-target-dev-phone'));
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+  };
+
+  /** Keeps a transfer running until the test settles it or the panel aborts it. */
+  const holdTransfer = () => {
+    let settle = { resolve: () => {}, reject: () => {} };
+    vi.mocked(apiClient.sendDirectTransferWithProgress).mockImplementation(
+      ({ signal }) =>
+        new Promise((resolve, reject) => {
+          settle = {
+            resolve: () => resolve({} as never),
+            reject: () => reject(new apiClient.ApiClientError(0, 'NETWORK_ERROR', '연결 실패')),
+          };
+          signal?.addEventListener('abort', () =>
+            reject(new apiClient.ApiClientError(0, 'UPLOAD_ABORTED', '직접 전송을 취소했습니다.')),
+          );
+        }),
+    );
+    return { resolve: () => settle.resolve(), reject: () => settle.reject() };
+  };
+
+  const leavingIsConfirmed = () =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+  it('replaces the cloud content with the sending view and locks every way out', async () => {
+    const transfer = holdTransfer();
+    const onBackHome = vi.fn();
+    render(<DirectTransferPanel onBackHome={onBackHome} onTriggerDialogue={vi.fn()} />);
+    await sendPickedFile();
+
+    expect(screen.getByTestId('direct-sending-view')).toHaveTextContent('전송 중이에요...');
+    expect(screen.queryByTestId('direct-swipe-viewport')).toBeNull();
+    expect(screen.queryByLabelText('1단계 파일 선택')).toBeNull();
+    expect(screen.getByTestId('direct-pc-back-home-btn')).toBeDisabled();
+    expect(leavingIsConfirmed()).toBe(true);
+
+    transfer.resolve();
+    expect(await screen.findByTestId('direct-success-view')).toBeInTheDocument();
+    expect(screen.getByTestId('direct-pc-back-home-btn')).toBeEnabled();
+    expect(leavingIsConfirmed()).toBe(false);
+    expect(onBackHome).not.toHaveBeenCalled();
+  });
+
+  it('returns to the device step with the picks kept when a transfer or a retry is cancelled', async () => {
+    const transfer = holdTransfer();
+    const onTriggerDialogue = vi.fn();
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={onTriggerDialogue} />);
+    await sendPickedFile();
+
+    const expectDeviceStep = async () => {
+      await waitFor(() => {
+        expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-2');
+      });
+      expect(screen.getByTestId('direct-target-dev-phone')).toHaveClass('selected');
+      expect(screen.getByText('보낼 파일 1개 (3 B)')).toBeInTheDocument();
+      expect(screen.getByTestId('direct-send-btn')).toBeEnabled();
+    };
+    fireEvent.click(screen.getByTestId('direct-cancel-btn'));
+    await expectDeviceStep();
+    expect(onTriggerDialogue).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('direct-send-btn'));
-    expect(screen.getByTestId('direct-send-btn')).toHaveTextContent('전송 중...');
-    expect(screen.queryByRole('progressbar')).toBeNull();
-    fireEvent.click(screen.getByTestId('direct-send-btn'));
-    expect(apiClient.sendDirectTransferWithProgress).toHaveBeenCalledTimes(1);
+    transfer.reject();
+    fireEvent.click(await screen.findByTestId('direct-retry-btn'));
+    expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('direct-failed-view')).toBeNull();
+    expect(screen.getByTestId('direct-char-pc')).toHaveAttribute('data-status', 'compose');
+    fireEvent.click(screen.getByTestId('direct-cancel-btn'));
+    await expectDeviceStep();
+    expect(apiClient.sendDirectTransferWithProgress).toHaveBeenCalledTimes(3);
+  });
 
-    finish();
-    await waitFor(() => {
-      expect(screen.getByTestId('direct-success-view')).toBeInTheDocument();
-    });
+  it('stays on the screen when the logo or browser history is used during a transfer', async () => {
+    const transfer = holdTransfer();
+    vi.spyOn(apiClient, 'fetchStorageStats').mockRejectedValue(new Error('unused'));
+    vi.spyOn(apiClient, 'fetchBundles').mockRejectedValue(new Error('unused'));
+    vi.spyOn(apiClient, 'fetchDevices').mockRejectedValue(new Error('unused'));
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+    fireEvent.click(screen.getByTestId('pc-nav-direct'));
+    await sendPickedFile();
+
+    fireEvent.click(screen.getByLabelText('ARIELDROP 홈으로 이동'));
+    expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/direct');
+
+    for (let i = 0; i < 2; i += 1) {
+      const moved = new Promise((resolve) =>
+        window.addEventListener('popstate', resolve, { once: true }),
+      );
+      window.history.back();
+      await moved;
+      await waitFor(() => expect(window.location.pathname).toBe('/direct'));
+      expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    }
+
+    transfer.resolve();
+    await screen.findByTestId('direct-success-view');
+    window.history.back();
+    expect(await screen.findByTestId('pc-nav-direct')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/');
   });
 
   it('refreshes the device list on every entry to the device step', async () => {
