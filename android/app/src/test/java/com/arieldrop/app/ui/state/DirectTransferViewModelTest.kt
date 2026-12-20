@@ -155,6 +155,9 @@ class DirectTransferViewModelTest {
         vm.onIntent(ArielIntent.DirectFilesPicked(listOf(draft)))
         vm.onIntent(ArielIntent.SetDirectStep(2))
         vm.onIntent(ArielIntent.SubmitDirectTransfer)
+        assertTrue(vm.state.value.directTransfer.isSending)
+        vm.onIntent(ArielIntent.SetDirectStep(1))
+        assertEquals(2, vm.state.value.directTransfer.step)
         advanceUntilIdle()
 
         assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
@@ -162,12 +165,42 @@ class DirectTransferViewModelTest {
 
         failNextSend = false
         vm.onIntent(ArielIntent.RetryDirectTransfer)
+        vm.onIntent(ArielIntent.BackToDirectTargetSelect)
+        vm.onIntent(ArielIntent.GoHome)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
+        assertTrue(vm.state.value.directTransfer.isSending)
+        assertEquals(listOf(draft), vm.state.value.directTransfer.files)
         advanceUntilIdle()
 
         assertEquals(DirectTransferPhase.SUCCESS, vm.state.value.directTransfer.phase)
         assertEquals("Galaxy Tab S9", vm.state.value.directTransfer.lastTargetName)
         assertEquals(1, vm.state.value.directTransfer.sentFiles.size)
         assertTrue(vm.state.value.directTransfer.files.isEmpty())
+    }
+
+    @Test
+    fun everyEntryToTargetStepReloadsTheDeviceList() = runTest(dispatcher) {
+        val prefs = InMemoryPrefs(
+            serverUrl = "https://drop.example.test",
+            reg = StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", DeviceStatus.APPROVED),
+        )
+        val tablet = DirectTransferTargetDto("dev-2", "Galaxy Tab S9", "SM-X710")
+        val phone = DirectTransferTargetDto("dev-3", "Pixel 9 Pro", "Pixel 9 Pro")
+        val backend = FakeDirectBackend(me = approvedDevice(), targets = listOf(tablet))
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        advanceUntilIdle()
+        assertEquals(listOf(tablet), vm.state.value.directTransfer.targets)
+
+        backend.targets = listOf(tablet, phone)
+        vm.onIntent(ArielIntent.SetDirectStep(2))
+        assertEquals("The known list stays visible while it reloads", listOf(tablet), vm.state.value.directTransfer.targets)
+        advanceUntilIdle()
+
+        assertEquals(listOf(tablet, phone), vm.state.value.directTransfer.targets)
+        assertEquals("dev-2", vm.state.value.directTransfer.selectedTargetId)
     }
 
     @Test
@@ -259,7 +292,7 @@ class DirectTransferViewModelTest {
         assertEquals(1, vm.state.value.directTransfer.targets.size)
 
         vm.onIntent(ArielIntent.ServerUrlChanged("https://other.example.test"))
-        vm.onIntent(ArielIntent.RegisterDevice)
+        vm.onIntent(ArielIntent.SaveServerUrl)
         advanceUntilIdle()
 
         assertTrue(vm.state.value.directTransfer.targets.isEmpty())
@@ -302,7 +335,6 @@ class DirectTransferViewModelTest {
         ArielViewModel(
             keyStore = object : DeviceKeyStore {
                 override fun getOrCreatePublicKey() = PublicKeyInfo("pub", "fp-1")
-                override fun rotateKeyPair() = PublicKeyInfo("pub2", "fp-2")
                 override fun sign(data: ByteArray) = "sig"
             },
             preferencesStore = prefs,
@@ -345,7 +377,6 @@ class DirectTransferViewModelTest {
         override fun getDeviceRegistration(serverUrl: String): StoredDeviceRegistration? = reg
         override fun saveDeviceRegistration(serverUrl: String, registration: StoredDeviceRegistration) { reg = registration }
         override fun clearDeviceRegistration(serverUrl: String) { reg = null }
-        override fun clearAllDeviceRegistrations() { reg = null }
         override fun isDirectReceiveEnabled(): Boolean = autoReceive
         override fun setDirectReceiveEnabled(enabled: Boolean) { autoReceive = enabled }
         override fun getDirectReceiveTreeUri(): String? = folderUri
@@ -362,7 +393,7 @@ class DirectTransferViewModelTest {
 
     private class FakeDirectBackend(
         private val me: PublicDeviceDto,
-        private val targets: List<DirectTransferTargetDto> = emptyList(),
+        var targets: List<DirectTransferTargetDto> = emptyList(),
         private val incoming: DirectTransferDto? = null,
         private val onUpdatePrefs: (Boolean?) -> Unit = {},
         private val onSend: () -> CreateDirectTransferResponse = { error("unused") },

@@ -105,7 +105,6 @@ class AppUpdateViewModelTest {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = ArielViewModel(
                 keyStore = object : DeviceKeyStore {
                     override fun getOrCreatePublicKey() = PublicKeyInfo("spki", "fp-1")
-                    override fun rotateKeyPair() = PublicKeyInfo("spki-2", "fp-2")
                     override fun sign(data: ByteArray) = "sig"
                 },
                 preferencesStore = prefs,
@@ -182,7 +181,7 @@ class AppUpdateViewModelTest {
         vm.onIntent(ArielIntent.CheckForAppUpdate)
         advanceUntilIdle()
 
-        assertEquals("이미 최신 버전입니다", vm.state.value.appUpdate.statusMessage)
+        assertEquals("이미 최신 버전이에요.", vm.state.value.appUpdate.statusMessage)
     }
 
     @Test
@@ -381,7 +380,7 @@ class AppUpdateViewModelTest {
 
         assertFalse(vm.state.value.appUpdate.isDownloading)
         assertNull(vm.state.value.appUpdate.downloadProgress)
-        assertEquals("업데이트 다운로드를 취소했습니다", vm.state.value.appUpdate.statusMessage)
+        assertEquals("업데이트 다운로드를 취소했어요.", vm.state.value.appUpdate.statusMessage)
     }
 
     @Test
@@ -450,10 +449,6 @@ class AppUpdateViewModelTest {
         }
         override fun clearDeviceRegistration(serverUrl: String) {
             registrations.remove(serverUrl)
-        }
-        override fun clearAllDeviceRegistrations() {
-            registrations.clear()
-            pendingInstall = null
         }
         override fun getPendingAppUpdateInstall(): PendingAppUpdateInstall? = pendingInstall
         override fun savePendingAppUpdateInstall(pending: PendingAppUpdateInstall) {

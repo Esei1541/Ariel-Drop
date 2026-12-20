@@ -60,7 +60,6 @@ class DirectTransferReceiveExecutorTest {
         override fun getDeviceRegistration(serverUrl: String): StoredDeviceRegistration? = null
         override fun saveDeviceRegistration(serverUrl: String, registration: StoredDeviceRegistration) = Unit
         override fun clearDeviceRegistration(serverUrl: String) = Unit
-        override fun clearAllDeviceRegistrations() = Unit
         override fun getPendingAckVerifiedFiles(transferId: String): List<VerifiedFileHash>? = pending[transferId]
         override fun savePendingAckVerifiedFiles(transferId: String, files: List<VerifiedFileHash>) {
             pending[transferId] = files

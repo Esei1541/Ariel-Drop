@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -151,6 +153,7 @@ class ArielViewModel(
                 hasDefaultServerUrl = hasDefaultServerUrl,
                 deviceNameInput = registration?.deviceName
                     ?: preferencesStore.getDeviceName().ifBlank { deviceModel?.takeIf { it.isNotBlank() } ?: "Android" },
+                deviceModel = deviceModel,
                 registeredDeviceName = registration?.deviceName,
                 deviceStatus = registration?.status ?: DeviceStatus.UNREGISTERED,
                 deviceId = registration?.deviceId,
@@ -167,6 +170,14 @@ class ArielViewModel(
             ),
         )
         state = _state.asStateFlow()
+        // The update card has no status line, so its results are spoken by Ariel while settings is open.
+        viewModelScope.launch {
+            _state.map { it.appUpdate.statusMessage }.distinctUntilChanged().collect { message ->
+                if (message != null && _state.value.route == ScreenRoute.SETTINGS) {
+                    showTemporaryStatusDialogue(message)
+                }
+            }
+        }
         updatePolling()
         resumePendingInstallIfNeeded()
         if (registration != null) {
@@ -215,13 +226,11 @@ class ArielViewModel(
                 updatePolling()
             }
             is ArielIntent.ServerUrlChanged -> _state.update { it.copy(serverUrlInput = intent.value) }
+            ArielIntent.SaveServerUrl -> saveServerUrl()
             is ArielIntent.DeviceNameChanged -> _state.update { it.copy(deviceNameInput = intent.value) }
             ArielIntent.RegisterDevice -> register()
             ArielIntent.RenameDevice -> renameDevice()
             ArielIntent.RefreshConnection -> refreshConnection()
-            ArielIntent.RequestKeyRotation -> _state.update { it.copy(showKeyRotationConfirm = true) }
-            ArielIntent.DismissKeyRotation -> _state.update { it.copy(showKeyRotationConfirm = false) }
-            ArielIntent.ConfirmKeyRotation -> rotateKeyAndRegister()
             ArielIntent.PickFiles -> {
                 if (!_state.value.isUploading) effectChannel.trySend(ArielEffect.OpenFilePicker)
             }
@@ -236,7 +245,6 @@ class ArielViewModel(
                 } else {
                     current.copy(
                         uploadFiles = current.uploadFiles.filterNot { it.uriString == intent.uriString },
-                        emptyUploadWarning = false,
                         confirmingFifoUpload = false,
                         errorMessage = null,
                     )
@@ -248,7 +256,6 @@ class ArielViewModel(
                 } else {
                     current.copy(
                         uploadFiles = emptyList(),
-                        emptyUploadWarning = false,
                         confirmingFifoUpload = false,
                         errorMessage = null,
                     )
@@ -323,27 +330,27 @@ class ArielViewModel(
                 }
             }
             is ArielIntent.SetDirectStep -> {
+                if (_state.value.directTransfer.isSending) return
                 val targetStep = intent.step.coerceIn(1, 2)
                 _state.update { it.copy(directTransfer = it.directTransfer.copy(step = targetStep, errorMessage = null)) }
-                if (targetStep == 2 && _state.value.directTransfer.targets.isEmpty()) {
-                    refreshDirectTargets()
-                }
+                if (targetStep == 2) refreshDirectTargets()
             }
             is ArielIntent.SelectDirectTarget -> _state.update {
                 it.copy(directTransfer = it.directTransfer.copy(selectedTargetId = intent.deviceId, errorMessage = null))
             }
-            ArielIntent.RefreshDirectTargets -> refreshDirectTargets()
             ArielIntent.SubmitDirectTransfer -> submitDirectTransfer()
             ArielIntent.RetryDirectTransfer -> submitDirectTransfer()
-            ArielIntent.CancelDirectTransfer -> cancelDirectTransfer()
-            ArielIntent.BackToDirectTargetSelect -> _state.update {
-                it.copy(
-                    directTransfer = it.directTransfer.copy(
-                        phase = DirectTransferPhase.COMPOSE,
-                        step = 2,
-                        errorMessage = null,
-                    ),
-                )
+            ArielIntent.BackToDirectTargetSelect -> {
+                if (_state.value.directTransfer.isSending) return
+                _state.update {
+                    it.copy(
+                        directTransfer = it.directTransfer.copy(
+                            phase = DirectTransferPhase.COMPOSE,
+                            step = 2,
+                            errorMessage = null,
+                        ),
+                    )
+                }
             }
             ArielIntent.FinishDirectTransfer -> {
                 _state.update {
@@ -376,7 +383,6 @@ class ArielViewModel(
                     it.storage.usageRatio >= STORAGE_HIGH_RATIO
                 it.copy(
                     uploadFiles = merged,
-                    emptyUploadWarning = false,
                     confirmingFifoUpload = false,
                     dialogue = line(
                         when {
@@ -525,11 +531,10 @@ class ArielViewModel(
                     )
                     else -> it.dialogue
                 },
-                emptyUploadWarning = false,
                 confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
-                directTransfer = if (route == ScreenRoute.DIRECT_TRANSFER && it.directTransfer.phase != DirectTransferPhase.COMPOSE) {
+                directTransfer = if (route == ScreenRoute.DIRECT_TRANSFER && !it.directTransfer.isSending && it.directTransfer.phase != DirectTransferPhase.COMPOSE) {
                     DirectTransferUiState(
                         targets = it.directTransfer.targets,
                         selectedTargetId = it.directTransfer.selectedTargetId,
@@ -553,8 +558,6 @@ class ArielViewModel(
             it.copy(
                 dialogue = line(DialogueAction.RETURN_HOME),
                 deleteTarget = if (it.isDeleting) it.deleteTarget else null,
-                showKeyRotationConfirm = false,
-                emptyUploadWarning = false,
                 confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
@@ -973,8 +976,13 @@ class ArielViewModel(
     }
 
     private fun register() {
-        if (_state.value.isRegistering || _state.value.isRotatingKey || _state.value.isRenamingDevice) return
-        val serverUrl = validatedServerUrl() ?: return
+        if (_state.value.isRegistering || _state.value.isRenamingDevice) return
+        // Only an unregistered device takes the typed address; a registered one changes it with "save".
+        val serverUrl = if (_state.value.deviceStatus == DeviceStatus.UNREGISTERED) {
+            validatedServerUrl() ?: return
+        } else {
+            _state.value.serverUrl
+        }
         val name = validatedDeviceName() ?: return
         switchServer(serverUrl)
         if (_state.value.deviceStatus == DeviceStatus.REVOKED) return
@@ -987,9 +995,8 @@ class ArielViewModel(
 
     private fun renameDevice() {
         val current = _state.value
-        if (current.isRenamingDevice || current.isRegistering || current.isRefreshing || current.isRotatingKey) return
-        val serverUrl = validatedServerUrl() ?: return
-        if (serverUrl != current.serverUrl) return
+        if (current.isRenamingDevice || current.isRegistering || current.isRefreshing) return
+        val serverUrl = current.serverUrl
         val deviceId = current.deviceId ?: return
         if (current.deviceStatus != DeviceStatus.APPROVED) return
         val name = validatedDeviceName() ?: return
@@ -1061,10 +1068,18 @@ class ArielViewModel(
         }
     }
 
-    private fun refreshConnection() {
-        if (_state.value.isRefreshing || _state.value.isRegistering || _state.value.isRotatingKey || _state.value.isRenamingDevice) return
+    /** Switches to the typed address and checks the registration stored for it, if there is one. */
+    private fun saveServerUrl() {
+        val current = _state.value
+        if (current.isRefreshing || current.isRegistering || current.isRenamingDevice) return
         val serverUrl = validatedServerUrl() ?: return
+        _state.update { it.copy(errorMessage = null, noticeMessage = null) }
         switchServer(serverUrl)
+        if (_state.value.deviceId != null) refreshConnection()
+    }
+
+    private fun refreshConnection() {
+        if (_state.value.isRefreshing || _state.value.isRegistering || _state.value.isRenamingDevice) return
         if (_state.value.deviceId == null) {
             _state.update { it.copy(errorMessage = "등록된 기기가 없습니다", noticeMessage = null) }
             return
@@ -1092,41 +1107,6 @@ class ArielViewModel(
         }
     }
 
-    private fun rotateKeyAndRegister() {
-        if (_state.value.isRotatingKey || _state.value.isRegistering || _state.value.isRenamingDevice) return
-        _state.update { it.copy(showKeyRotationConfirm = false) }
-        val serverUrl = validatedServerUrl() ?: return
-        val name = validatedDeviceName() ?: return
-        _state.update { it.copy(isRotatingKey = true, errorMessage = null, noticeMessage = null) }
-        viewModelScope.launch {
-            try {
-                withContext(ioDispatcher) { keyStore.rotateKeyPair() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(isRotatingKey = false, errorMessage = "새 키를 발급하지 못했습니다") }
-                return@launch
-            }
-            // 전역 키를 교체하면 다른 서버의 기존 등록도 더 이상 서명할 수 없으므로 함께 비운다.
-            preferencesStore.clearAllDeviceRegistrations()
-            switchServer(serverUrl)
-            resetAppUpdate()
-            cancelAndClearDirectTransferState()
-            _state.update {
-                it.copy(
-                    deviceId = null,
-                    deviceStatus = DeviceStatus.UNREGISTERED,
-                    fingerprint = null,
-                    registeredDeviceName = null,
-                    isRotatingKey = false,
-                    isRegistering = true,
-                )
-            }
-            updatePolling()
-            performRegistration(serverUrl, name)
-        }
-    }
-
     private fun onFilesPicked(files: List<UploadFileDraft>) {
         if (files.isEmpty()) return
         val current = _state.value
@@ -1136,7 +1116,6 @@ class ArielViewModel(
         _state.update {
             it.copy(
                 uploadFiles = merged,
-                emptyUploadWarning = false,
                 confirmingFifoUpload = false,
                 dialogue = if (shouldSpeakMany) {
                     line(DialogueAction.MANY_FILES)
@@ -1175,17 +1154,7 @@ class ArielViewModel(
         val snapshot = _state.value
         if (snapshot.isUploading) return
         val files = snapshot.uploadFiles
-        if (files.isEmpty()) {
-            clearStatusDialogueRevert()
-            _state.update {
-                it.copy(
-                    emptyUploadWarning = true,
-                    confirmingFifoUpload = false,
-                    dialogue = line(DialogueAction.EMPTY_UPLOAD),
-                )
-            }
-            return
-        }
+        if (files.isEmpty()) return
         val deviceId = snapshot.deviceId
         if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
             clearStatusDialogueRevert()
@@ -1235,7 +1204,6 @@ class ArielViewModel(
             it.copy(
                 isUploading = true,
                 confirmingFifoUpload = false,
-                emptyUploadWarning = false,
                 uploadProgress = TransferProgress("업로드", 0L, knownTotal),
                 errorMessage = null,
                 noticeMessage = null,
@@ -1661,7 +1629,7 @@ class ArielViewModel(
                             readyApkPath = verifiedPath,
                             readyVersionCode = pending.versionCode,
                             awaitingInstallPermission = false,
-                            statusMessage = "v${pending.versionName} 설치 창을 열었습니다",
+                            statusMessage = "v${pending.versionName} 설치 창을 열었어요.",
                             errorMessage = null,
                         ),
                     )
@@ -1750,7 +1718,7 @@ class ArielViewModel(
                                 bannerDismissed = keepDismissed,
                                 readyApkPath = cachedPath,
                                 readyVersionCode = if (cachedPath != null) release.versionCode else null,
-                                statusMessage = "새 버전 v${release.versionName} (${release.versionCode})이 있습니다",
+                                statusMessage = "새 버전 v${release.versionName}이 나왔어요.",
                                 errorMessage = null,
                             ),
                         )
@@ -1769,7 +1737,7 @@ class ArielViewModel(
                                 readyVersionCode = null,
                                 awaitingInstallPermission = false,
                                 statusMessage = if (manual) {
-                                    if (response.available) "이미 최신 버전입니다" else "등록된 업데이트가 없습니다"
+                                    if (response.available) "이미 최신 버전이에요." else "등록된 업데이트가 없어요."
                                 } else {
                                     null
                                 },
@@ -1835,7 +1803,7 @@ class ArielViewModel(
                     bannerDismissed = false,
                     downloadProgress = TransferProgress(initialRelease.fileName, 0L, initialRelease.size),
                     errorMessage = null,
-                    statusMessage = "업데이트 APK를 준비하는 중입니다",
+                    statusMessage = null,
                 ),
             )
         }
@@ -1871,7 +1839,7 @@ class ArielViewModel(
                                 readyApkPath = null,
                                 readyVersionCode = null,
                                 awaitingInstallPermission = false,
-                                statusMessage = if (latestResponse.available) "이미 최신 버전입니다" else "등록된 업데이트가 없습니다",
+                                statusMessage = if (latestResponse.available) "이미 최신 버전이에요." else "등록된 업데이트가 없어요.",
                                 errorMessage = null,
                             ),
                         )
@@ -1911,7 +1879,7 @@ class ArielViewModel(
                                         current.copy(
                                             appUpdate = current.appUpdate.copy(
                                                 downloadProgress = progress,
-                                                statusMessage = "업데이트 APK를 내려받는 중입니다",
+                                                statusMessage = null,
                                             ),
                                         )
                                     } else {
@@ -1968,7 +1936,7 @@ class ArielViewModel(
                         readyApkPath = apkPath,
                         readyVersionCode = release.versionCode,
                         awaitingInstallPermission = false,
-                        statusMessage = "v${release.versionName} 설치 창을 열었습니다",
+                        statusMessage = "v${release.versionName} 설치 창을 열었어요.",
                         errorMessage = null,
                     ),
                 )
@@ -1990,7 +1958,7 @@ class ArielViewModel(
                         readyApkPath = apkPath,
                         readyVersionCode = release.versionCode,
                         awaitingInstallPermission = true,
-                        statusMessage = "알 수 없는 앱 설치 권한을 허용하면 설치를 이어갑니다",
+                        statusMessage = "알 수 없는 앱 설치 권한을 허용하면 설치를 이어갈게요.",
                         errorMessage = null,
                     ),
                 )
@@ -2010,7 +1978,7 @@ class ArielViewModel(
                 appUpdate = it.appUpdate.copy(
                     isDownloading = false,
                     downloadProgress = null,
-                    statusMessage = "업데이트 다운로드를 취소했습니다",
+                    statusMessage = "업데이트 다운로드를 취소했어요.",
                     errorMessage = null,
                 ),
             )
@@ -2033,7 +2001,7 @@ class ArielViewModel(
                         it.copy(
                             appUpdate = it.appUpdate.copy(
                                 awaitingInstallPermission = false,
-                                statusMessage = "v${release.versionName} 설치 창을 열었습니다",
+                                statusMessage = "v${release.versionName} 설치 창을 열었어요.",
                                 errorMessage = null,
                             ),
                         )
@@ -2080,7 +2048,7 @@ class ArielViewModel(
     }
 
     private fun describeUpdateError(error: Throwable, isDownload: Boolean): String = when {
-        error is ArielApiException && error.statusCode == 404 -> "서버에 등록된 업데이트가 없습니다"
+        error is ArielApiException && error.statusCode == 404 -> "서버에 등록된 업데이트가 없어요."
         error is ArielApiException -> describeError(error)
         error is IOException && !error.message.isNullOrBlank() &&
             (error.message!!.contains("무결성") || error.message!!.contains("크기") || error.message!!.contains("해시")) ->
@@ -2347,7 +2315,7 @@ class ArielViewModel(
         if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
         directTargetsJob?.cancel()
         _state.update {
-            it.copy(directTransfer = it.directTransfer.copy(isLoadingTargets = true, errorMessage = null))
+            it.copy(directTransfer = it.directTransfer.copy(isLoadingTargets = true))
         }
         directTargetsJob = viewModelScope.launch {
             var activeUrl = snapshot.serverUrl
@@ -2372,7 +2340,7 @@ class ArielViewModel(
                             targets = targets,
                             selectedTargetId = nextSelected,
                             isLoadingTargets = false,
-                            errorMessage = null,
+                            errorMessage = current.directTransfer.failureReasonOr(null),
                         ),
                     )
                 }
@@ -2384,7 +2352,7 @@ class ArielViewModel(
                         it.copy(
                             directTransfer = it.directTransfer.copy(
                                 isLoadingTargets = false,
-                                errorMessage = describeError(e),
+                                errorMessage = it.directTransfer.failureReasonOr(describeError(e)),
                             ),
                         )
                     }
@@ -2392,6 +2360,10 @@ class ArielViewModel(
             }
         }
     }
+
+    /** A list refresh that ends after a failed transfer must not replace the reason shown for it. */
+    private fun DirectTransferUiState.failureReasonOr(message: String?): String? =
+        if (phase == DirectTransferPhase.FAILED) errorMessage else message
 
     private fun submitDirectTransfer() {
         val snapshot = _state.value
@@ -2436,11 +2408,6 @@ class ArielViewModel(
             it.copy(
                 directTransfer = it.directTransfer.copy(
                     isSending = true,
-                    sendProgress = TransferProgress(
-                        label = filesSnapshot.first().displayName,
-                        bytesTransferred = 0L,
-                        totalBytes = if (filesSnapshot.all { f -> f.sizeBytes >= 0L }) filesSnapshot.sumOf { f -> f.sizeBytes } else -1L,
-                    ),
                     lastTargetName = target.name,
                     errorMessage = null,
                 ),
@@ -2460,13 +2427,7 @@ class ArielViewModel(
                             targetDeviceId = targetId,
                             files = filesSnapshot,
                             sourceReader = uploadSourceReader,
-                            onProgress = { progress ->
-                                if (token == directSendToken) {
-                                    _state.update { cur ->
-                                        cur.copy(directTransfer = cur.directTransfer.copy(sendProgress = progress))
-                                    }
-                                }
-                            },
+                            onProgress = {},
                         )
                     }
                 }
@@ -2480,7 +2441,6 @@ class ArielViewModel(
                             files = emptyList(),
                             lastTargetName = response.transfer.targetDeviceName.ifBlank { target.name },
                             isSending = false,
-                            sendProgress = null,
                             errorMessage = null,
                         ),
                     )
@@ -2488,7 +2448,7 @@ class ArielViewModel(
             } catch (e: CancellationException) {
                 if (token == directSendToken) {
                     _state.update { cur ->
-                        cur.copy(directTransfer = cur.directTransfer.copy(isSending = false, sendProgress = null))
+                        cur.copy(directTransfer = cur.directTransfer.copy(isSending = false))
                     }
                 }
                 throw e
@@ -2508,23 +2468,12 @@ class ArielViewModel(
                         directTransfer = cur.directTransfer.copy(
                             phase = DirectTransferPhase.FAILED,
                             isSending = false,
-                            sendProgress = null,
                             lastTargetName = target.name,
                             errorMessage = message,
                         ),
                     )
                 }
             }
-        }
-    }
-
-    private fun cancelDirectTransfer() {
-        if (!_state.value.directTransfer.isSending) return
-        directSendToken++
-        directSendJob?.cancel()
-        directSendJob = null
-        _state.update {
-            it.copy(directTransfer = it.directTransfer.copy(isSending = false, sendProgress = null))
         }
     }
 

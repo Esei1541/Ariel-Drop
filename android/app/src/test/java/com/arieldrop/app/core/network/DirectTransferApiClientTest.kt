@@ -27,7 +27,6 @@ class DirectTransferApiClientTest {
 
     private val fakeKeyStore = object : DeviceKeyStore {
         override fun getOrCreatePublicKey(): PublicKeyInfo = PublicKeyInfo("pub", "fp")
-        override fun rotateKeyPair(): PublicKeyInfo = PublicKeyInfo("pub2", "fp2")
         override fun sign(data: ByteArray): String = "ZmFrZS1zaWc="
     }
 

@@ -98,6 +98,14 @@ async function verifyRenderedChecks(page, label) {
   assert.deepEqual(check.brokenImages, [], `${label}: broken images detected`);
 }
 
+/** A finished upload clears the picked files and announces itself in the speech bubble. */
+async function waitForUploadDone(page) {
+  await page.waitForSelector('[data-testid="upload-empty-file-placeholder"]');
+  await page.waitForFunction(() =>
+    document.querySelector('[data-testid="pc-speech-bubble"]')?.textContent?.includes('업로드했어요'),
+  );
+}
+
 async function run() {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-web-e2e-'));
   const SCREENSHOT_DIR = EXPLICIT_SCREENSHOT_DIR ?? path.join(tempRoot, 'screenshots');
@@ -236,9 +244,11 @@ async function run() {
     // Navigate to Upload
     await page.click('[data-testid="pc-nav-upload"]');
     await page.waitForSelector('[data-testid="upload-panel"]');
-    // Empty upload check
-    await page.click('[data-testid="upload-submit-btn"]');
-    await page.waitForTimeout(100);
+    assert.equal(
+      await page.isDisabled('[data-testid="upload-submit-btn"]'),
+      true,
+      'Upload must stay disabled without files',
+    );
     await verifyRenderedChecks(page, 'pc-1280-upload-empty');
 
     // Upload real multi-file bundle (PNG + Korean text + 0-byte + SVG)
@@ -247,7 +257,7 @@ async function run() {
     await page.fill('[data-testid="upload-memo-input"]', 'E2E 검증 메모');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-upload.png') });
     await page.click('[data-testid="upload-submit-btn"]');
-    await page.waitForSelector('[data-testid="upload-success-banner"]');
+    await waitForUploadDone(page);
 
     // Upload oversized single file (> 256 KB) -> client blocks or 413 error banner
     allow413 = true;
@@ -260,20 +270,20 @@ async function run() {
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumAPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 유지 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
-    await page.waitForSelector('[data-testid="upload-success-banner"]');
+    await waitForUploadDone(page);
 
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumBPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 트리거 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
     await page.waitForSelector('[data-testid="upload-fifo-confirm-btn"]');
     await page.click('[data-testid="upload-fifo-confirm-btn"]');
-    await page.waitForSelector('[data-testid="upload-success-banner"]');
+    await waitForUploadDone(page);
 
     // Back home and re-upload sample image bundle (160KB + ~2KB <= 256KB, uploads directly without FIFO)
     await page.setInputFiles('[data-testid="upload-file-input"]', [pngPath, txtPath, svgPath]);
     await page.fill('[data-testid="upload-title-input"]', '다운로드 검수 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
-    await page.waitForSelector('[data-testid="upload-success-banner"]');
+    await waitForUploadDone(page);
 
     // Return home -> verify Download badge updated -> enter Download
     await page.click('[data-testid="panel-back-home-btn"]');
@@ -443,8 +453,8 @@ async function run() {
         portraitRight: rect.right,
       };
     });
-    assert.equal(dockMetrics.width, 62, 'Portrait frame width must be 62px');
-    assert.equal(dockMetrics.height, 62, 'Portrait frame height must be 62px');
+    assert.equal(dockMetrics.width, 58, 'Portrait frame width must be 58px');
+    assert.equal(dockMetrics.height, 58, 'Portrait frame height must be 58px');
     assert.equal(dockMetrics.overflow, 'hidden', 'Portrait frame must clip overflow');
     assert.equal(dockMetrics.childCount, 1, 'Portrait frame must only have image, no mini badges');
     assert.ok(dockMetrics.bubbleLeft > dockMetrics.portraitRight, 'Dock bubble must sit right of portrait');
@@ -463,10 +473,19 @@ async function run() {
     await verifyRenderedChecks(mPage, 'mobile-390-upload');
     await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-upload.png') });
 
+    await mPage.click('[data-testid="panel-back-home-btn"]');
     await mPage.click('[data-testid="mobile-header-devices-btn"]');
     await mPage.waitForSelector('[data-testid="devices-panel"]');
     await verifyRenderedChecks(mPage, 'mobile-390-devices');
     await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-devices.png') });
+
+    await mPage.click('[data-testid="panel-back-home-btn"]');
+    await mPage.click('[data-testid="mobile-nav-direct"]');
+    await mPage.waitForSelector('[data-testid="direct-panel-mobile"]');
+    await mPage.click('[data-testid="direct-next-step-btn"]');
+    await mPage.waitForSelector(`[data-testid="direct-target-${device1.id}"]`);
+    await verifyRenderedChecks(mPage, 'mobile-390-direct');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-direct.png') });
 
     await mobileContext.close();
 

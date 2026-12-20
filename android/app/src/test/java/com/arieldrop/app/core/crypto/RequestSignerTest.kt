@@ -4,7 +4,6 @@ import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.model.PublicKeyInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,18 +20,13 @@ import java.util.Base64
 
 /** JDK P-256 키를 쓰는 테스트용 키 저장소. 인코딩과 서명은 운영 코드의 함수를 그대로 사용한다. */
 internal class JvmTestDeviceKeyStore : DeviceKeyStore {
-    private var keyPair: KeyPair = generate()
+    private val keyPair: KeyPair = generate()
 
     val publicKey: PublicKey
         get() = keyPair.public
 
     override fun getOrCreatePublicKey(): PublicKeyInfo =
         AndroidDeviceKeyStore.publicKeyInfoOf(keyPair.public)
-
-    override fun rotateKeyPair(): PublicKeyInfo {
-        keyPair = generate()
-        return getOrCreatePublicKey()
-    }
 
     override fun sign(data: ByteArray): String =
         AndroidDeviceKeyStore.signToBase64(keyPair.private, data)
@@ -74,14 +68,6 @@ class RequestSignerTest {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         assertEquals(expected, info.fingerprintHex)
         assertTrue(Regex("^[0-9a-f]{64}$").matches(info.fingerprintHex))
-    }
-
-    @Test
-    fun rotationChangesKeyAndFingerprint() {
-        val before = keyStore.getOrCreatePublicKey()
-        val after = keyStore.rotateKeyPair()
-        assertNotEquals(before.spkiBase64, after.spkiBase64)
-        assertNotEquals(before.fingerprintHex, after.fingerprintHex)
     }
 
     @Test

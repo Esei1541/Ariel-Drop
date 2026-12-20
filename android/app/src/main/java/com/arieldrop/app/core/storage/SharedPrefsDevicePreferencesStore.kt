@@ -74,21 +74,6 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
             .apply()
     }
 
-    override fun clearAllDeviceRegistrations() {
-        val editor = prefs.edit()
-        for (key in prefs.all.keys) {
-            if (key != KEY_SERVER_URL &&
-                key != KEY_DEVICE_NAME &&
-                key != KEY_DIRECT_RECEIVE_ENABLED &&
-                key != KEY_DIRECT_RECEIVE_TREE_URI &&
-                key != KEY_DIRECT_RECEIVE_FOLDER_LABEL
-            ) {
-                editor.remove(key)
-            }
-        }
-        editor.apply()
-    }
-
     override fun getPendingAppUpdateInstall(): PendingAppUpdateInstall? {
         val versionCode = prefs.getInt(KEY_PENDING_UPDATE_CODE, -1)
         val versionName = prefs.getString(KEY_PENDING_UPDATE_NAME, null)

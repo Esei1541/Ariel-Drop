@@ -1,14 +1,8 @@
-import { ChevronLeft, ChevronRight, Download, ImageOff, X } from 'lucide-react';
-import {
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-  type PointerEvent,
-} from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
+import { Icon } from './Icon';
 
 interface LightboxModalProps {
   files: FileDto[];
@@ -16,7 +10,6 @@ interface LightboxModalProps {
   onClose: () => void;
   onDownloadFile?: (file: FileDto) => void;
   onRemoveFile?: (file: FileDto) => void;
-  removeDisabled?: boolean;
   readOnly?: boolean;
 }
 
@@ -50,13 +43,8 @@ function LightboxImage({
 
   if (src === undefined) {
     return (
-      <div
-        data-testid="lightbox-image"
-        role="status"
-        className="ariel-card flex flex-col items-center gap-3 rounded-2xl px-8 py-10 text-sm font-semibold text-[#6F5F6B]"
-      >
-        <ImageOff className="h-10 w-10 text-[#C6902C]" />
-        <span>미리 볼 수 없는 이미지입니다.</span>
+      <div data-testid="lightbox-image" role="status" className="lightbox-title">
+        미리 볼 수 없는 이미지입니다.
       </div>
     );
   }
@@ -74,7 +62,7 @@ function LightboxImage({
           aria-hidden="true"
           data-testid="lightbox-thumb-placeholder"
           draggable={false}
-          className="pointer-events-none max-h-full max-w-full object-contain opacity-90 select-none"
+          className="pointer-events-none"
         />
       )}
       <img
@@ -85,7 +73,7 @@ function LightboxImage({
         draggable={false}
         onLoad={() => setLoadedSrc(src)}
         onError={() => setSourceIndex((prev) => prev + 1)}
-        className={`max-h-full max-w-full object-contain select-none transition-opacity duration-150 ${
+        className={`transition-opacity duration-150 ${
           showThumbPlaceholder ? 'absolute inset-0 m-auto opacity-0' : 'opacity-100'
         }`}
       />
@@ -99,7 +87,6 @@ export function LightboxModal({
   onClose,
   onDownloadFile,
   onRemoveFile,
-  removeDisabled = false,
   readOnly = false,
 }: LightboxModalProps) {
   const [index, setIndex] = useState(initialIndex);
@@ -118,14 +105,14 @@ export function LightboxModal({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const count = files.length;
-  const safeIndex = count > 0 ? Math.min(Math.max(index, 0), count - 1) : 0;
+  const safeIndex = Math.min(Math.max(index, 0), Math.max(count - 1, 0));
   const file = files[safeIndex];
   const open = file !== undefined;
 
-  const prevNeighborFile = open && count > 1 ? files[(safeIndex - 1 + count) % count] : undefined;
-  const nextNeighborFile = open && count > 1 ? files[(safeIndex + 1) % count] : undefined;
-  const prevNeighborSrc = prevNeighborFile ? (buildPreviewSources(prevNeighborFile)[0] ?? null) : null;
-  const nextNeighborSrc = nextNeighborFile ? (buildPreviewSources(nextNeighborFile)[0] ?? null) : null;
+  const prevNeighborFile = files[safeIndex - 1];
+  const nextNeighborFile = files[safeIndex + 1];
+  const prevNeighborSrc = prevNeighborFile ? buildPreviewSources(prevNeighborFile)[0] : undefined;
+  const nextNeighborSrc = nextNeighborFile ? buildPreviewSources(nextNeighborFile)[0] : undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -138,23 +125,18 @@ export function LightboxModal({
     };
   }, [open]);
 
+  const move = (delta: number) =>
+    setIndex((current) => Math.min(Math.max(current + delta, 0), Math.max(count - 1, 0)));
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onClose();
-      } else if (event.key === 'ArrowLeft' && count > 1) {
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        setIndex((current) => {
-          const clamped = Math.min(Math.max(current, 0), count - 1);
-          return (clamped - 1 + count) % count;
-        });
-      } else if (event.key === 'ArrowRight' && count > 1) {
-        event.preventDefault();
-        setIndex((current) => {
-          const clamped = Math.min(Math.max(current, 0), count - 1);
-          return (clamped + 1) % count;
-        });
+        const delta = event.key === 'ArrowLeft' ? -1 : 1;
+        setIndex((current) => Math.min(Math.max(current + delta, 0), count - 1));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -165,11 +147,9 @@ export function LightboxModal({
   // Keep URL strings as deps so parent re-renders do not re-trigger, and avoid clearing img.src.
   useEffect(() => {
     if (!open) return;
-    const urls = new Set<string>();
-    if (prevNeighborSrc) urls.add(prevNeighborSrc);
-    if (nextNeighborSrc) urls.add(nextNeighborSrc);
     const preloaded: HTMLImageElement[] = [];
-    for (const url of urls) {
+    for (const url of new Set([prevNeighborSrc, nextNeighborSrc])) {
+      if (!url) continue;
       const img = new Image();
       img.decoding = 'async';
       img.src = url;
@@ -182,16 +162,8 @@ export function LightboxModal({
 
   if (file === undefined) return null;
 
-  const goPrev = () =>
-    setIndex((current) => {
-      const clamped = Math.min(Math.max(current, 0), count - 1);
-      return (clamped - 1 + count) % count;
-    });
-  const goNext = () =>
-    setIndex((current) => {
-      const clamped = Math.min(Math.max(current, 0), count - 1);
-      return (clamped + 1) % count;
-    });
+  const atStart = safeIndex <= 0;
+  const atEnd = safeIndex >= count - 1;
 
   const closeOnBackdrop = (event: MouseEvent<HTMLElement>) => {
     if (dragMovedRef.current) {
@@ -223,7 +195,8 @@ export function LightboxModal({
     if (!Number.isFinite(event.clientX)) return;
     const delta = event.clientX - dragStartXRef.current;
     if (Math.abs(delta) > 8) dragMovedRef.current = true;
-    setDragOffsetX(delta);
+    const pastEdge = (atStart && delta > 0) || (atEnd && delta < 0);
+    setDragOffsetX(pastEdge ? delta * 0.22 : delta);
   };
 
   const finishDrag = (pointerId: number, clientX: number | null) => {
@@ -245,65 +218,58 @@ export function LightboxModal({
       }, 0);
     }
 
-    if (delta < -threshold) {
-      goNext();
-    } else if (delta > threshold) {
-      goPrev();
-    }
+    if (delta < -threshold) move(1);
+    else if (delta > threshold) move(-1);
   };
 
-  // Portal to body: .ariel-panel uses backdrop-filter, which would otherwise contain fixed children.
+  // Portal to body so no ancestor stacking context sits above the overlay.
   return createPortal(
     <div
+      className="lightbox-overlay"
       data-testid="lightbox-modal"
       role="dialog"
       aria-modal="true"
       aria-label={file.originalName}
       onClick={closeOnBackdrop}
-      className="fixed inset-0 z-50 flex flex-col bg-[#181217]/95 backdrop-blur-sm select-none"
     >
-      {/* Frameless Top Bar: Title directly on top-left + X icon on top-right */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3.5 pb-2 sm:px-6">
-        <span
-          data-testid="lightbox-filename"
-          className="min-w-0 flex-1 truncate text-sm font-semibold text-[#FFFDF9]"
-          title={file.originalName}
-        >
-          {file.originalName}
-        </span>
+      <div className="lightbox-top">
+        <div className="min-w-0">
+          <div className="lightbox-title" data-testid="lightbox-filename" title={file.originalName}>
+            {file.originalName}
+          </div>
+          <div className="lightbox-counter" data-testid="lightbox-counter">
+            {safeIndex + 1} / {count}
+          </div>
+        </div>
         <button
           ref={closeButtonRef}
           type="button"
-          onClick={onClose}
+          className="lightbox-close"
           data-testid="lightbox-close-btn"
           aria-label="닫기"
           title="닫기"
-          className="-mr-2 inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#FFFDF9] transition-colors hover:bg-white/15"
+          onClick={onClose}
         >
-          <X className="h-5 w-5" />
+          <Icon name="x" size={22} />
         </button>
       </div>
 
-      {/* 3-Column Non-Overlapping Image Stage */}
-      <div
-        onClick={closeOnBackdrop}
-        className="flex min-h-0 flex-1 items-center gap-1 px-1 sm:gap-2 sm:px-3"
-      >
-        {count > 1 && (
-          <button
-            type="button"
-            onClick={goPrev}
-            data-testid="lightbox-prev-btn"
-            aria-label="이전 이미지"
-            title="이전 이미지"
-            className="inline-flex h-11 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#FFFDF9]/88 transition-colors hover:bg-white/10 hover:text-white sm:w-11"
-          >
-            <ChevronLeft className="h-6 w-6" />
-          </button>
-        )}
+      <div className="lightbox-stage" onClick={closeOnBackdrop}>
+        <button
+          type="button"
+          className="lightbox-nav"
+          data-testid="lightbox-prev-btn"
+          aria-label="이전 이미지"
+          title="이전 이미지"
+          disabled={atStart}
+          onClick={() => move(-1)}
+        >
+          <Icon name="chevronLeft" size={28} />
+        </button>
 
         <div
           ref={viewportRef}
+          className="lightbox-img-wrap overflow-hidden"
           data-testid="lightbox-viewport"
           onClick={closeOnBackdrop}
           onPointerDown={handlePointerDown}
@@ -311,7 +277,6 @@ export function LightboxModal({
           onPointerUp={(event) => finishDrag(event.pointerId ?? 0, event.clientX)}
           onPointerCancel={(event) => finishDrag(event.pointerId ?? 0, null)}
           style={{ touchAction: count > 1 ? 'pan-y' : 'auto' }}
-          className="flex h-full min-w-0 flex-1 items-center justify-center overflow-hidden px-1"
         >
           <div
             onClick={closeOnBackdrop}
@@ -326,57 +291,43 @@ export function LightboxModal({
           </div>
         </div>
 
-        {count > 1 && (
-          <button
-            type="button"
-            onClick={goNext}
-            data-testid="lightbox-next-btn"
-            aria-label="다음 이미지"
-            title="다음 이미지"
-            className="inline-flex h-11 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#FFFDF9]/88 transition-colors hover:bg-white/10 hover:text-white sm:w-11"
-          >
-            <ChevronRight className="h-6 w-6" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="lightbox-nav"
+          data-testid="lightbox-next-btn"
+          aria-label="다음 이미지"
+          title="다음 이미지"
+          disabled={atEnd}
+          onClick={() => move(1)}
+        >
+          <Icon name="chevronRight" size={28} />
+        </button>
       </div>
 
-      {/* Sleek Bottom Scrim Bar (Metadata + Save Original) */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-4 pt-3 pb-4 sm:px-6">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium tabular-nums text-[#F4ECE0]">
-          {file.width !== null && file.height !== null && (
-            <span>
-              {file.width} x {file.height}
-            </span>
-          )}
-          <span>{formatBytes(file.size)}</span>
-          <span data-testid="lightbox-counter" className="font-bold text-[#FCE6A6]">
-            {safeIndex + 1} / {count}
-          </span>
-        </div>
+      <div className="lightbox-bottom">
+        <span className="lightbox-size">{formatBytes(file.size)}</span>
         {readOnly ? null : onRemoveFile ? (
           <button
             type="button"
-            disabled={removeDisabled}
+            className="ariel-btn danger"
             data-testid="upload-lightbox-remove-btn"
             onClick={() => {
-              const nextIdx = count > 1 ? Math.min(safeIndex, count - 2) : 0;
-              setIndex(nextIdx);
+              setIndex(Math.min(safeIndex, Math.max(count - 2, 0)));
               onRemoveFile(file);
             }}
-            className="inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C83E5D] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#D64E6D] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <X className="h-4 w-4" />
+            <Icon name="trash" size={15} />
             <span>목록에서 제거</span>
           </button>
         ) : (
           <a
+            className="ariel-btn royal"
             href={file.downloadUrl}
             download={file.originalName}
             data-testid="lightbox-download-link"
             onClick={() => onDownloadFile?.(file)}
-            className="ariel-tile-royal inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold no-underline transition-all"
           >
-            <Download className="h-4 w-4" />
+            <Icon name="download" size={15} />
             <span>다운로드</span>
           </a>
         )}

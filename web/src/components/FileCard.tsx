@@ -1,0 +1,83 @@
+import { useState, type ReactNode } from 'react';
+import { extractExtensionLabel, formatBytes } from '../utils/format';
+import { fileIconName, Icon } from './Icon';
+
+interface FileCardProps {
+  id: string | number;
+  testIdPrefix?: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  thumbnailUrl: string | null;
+  /** Opens the image preview. Omitted for files that cannot be previewed. */
+  onPreview?: () => void;
+  action?: ReactNode;
+}
+
+export function FileCard({
+  id,
+  testIdPrefix = '',
+  name,
+  size,
+  mimeType,
+  thumbnailUrl,
+  onPreview,
+  action,
+}: FileCardProps) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  const previewButton = onPreview && (
+    <button
+      type="button"
+      className="file-preview-btn"
+      data-testid={`${testIdPrefix}file-preview-btn-${id}`}
+      aria-label={`${name} 미리보기`}
+      onClick={onPreview}
+    />
+  );
+
+  if (onPreview && thumbnailUrl && thumbnailUrl !== failedUrl) {
+    return (
+      <li className="file-block photo" data-testid={`${testIdPrefix}file-block-${id}`}>
+        <img
+          src={thumbnailUrl}
+          alt={name}
+          loading="lazy"
+          draggable={false}
+          onError={() => setFailedUrl(thumbnailUrl)}
+        />
+        {previewButton}
+        <div className="photo-scrim">
+          <div className="min-w-0 flex-1">
+            <div className="name" title={name}>
+              {name}
+            </div>
+            <div className="size">{formatBytes(size)}</div>
+          </div>
+          {action}
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <li className="file-block doc" data-testid={`${testIdPrefix}file-block-${id}`}>
+      {previewButton}
+      <div className="doc-top">
+        <div className="doc-icon-box">
+          <Icon name={fileIconName(mimeType)} size={18} />
+        </div>
+        <span className="doc-ext" data-testid={`${testIdPrefix}file-ext-${id}`}>
+          {extractExtensionLabel(name)}
+        </span>
+      </div>
+      <div className="doc-name" title={name}>
+        {name}
+      </div>
+      <div className="doc-bottom">
+        <span className="doc-size">{formatBytes(size)}</span>
+        {action}
+      </div>
+    </li>
+  );
+}

@@ -4,25 +4,24 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type WheelEvent,
 } from 'react';
 
 interface FileRailProps {
   children: ReactNode;
-  className?: string;
   testId?: string;
   /** Pass item count or key string so fade recalculates whenever children change. */
   itemCount?: number;
 }
 
 const FADE_THRESHOLD_PX = 6;
-const MAX_FADE_WIDTH_PX = 28;
+const PC_FADE_WIDTH_PX = 48;
+const MOBILE_FADE_WIDTH_PX = 34;
 const DRAG_CLICK_SUPPRESS_PX = 5;
 
-function computeMask(left: number, remaining: number): string {
-  const fadeL = left <= FADE_THRESHOLD_PX ? 0 : Math.min(MAX_FADE_WIDTH_PX, Math.round(left));
+function computeMask(left: number, remaining: number, maxFade: number): string {
+  const fadeL = left <= FADE_THRESHOLD_PX ? 0 : Math.min(maxFade, Math.round(left));
   const fadeR =
-    remaining <= FADE_THRESHOLD_PX ? 0 : Math.min(MAX_FADE_WIDTH_PX, Math.round(remaining));
+    remaining <= FADE_THRESHOLD_PX ? 0 : Math.min(maxFade, Math.round(remaining));
 
   if (fadeL === 0 && fadeR === 0) return 'none';
   if (fadeL > 0 && fadeR > 0) {
@@ -39,10 +38,10 @@ function computeMask(left: number, remaining: number): string {
  * - Dynamic edge fade-out mask ONLY on directions that actually have more scrollable content
  *   (pure opaque #000 endpoints at start/end and when non-overflowing)
  * - Window-tracked mouse drag scrolling (never drops when pointer leaves the rail)
- * - Vertical wheel -> horizontal scroll translation
+ * - Vertical wheel -> horizontal scroll translation until the rail reaches its end
  * - End spacer (::after) so the final card's right border is never clipped
  */
-export function FileRail({ children, className = '', testId, itemCount = 0 }: FileRailProps) {
+export function FileRail({ children, testId, itemCount = 0 }: FileRailProps) {
   const railRef = useRef<HTMLUListElement>(null);
   const [maskImage, setMaskImage] = useState<string>('none');
   const [dragging, setDragging] = useState(false);
@@ -58,7 +57,8 @@ export function FileRail({ children, className = '', testId, itemCount = 0 }: Fi
     }
     const left = el.scrollLeft;
     const remaining = maxScroll - left;
-    setMaskImage(computeMask(left, remaining));
+    const maxFade = el.closest('.screen-pc') ? PC_FADE_WIDTH_PX : MOBILE_FADE_WIDTH_PX;
+    setMaskImage(computeMask(left, remaining, maxFade));
   }, []);
 
   useEffect(() => {
@@ -128,12 +128,24 @@ export function FileRail({ children, className = '', testId, itemCount = 0 }: Fi
       }
     };
 
+    // Native listener: React registers wheel as passive, which would also scroll the panel behind.
+    const onWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const before = el.scrollLeft;
+      el.scrollLeft += event.deltaY;
+      if (el.scrollLeft === before) return;
+      updateFade();
+      event.preventDefault();
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
+      el.removeEventListener('wheel', onWheel);
       el.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -141,23 +153,12 @@ export function FileRail({ children, className = '', testId, itemCount = 0 }: Fi
     };
   }, [updateFade]);
 
-  const handleWheel = (event: WheelEvent<HTMLUListElement>) => {
-    const el = railRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
-    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
-      el.scrollLeft += event.deltaY;
-      updateFade();
-      event.preventDefault();
-    }
-  };
-
   return (
     <ul
       ref={railRef}
       data-testid={testId}
       data-file-rail="true"
       onScroll={updateFade}
-      onWheel={handleWheel}
       onClickCapture={(event) => {
         if (suppressClickRef.current) {
           event.preventDefault();
@@ -169,9 +170,7 @@ export function FileRail({ children, className = '', testId, itemCount = 0 }: Fi
           ? undefined
           : { maskImage, WebkitMaskImage: maskImage }
       }
-      className={`ariel-block-rail m-0 flex list-none gap-2.5 overflow-x-auto p-0 pt-0.5 pb-2 pl-0.5 select-none md:gap-[calc(14px*var(--pc-scale))] ${
-        dragging ? 'cursor-grabbing' : 'cursor-grab'
-      } ${className}`}
+      className={`file-rail ${dragging ? 'dragging' : ''}`}
     >
       {children}
     </ul>
