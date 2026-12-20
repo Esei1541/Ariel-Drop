@@ -115,7 +115,6 @@ class DirectTransferReceiveWorker(
                     senderName = result.senderName,
                     fileCount = result.fileCount,
                     totalSize = result.totalSize,
-                    firstFileName = result.firstFileName,
                     folderAttentionNote = "자동 저장 폴더 권한을 다시 확인하거나 직접 수신해 주세요.",
                 )
                 Result.success()

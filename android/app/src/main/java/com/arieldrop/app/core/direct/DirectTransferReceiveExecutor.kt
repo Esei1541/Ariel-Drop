@@ -150,7 +150,6 @@ sealed interface DirectTransferReceiveResult {
         val senderName: String,
         val fileCount: Int,
         val totalSize: Long,
-        val firstFileName: String,
     ) : DirectTransferReceiveResult
 
     data class RetryableFailure(
@@ -258,7 +257,6 @@ class DirectTransferReceiveExecutor(
                 senderName = transfer.senderName,
                 fileCount = transfer.fileCount,
                 totalSize = transfer.totalSize,
-                firstFileName = sortedFiles.first().originalName,
             )
         }
 
