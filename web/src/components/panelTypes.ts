@@ -1,8 +1,11 @@
+import type { ReactNode } from 'react';
 import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
 import type { BundleDto, PublicDeviceDto, StorageStats } from '../types/api';
 
-export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct';
+/** Screens only the desktop app has. */
+export type DesktopView = 'settings' | 'connection' | 'receive';
+export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct' | DesktopView;
 
 export type DialogueEvent =
   | { kind: 'action'; action: WebDialogueAction }
@@ -17,6 +20,9 @@ export interface PanelCommonProps {
 
 export interface UploadPanelProps extends PanelCommonProps {
   storage: StorageStats | null;
+  /** Shown above the form. */
+  notice?: ReactNode;
+  onDraftChange?: (hasDraft: boolean) => void;
   onUploadComplete: (input: {
     bundle: BundleDto;
     evictedBundleIds: string[];
@@ -25,6 +31,8 @@ export interface UploadPanelProps extends PanelCommonProps {
 }
 
 export interface DownloadPanelProps extends PanelCommonProps {
+  /** Shown instead of the bundle list. */
+  notice?: ReactNode;
   bundles: BundleDto[];
   totalBundles: number;
   loading: boolean;
@@ -47,6 +55,9 @@ export interface DevicesPanelProps extends PanelCommonProps {
 export interface DirectTransferPanelProps
   extends Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'> {
   onSendingChange?: (sending: boolean) => void;
+  /** Shown instead of the device list. */
+  notice?: ReactNode;
+  onDraftChange?: (hasDraft: boolean) => void;
 }
 
 export interface CharacterStageProps {

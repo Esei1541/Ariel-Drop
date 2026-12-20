@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { imageSrc } from '../desktop/bridge';
 import { extractExtensionLabel, formatBytes } from '../utils/format';
 import { fileIconName, Icon } from './Icon';
 
@@ -40,7 +41,7 @@ export function FileCard({
     return (
       <li className="file-block photo" data-testid={`${testIdPrefix}file-block-${id}`}>
         <img
-          src={thumbnailUrl}
+          src={imageSrc(thumbnailUrl)}
           alt={name}
           loading="lazy"
           draggable={false}

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { StorageStats } from '../types/api';
 import { formatStorageUsage, getStoragePercent } from '../utils/format';
 import { Icon } from './Icon';
@@ -51,15 +52,17 @@ export function StorageUsage({ storage }: { storage: StorageStats | null }) {
 export function PcHeader({
   storage,
   onGoHome,
+  status = <PrivatePill testId="pc-private-badge" />,
 }: {
   storage: StorageStats | null;
   onGoHome: () => void;
+  status?: ReactNode;
 }) {
   return (
     <header className="pc-header">
       <div className="flex items-center gap-[14px]">
         <Logo onGoHome={onGoHome} />
-        <PrivatePill testId="pc-private-badge" />
+        {status}
       </div>
       <div className="pc-storage-box" data-testid="pc-storage-gauge">
         <StorageUsage storage={storage} />

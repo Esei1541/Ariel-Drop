@@ -13,6 +13,7 @@
     "verify:e2e": "node scripts/verify-e2e.mjs"
   },
   "dependencies": {
+    "@tauri-apps/api": "2.13.0",
     "pretendard": "1.3.9",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

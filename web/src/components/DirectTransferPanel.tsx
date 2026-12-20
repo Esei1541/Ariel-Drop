@@ -12,6 +12,8 @@ import {
   sendDirectTransferWithProgress,
 } from '../api/client';
 import { DIRECT_PUSH_ASSETS } from '../assets/ariel';
+import type { DesktopFile } from '../desktop/bridge';
+import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { DirectTransferTargetDto } from '../types/api';
@@ -133,9 +135,11 @@ export function DirectTransferPanel({
   onBackHome,
   onTriggerDialogue,
   onSendingChange,
+  notice,
+  onDraftChange,
 }: DirectTransferPanelProps) {
   const isMobile = useIsMobileViewport();
-  const draft = useDraftFiles();
+  const draft = useDraftFiles(onDraftChange);
   const [step, setStep] = useState<1 | 2>(1);
   const [status, setStatus] = useState<DirectScreenStatus>('compose');
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
@@ -209,7 +213,7 @@ export function DirectTransferPanel({
   const selectedDevice = targets.find((device) => device.id === selectedDeviceId) ?? null;
   const fileSummary = `보낼 파일 ${draft.items.length}개 (${formatBytes(draft.totalBytes)})`;
 
-  const addFiles = (files: File[]) => {
+  const addFiles = (files: (File | DesktopFile)[]) => {
     if (sending || status !== 'compose' || files.length === 0) return;
     draft.add(files);
   };
@@ -227,6 +231,8 @@ export function DirectTransferPanel({
       });
       if (!mountedRef.current) return;
       setStatus('success');
+      // The files stay listed, but leaving the screen does not lose them anymore.
+      onDraftChange?.(false);
       onTriggerDialogue('uploadSuccess');
     } catch (err) {
       if (!mountedRef.current) return;
@@ -262,6 +268,11 @@ export function DirectTransferPanel({
       addFiles(Array.from(event.dataTransfer.files));
     },
   };
+
+  useDesktopDrop(
+    (next) => setDraggingDrop(next && !sending && status === 'compose'),
+    addFiles,
+  );
 
   const handleSwipeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (swipeRef.current) return;
@@ -370,7 +381,8 @@ export function DirectTransferPanel({
   );
 
   const deviceArea =
-    targets.length > 0 ? (
+    notice ??
+    (targets.length > 0 ? (
       <div className="device-list pickable" data-testid="direct-device-list">
         {targets.map((device) => (
           <DevicePickCard
@@ -395,7 +407,7 @@ export function DirectTransferPanel({
         testId="direct-no-devices"
         text="전송할 수 있는 승인된 기기가 없어요."
       />
-    );
+    ));
 
   const deviceStep = (
     <div className="slide-page">

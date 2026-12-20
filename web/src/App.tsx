@@ -23,6 +23,12 @@ import { MobileTitleBar, PcHeader } from './components/HeaderBar';
 import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
 import { UploadPanel } from './components/UploadPanel';
+import { isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
+import { ConnectionPanel } from './desktop/ConnectionPanel';
+import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
+import { ReceivePanel } from './desktop/ReceivePanel';
+import { SettingsPanel } from './desktop/SettingsPanel';
+import { useDesktopState } from './desktop/useDesktop';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import type { BundleDto, PublicDeviceDto, StorageStats } from './types/api';
 
@@ -30,7 +36,19 @@ const PAGE_LIMIT = 50;
 const STATUS_DIALOGUE_DURATION_MS = 4000;
 const LOBBY_AUTO_DIALOGUE_MS = 10000;
 
+const DESKTOP_VIEWS: Record<string, ActiveView> = {
+  '/settings': 'settings',
+  '/connection': 'connection',
+  '/receive': 'receive',
+};
+
+/** Screens of the desktop app with the narrower speech bubble of its design. */
+const DESK_ONLY_VIEWS = new Set<ActiveView>(['lobby', 'settings', 'connection', 'receive']);
+/** Screens a missed transfer does not replace: files may be getting picked, or one is shown. */
+const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'direct', 'receive']);
+
 function viewFromPathname(pathname: string): ActiveView {
+  if (isDesktop && DESKTOP_VIEWS[pathname]) return DESKTOP_VIEWS[pathname];
   if (pathname === '/upload') return 'upload';
   if (pathname === '/download') return 'download';
   if (pathname === '/devices') return 'devices';
@@ -50,6 +68,20 @@ function historyIndex(): number {
 
 export function App() {
   const isMobile = useIsMobileViewport();
+  const desktopState = useDesktopState();
+  const desktopRef = useRef<DesktopState | null>(null);
+  desktopRef.current = desktopState;
+  /** The desktop app can only ask for shared files once the server approved this computer. */
+  const canLoad = !isDesktop || desktopState?.status === 'APPROVED';
+  const [receiveId, setReceiveId] = useState<string | null>(null);
+  /** Transfers the receive screen already showed. */
+  const offeredRef = useRef<Set<string>>(new Set());
+  /** Receive screen to open next: a given transfer, or the oldest one that waits for an answer. */
+  const [receiveRequest, setReceiveRequest] = useState<{ id: string | null } | null>(
+    isDesktop ? { id: null } : null,
+  );
+  /** Picked files are on the screen, which leaving it would drop. */
+  const [hasDraft, setHasDraft] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>(() =>
     typeof window !== 'undefined' ? viewFromPathname(window.location.pathname) : 'lobby',
   );
@@ -188,6 +220,7 @@ export function App() {
 
   const refreshStorage = useCallback(
     async (options: { allowStorageHighLine?: boolean } = {}) => {
+      if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
       try {
         const next = await fetchStorageStats();
         storageRef.current = next;
@@ -207,6 +240,7 @@ export function App() {
   );
 
   const refreshBundles = useCallback(async () => {
+    if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
     setBundlesLoading(true);
     setBundlesError(null);
     try {
@@ -240,6 +274,8 @@ export function App() {
   }, [bundles.length, bundlesLoadingMore]);
 
   const refreshDevices = useCallback(async (): Promise<PublicDeviceDto[] | null> => {
+    // Devices are managed on the web page only.
+    if (isDesktop) return null;
     setDevicesLoading(true);
     setDevicesError(null);
     try {
@@ -254,8 +290,17 @@ export function App() {
     }
   }, []);
 
+  useEffect(preloadCharacterAssets, []);
+
   useEffect(() => {
-    preloadCharacterAssets();
+    if (!canLoad) {
+      storageRef.current = null;
+      setStorage(null);
+      setBundles([]);
+      setTotalBundles(0);
+      setBundlesLoading(false);
+      return;
+    }
     void refreshStorage({ allowStorageHighLine: true });
     void refreshBundles();
     void refreshDevices().then((loaded) => {
@@ -264,7 +309,7 @@ export function App() {
         triggerDialogue(hasPending ? 'pendingDevice' : 'devicesIdle');
       }
     });
-  }, [refreshBundles, refreshDevices, refreshStorage, triggerDialogue]);
+  }, [canLoad, refreshBundles, refreshDevices, refreshStorage, triggerDialogue]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -300,7 +345,7 @@ export function App() {
         }
       } else if (view === 'download') triggerDialogue('enterDownload');
       else if (view === 'direct') triggerDialogue('enterUpload');
-      else {
+      else if (view === 'devices') {
         const hasPending = devices.some((d) => d.status === 'PENDING');
         triggerDialogue(hasPending ? 'pendingDevice' : 'devicesIdle');
       }
@@ -350,7 +395,7 @@ export function App() {
       } else if (nextView === 'direct') {
         triggerDialogue('enterUpload');
         void refreshDevices();
-      } else {
+      } else if (nextView === 'devices') {
         void refreshDevices().then((loaded) => {
           if (activeViewRef.current !== 'devices') return;
           const list = loaded ?? devices;
@@ -402,17 +447,124 @@ export function App() {
     directSendingRef.current = sending;
   }, []);
 
+  const deviceStatus = desktopState?.status;
+  const shownStatusRef = useRef<DesktopState['status'] | undefined>(undefined);
+  useEffect(() => {
+    const previous = shownStatusRef.current;
+    shownStatusRef.current = deviceStatus;
+    if (deviceStatus === undefined || deviceStatus === previous) return;
+    if (deviceStatus === 'PENDING') triggerDialogue('androidPending');
+    else if (deviceStatus === 'APPROVED' && previous !== undefined) {
+      triggerDialogue('androidApproved');
+    }
+    // Without an approval there is nothing to do but connect.
+    if (deviceStatus === 'REVOKED' || (previous === undefined && deviceStatus !== 'APPROVED')) {
+      navigateTo('connection');
+    }
+  }, [deviceStatus, navigateTo, triggerDialogue]);
+
+  useEffect(() => {
+    if (!isDesktop) return undefined;
+    const stops = [
+      onDesktopEvent<string | null>('window-opened', (id) => setReceiveRequest({ id })),
+      // Coming back to a window that stayed open only brings up what was not shown yet.
+      onDesktopEvent('window-focused', () => {
+        const { autoReceive: automatic, pending = [] } = desktopRef.current ?? {};
+        if (KEPT_ON_FOCUS.has(activeViewRef.current) || automatic) return;
+        if (pending.some(({ id }) => !offeredRef.current.has(id))) {
+          // The window opened for a clicked notification gets the focus too.
+          setReceiveRequest((request) => request ?? { id: null });
+        }
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  }, []);
+
+  const openConnection = () => navigateTo('connection');
+  const oldestPendingId = desktopState?.autoReceive ? undefined : desktopState?.pending[0]?.id;
+  const pendingKnown = desktopState?.pendingKnown ?? false;
+  useEffect(() => {
+    if (receiveRequest === null) return;
+    const { id } = receiveRequest;
+    if (hasDraft) {
+      // Picked files stay in front. A clicked notification is answered once they are gone.
+      if (id === null) setReceiveRequest(null);
+      return;
+    }
+    // Leaving the first screen by hand means the waiting transfers can wait.
+    if (id === null && !pendingKnown && activeView === 'lobby') return;
+    setReceiveRequest(null);
+    const next = id ?? (pendingKnown ? oldestPendingId : undefined);
+    if (next === undefined) return;
+    setReceiveId(next);
+    navigateTo('receive');
+  }, [activeView, hasDraft, navigateTo, oldestPendingId, pendingKnown, receiveRequest]);
+  useEffect(() => {
+    if (activeView === 'receive' && receiveId !== null) offeredRef.current.add(receiveId);
+  }, [activeView, receiveId]);
+
+  const senderName = desktopState?.pending.find((item) => item.id === receiveId)?.senderName;
+  const autoReceive = desktopState?.autoReceive;
+  useEffect(() => {
+    let line: DialogueEntry;
+    if (activeView === 'settings') {
+      line = {
+        expr: 'default',
+        text: desktopRef.current?.autoReceive
+          ? '자동 수신 켜 뒀어요. 파일이 오면 내가 바로 받아 둘게요.'
+          : '자동 수신 켜 두면 내가 알아서 바로 받아 둘게요.',
+      };
+    } else if (activeView === 'receive' && senderName !== undefined) {
+      line = {
+        expr: 'surprised',
+        text: `${senderName}에서 파일이 왔어요. 받을 건가요, 치워 버릴까요?`,
+      };
+    } else {
+      if (activeView === 'connection' && desktopRef.current?.status === 'APPROVED') {
+        triggerDialogue('androidApproved');
+      }
+      return;
+    }
+    clearStatusRevert();
+    dialogueRef.current = line;
+    setDialogue(line);
+  }, [activeView, clearStatusRevert, senderName, triggerDialogue]);
+
+  const finishReceive = () => {
+    const next = desktopRef.current?.pending.find((item) => item.id !== receiveId);
+    if (next && !autoReceive) setReceiveId(next.id);
+    else navigateTo('lobby');
+  };
+
+  const unapproved = isDesktop && desktopState !== null && !canLoad && (
+    <UnapprovedCard onOpenConnection={openConnection} />
+  );
+
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
 
   // Both layouts keep the open panel at the same position in the tree, so rotating a phone or
   // resizing the window does not drop the files picked so far.
   return (
-    <div className={`${isMobile ? 'screen-mobile' : 'screen-pc'} ${isDirect ? 'direct' : ''}`}>
+    <div
+      className={`${isMobile ? 'screen-mobile' : 'screen-pc'} ${isDirect ? 'direct' : ''} ${
+        isDesktop ? `desk-app ${DESK_ONLY_VIEWS.has(activeView) ? 'desk-only' : ''}` : ''
+      }`}
+    >
       {isMobile ? isDirect ? <MobileRings cx={292} cy={742} /> : <MobileRings /> : <PcRings />}
 
       <div className={isMobile ? 'contents' : 'pc-inner-bounds'}>
-        {!isMobile && <PcHeader storage={storage} onGoHome={goHome} />}
+        {!isMobile && (
+          <PcHeader
+            storage={storage}
+            onGoHome={goHome}
+            status={
+              isDesktop ? (
+                <DesktopStatusPill state={desktopState} onOpen={openConnection} />
+              ) : undefined
+            }
+          />
+        )}
 
         <main className={isMobile || isDirect ? 'contents' : 'pc-body'}>
           {!isMobile && !isDirect && (
@@ -439,15 +591,43 @@ export function App() {
                 <PcLobbyPanel
                   bundleCount={badgeBundleCount}
                   pendingCount={pendingCount}
+                  updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                   onNavigate={navigateTo}
                 />
               ))}
+
+            {desktopState && activeView === 'settings' && (
+              <SettingsPanel
+                state={desktopState}
+                onBackHome={goHome}
+                onAnnounceStatus={announceStatus}
+              />
+            )}
+            {desktopState && activeView === 'connection' && (
+              <ConnectionPanel
+                state={desktopState}
+                onBackHome={goHome}
+                onAnnounceStatus={announceStatus}
+              />
+            )}
+            {desktopState && activeView === 'receive' && receiveId !== null && (
+              <ReceivePanel
+                key={receiveId}
+                state={desktopState}
+                transferId={receiveId}
+                onBackHome={goHome}
+                onAnnounceStatus={announceStatus}
+                onAnswered={finishReceive}
+              />
+            )}
 
             {activeView === 'direct' && (
               <DirectTransferPanel
                 onBackHome={goHome}
                 onTriggerDialogue={triggerDialogue}
                 onSendingChange={handleDirectSendingChange}
+                notice={unapproved || undefined}
+                onDraftChange={setHasDraft}
               />
             )}
 
@@ -459,6 +639,8 @@ export function App() {
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
                 onUploadComplete={handleUploadComplete}
+                notice={unapproved || undefined}
+                onDraftChange={setHasDraft}
               />
             )}
 
@@ -476,6 +658,7 @@ export function App() {
                 onRefresh={refreshBundles}
                 onLoadMore={loadMoreBundles}
                 onBundleDeleted={handleBundleDeleted}
+                notice={unapproved || undefined}
               />
             )}
 
