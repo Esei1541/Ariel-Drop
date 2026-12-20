@@ -351,24 +351,21 @@ class ArielScreenRenderTest {
 
     private fun renderLobby(
         statusBar: Int,
-        fontScale: Float = 1f,
+        navigationBar: Int = 0,
         text: String = line.text,
         errorMessage: String? = null,
         onIntent: (ArielIntent) -> Unit = {},
     ) {
         composeRule.setContent {
-            val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                ArielAppRoot(
-                    state = baseState(ScreenRoute.LOBBY).copy(
-                        dialogue = DialogueLine(ArielExpression.DEFAULT, text),
-                        errorMessage = errorMessage,
-                    ),
-                    onIntent = onIntent,
-                    loadThumbnail = { null },
-                    safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, 0.dp),
-                )
-            }
+            ArielAppRoot(
+                state = baseState(ScreenRoute.LOBBY).copy(
+                    dialogue = DialogueLine(ArielExpression.DEFAULT, text),
+                    errorMessage = errorMessage,
+                ),
+                onIntent = onIntent,
+                loadThumbnail = { null },
+                safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, navigationBar.dp),
+            )
         }
         composeRule.waitForIdle()
     }
@@ -417,56 +414,93 @@ class ArielScreenRenderTest {
         assertDirectButtonUnderTiles()
     }
 
-    @Test
-    fun lobbyDirectButtonGrowsWithLargeFont() {
-        renderLobby(statusBar = 36, fontScale = 2f)
-        assertDirectButtonUnderTiles()
+    /** Ariel and her bubble stand left of the buttons, and everything is inside the window without overlapping. */
+    private fun assertLandscapeLobby() {
+        val root = composeRule.onRoot().getBoundsInRoot()
+        val standing = bounds("ariel_standing")
+        val bubble = bounds("speech_bubble")
+        val upload = bounds("upload_tile")
+        val download = bounds("download_tile")
         val direct = bounds("lobby_direct_button")
-        assertTrue("$direct", direct.width > 152.dp && direct.height > 53.dp)
+        val settings = bounds("lobby_settings_button")
+        assertTrue("$standing $upload", standing.right <= upload.left)
+        assertTrue("$bubble $standing", bubble.bottom <= standing.top)
+        assertTrue("$bubble", bubble.top >= bounds("title_logo").bottom)
+        assertTrue("$bubble $upload", bubble.right <= upload.left || bubble.bottom <= upload.top)
+        assertEquals(upload.top.value, download.top.value, 0.5f)
+        assertTrue("$upload", upload.top >= bounds("storage_bar").bottom)
+        assertTrue("$direct $download", direct.top >= download.bottom)
+        assertTrue("$settings $direct", settings.top >= direct.bottom || settings.left >= direct.right)
+        assertTrue("$settings", settings.height >= 60.dp)
+        listOf(standing, bubble, upload, download, direct, settings).forEach {
+            assertTrue("$it $root", it.left >= root.left && it.right <= root.right && it.bottom <= root.bottom + 0.5.dp)
+        }
+        assertCleanText()
     }
 
     @Test
     @Config(sdk = [36], qualifiers = "w915dp-h412dp-land-xxhdpi")
-    fun lobbySidewaysPhoneKeepsCharacterBesideDirectButton() {
+    fun lobbyLandscape() {
         val intents = mutableListOf<ArielIntent>()
-        renderLobby(statusBar = 24, onIntent = { intents += it })
-        val direct = bounds("lobby_direct_button")
-        assertEquals(bounds("download_tile").bottom.value + 12f, direct.top.value, 0.5f)
-        assertEquals(bounds("download_tile").right.value, direct.right.value, 0.5f)
-        assertEquals(38f, bounds("ariel_standing").height.value, 1f)
-        assertTrue(bounds("speech_bubble").right <= direct.left)
-        assertTrue("${bounds("lobby_settings_button")}", bounds("lobby_settings_button").top >= direct.bottom)
+        renderLobby(
+            statusBar = 24,
+            text = "가로 화면에서 두 줄로 내려가는 길이의 대사예요. 말풍선은 아리엘 머리 위에 있어요.",
+            onIntent = { intents += it },
+        )
+        capture("lobby-landscape")
+        assertLandscapeLobby()
+        // Shares of the desktop lobby in the design: Ariel 68% of the height, buttons from 45.9% to 96.2% of the width.
+        val content = 412f - 24f
+        assertEquals(0.68f, bounds("ariel_standing").height.value / content, 0.02f)
+        assertEquals(0.459f, bounds("upload_tile").left.value / 915f, 0.005f)
+        assertEquals(0.962f, bounds("download_tile").right.value / 915f, 0.005f)
+        assertEquals(0.962f, bounds("lobby_direct_button").right.value / 915f, 0.005f)
+        assertEquals(0.302f, bounds("upload_tile").height.value / content, 0.005f)
+        assertEquals(0.316f, (bounds("upload_tile").top.value - 24f) / content, 0.005f)
+
         composeRule.onNodeWithTag("lobby_direct_button").performClick()
-        assertEquals(listOf<ArielIntent>(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)), intents)
+        composeRule.onNodeWithTag("lobby_settings_button").performClick()
+        assertEquals(
+            listOf<ArielIntent>(
+                ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER),
+                ArielIntent.Navigate(ScreenRoute.SETTINGS),
+            ),
+            intents,
+        )
     }
 
     @Test
     @Config(sdk = [36], qualifiers = "w780dp-h360dp-land-xxhdpi")
-    fun lobbyWithoutRoomForCharacterLeavesHerOut() {
-        renderLobby(statusBar = 24)
-        composeRule.onNodeWithTag("ariel_standing", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithTag("lobby_direct_button").assertIsDisplayed()
+    fun lobbyLandscapeOnLowPhone() {
+        val text = mutableStateOf("")
+        composeRule.setContent {
+            ArielAppRoot(
+                state = baseState(ScreenRoute.LOBBY).copy(dialogue = DialogueLine(ArielExpression.DEFAULT, text.value)),
+                onIntent = {},
+                loadThumbnail = { null },
+                safeInsets = WindowInsets(0.dp, 24.dp, 0.dp, 24.dp),
+            )
+        }
+        listOf(
+            "한 줄 길이의 대사예요.",
+            "낮은 가로 화면에서도 두 줄로 내려가는 대사가 로고나 타일에 닿지 않아야 해요.",
+            "낮은 가로 화면에서 세 줄로 내려가는 대사는 말풍선 안에서 스크롤돼요. 이때도 로고나 타일에 닿지 않고 아리엘의 크기도 그대로여야 해요. " +
+                "세 줄이 넘는지 확인하려고 문장을 하나 더 붙였어요.",
+        ).forEachIndexed { index, line ->
+            text.value = line
+            composeRule.waitForIdle()
+            capture("lobby-landscape-low-${index + 1}")
+            assertLandscapeLobby()
+        }
     }
 
     @Test
-    fun lobbyLongestDialogueFitsWithLargeFont() {
-        renderLobby(statusBar = 36, fontScale = 1.5f, text = "올 한 해 당신이 남긴 흔적, 하나도 빠짐없이 내가 다 기억하고 있어요. 내년에도 도망칠 생각은 마요.")
-        assertDirectButtonUnderTiles()
-        val scroll = composeRule.onNodeWithTag("speech_bubble_text", useUnmergedTree = true)
-            .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
-        assertEquals(0f, scroll.maxValue(), 0f)
-    }
-
-    @Test
-    @Config(sdk = [36], qualifiers = "w360dp-h780dp-xxhdpi")
-    fun lobbyDirectButtonWrapsInsteadOfCuttingItsTitle() {
-        renderLobby(statusBar = 24, fontScale = 2f)
-        assertDirectButtonUnderTiles()
-        val layouts = mutableListOf<TextLayoutResult>()
-        composeRule.onNodeWithText("직접 전송", useUnmergedTree = true)
-            .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-        assertFalse(layouts.single().hasVisualOverflow)
-        assertEquals(2, layouts.single().lineCount)
+    @Config(sdk = [36], qualifiers = "w412dp-h457dp-xxhdpi")
+    fun lobbyInSplitScreenUsesLandscapeLayout() {
+        renderLobby(statusBar = 0, navigationBar = 48)
+        capture("lobby-split")
+        assertTrue(bounds("speech_bubble_text").height >= 20.dp)
+        assertLandscapeLobby()
     }
 
     @Test

@@ -10,6 +10,7 @@ import { MobileTitleBar } from '../src/components/HeaderBar';
 import { PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
 import type { BundleDto, PublicDeviceDto, StorageStats } from '../src/types/api';
+import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
 
 const sampleStorage: StorageStats = {
   usedBytes: 600,
@@ -214,7 +215,7 @@ describe('ArielDrop Web UI Components', () => {
     const revokedUrls: string[] = [];
 
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query === '(max-width: 767px)',
+      matches: query === MOBILE_MEDIA_QUERY,
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -316,7 +317,7 @@ describe('ArielDrop Web UI Components', () => {
 
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       get matches() {
-        return query === '(max-width: 767px)' ? isMobile : false;
+        return query === MOBILE_MEDIA_QUERY ? isMobile : false;
       },
       media: query,
       onchange: null,

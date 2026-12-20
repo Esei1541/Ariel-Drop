@@ -187,14 +187,6 @@ a.ariel-btn {
   max-width: calc((100% - 12px) / 2);
 }
 
-/* Wide screens have room for the button beside the bubble, so it takes no height there. */
-@media (min-width: 600px) {
-  .mobile-secondary-row {
-    z-index: 11;
-    margin-bottom: -65px;
-  }
-}
-
 /* Mobile screens behind the lobby: header, scrolling body and bottom bar above the portrait dock */
 .mobile-panel {
   flex: 1;
@@ -770,7 +762,7 @@ ul.file-rail {
   font-size: 13px;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 768px), (min-width: 600px) and (orientation: landscape) {
   .lightbox-overlay .lightbox-top {
     padding: 24px 32px 14px;
   }
