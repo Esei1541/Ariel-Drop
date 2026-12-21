@@ -1,4 +1,4 @@
-# Runs programs as another account, reads message boxes and answers file dialogs, for run.mjs.
+# Runs programs as another account and reads message boxes, for run.mjs.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -66,29 +66,3 @@ public static class Smoke {
   }
 }
 '@
-
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-
-# Answers the file dialog of the app: puts `path` into the name field unless it is empty, then presses OK, or
-# Cancel. Returns the title of the dialog, or nothing while there is none.
-function Answer-Dialog([string]$path, [bool]$accept) {
-  $ui = [System.Windows.Automation.AutomationElement]
-  $match = { param($property, $value) New-Object System.Windows.Automation.PropertyCondition($property, $value) }
-  $app = Get-Process ArielDrop -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $app) { return '' }
-  $mine = New-Object System.Windows.Automation.AndCondition(
-    (& $match $ui::ProcessIdProperty $app.Id), (& $match $ui::ClassNameProperty '#32770'))
-  $dialog = $ui::RootElement.FindFirst('Descendants', $mine)
-  if (-not $dialog) { return '' }
-  if ($path) {
-    # The name of a file to save, or of a folder to pick.
-    $field = '1001', '1152' | ForEach-Object { $dialog.FindFirst('Descendants', (& $match $ui::AutomationIdProperty $_)) } |
-      Where-Object { $_ -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } |
-      Select-Object -First 1
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
-  }
-  $id = if ($accept) { '1' } else { '2' }
-  $button = $dialog.FindFirst('Children', (& $match $ui::AutomationIdProperty $id))
-  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-  return $dialog.Current.Name
-}
