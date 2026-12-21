@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { ApiClientError, uploadBundleWithProgress, type UploadProgress } from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
-import type { DesktopFile } from '../desktop/bridge';
+import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { usePastedFiles } from '../hooks/usePastedFiles';
 import { formatBytes } from '../utils/format';
 import { DraftFileList } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
@@ -89,11 +90,22 @@ export function UploadPanel({
   };
 
   const addFiles = (files: (File | DesktopFile)[]) => {
-    if (controllerRef.current || files.length === 0) return;
+    if (files.length === 0) return;
+    if (controllerRef.current) {
+      const desktopFiles = files.filter(isDesktopFile);
+      if (desktopFiles.length > 0) void Promise.resolve(desktop.forgetFiles(desktopFiles)).catch(() => {});
+      return;
+    }
     const count = draft.add(files);
     resetNotices();
     if (count >= MANY_FILES_THRESHOLD) onTriggerDialogue('manyFiles');
   };
+
+  usePastedFiles(
+    !uploading,
+    addFiles,
+    () => draft.items.map((item) => item.file.name),
+  );
 
   const removeFile = (id: number) => {
     draft.remove(id);

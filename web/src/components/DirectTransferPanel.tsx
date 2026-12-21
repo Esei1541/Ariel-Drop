@@ -12,10 +12,11 @@ import {
   sendDirectTransferWithProgress,
 } from '../api/client';
 import { DIRECT_PUSH_ASSETS } from '../assets/ariel';
-import type { DesktopFile } from '../desktop/bridge';
+import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, withRo } from '../utils/format';
 import { DraftFileList, DraftFileRail } from './DraftFileList';
@@ -135,6 +136,7 @@ export function DirectTransferPanel({
   onBackHome,
   onTriggerDialogue,
   onSendingChange,
+  online = true,
   notice,
   onDraftChange,
 }: DirectTransferPanelProps) {
@@ -210,13 +212,33 @@ export function DirectTransferPanel({
     if (choosingDevice) void loadTargets();
   }, [choosingDevice, loadTargets]);
 
+  // Coming back online refreshes a list that is empty or failed, and the one of the compose screen.
+  const wasOnlineRef = useRef(online);
+  useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = online;
+    if (wasOnline || !online) return;
+    if (targetsError !== null || targets.length === 0 || status === 'compose') void loadTargets();
+  }, [online, targets.length, targetsError, status, loadTargets]);
+
   const selectedDevice = targets.find((device) => device.id === selectedDeviceId) ?? null;
   const fileSummary = `보낼 파일 ${draft.items.length}개 (${formatBytes(draft.totalBytes)})`;
 
   const addFiles = (files: (File | DesktopFile)[]) => {
-    if (sending || status !== 'compose' || files.length === 0) return;
+    if (files.length === 0) return;
+    if (controllerRef.current || sending || status !== 'compose') {
+      const desktopFiles = files.filter(isDesktopFile);
+      if (desktopFiles.length > 0) void Promise.resolve(desktop.forgetFiles(desktopFiles)).catch(() => {});
+      return;
+    }
     draft.add(files);
   };
+
+  usePastedFiles(
+    !sending && status === 'compose',
+    addFiles,
+    () => draft.items.map((item) => item.file.name),
+  );
 
   const startSend = async () => {
     if (controllerRef.current || draft.items.length === 0 || !selectedDevice) return;

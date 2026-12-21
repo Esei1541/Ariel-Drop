@@ -36,12 +36,16 @@ pub struct UploadFile {
     pub size: u64,
 }
 
+/// Clients with connections of their own, so that trouble with one kind of request leaves the others
+/// alone.
 #[derive(Clone)]
 pub struct Api {
     json: Client,
+    /// Waits longer than the server is ever silent on the event stream, which is 25 seconds.
+    events: Client,
+    download: Client,
     /// No read timeout: the answer to an upload only comes after the last byte.
     upload: Client,
-    download: Client,
 }
 
 /// One registered device on one server.
@@ -60,11 +64,17 @@ impl Api {
                 .user_agent(user_agent)
                 .connect_timeout(Duration::from_secs(10))
                 .redirect(redirect::Policy::none())
+                // A connection dies without a word when the computer changes its network.
+                .tcp_keepalive(Duration::from_secs(10))
+                .http2_keep_alive_interval(Duration::from_secs(10))
+                .http2_keep_alive_timeout(Duration::from_secs(5))
         };
+        let watched = || builder().http2_keep_alive_while_idle(true);
         Self {
-            json: builder().timeout(Duration::from_secs(30)).build().expect("a client builds"),
+            json: watched().timeout(Duration::from_secs(30)).build().expect("a client builds"),
+            events: watched().read_timeout(Duration::from_secs(35)).build().expect("a client builds"),
+            download: watched().read_timeout(Duration::from_secs(15)).build().expect("a client builds"),
             upload: builder().build().expect("a client builds"),
-            download: builder().read_timeout(Duration::from_secs(60)).build().expect("a client builds"),
         }
     }
 
@@ -209,7 +219,7 @@ impl Session {
     pub async fn events(&self) -> Result<impl Stream<Item = Result<()>> + Unpin> {
         let path = "/api/v1/direct-transfers/events";
         let response = check(
-            self.signed(&self.api.download, Method::GET, path, EMPTY_BODY_SHA256)?
+            self.signed(&self.api.events, Method::GET, path, EMPTY_BODY_SHA256)?
                 .header(header::ACCEPT, "text/event-stream")
                 .send()
                 .await?,

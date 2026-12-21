@@ -166,6 +166,7 @@ export const desktop = {
   rename: (name: string) => invoke<void>('rename', { name }),
   request: <T>(method: string, path: string) => invoke<T>('request', { method, path }),
   pickFiles: async () => (await invoke<PickedFile[]>('pick_files')).map(toDesktopFile),
+  pasteFiles: async () => (await invoke<PickedFile[]>('paste_files')).map(toDesktopFile),
   forgetFiles: (files: DesktopFile[]) =>
     invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
   uploadBundle: <T>(

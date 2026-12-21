@@ -101,6 +101,12 @@ export function App() {
   const [bundlesLoading, setBundlesLoading] = useState(true);
   const [bundlesLoadingMore, setBundlesLoadingMore] = useState(false);
   const [bundlesError, setBundlesError] = useState<string | null>(null);
+  const bundlesRef = useRef<BundleDto[]>([]);
+  bundlesRef.current = bundles;
+  const bundlesErrorRef = useRef<string | null>(null);
+  bundlesErrorRef.current = bundlesError;
+  /** Counts the loads of the list, so that a slow one cannot replace the result of a newer one. */
+  const bundlesGenerationRef = useRef(0);
 
   const [devices, setDevices] = useState<PublicDeviceDto[]>([]);
   const [devicesLoading, setDevicesLoading] = useState(true);
@@ -240,27 +246,60 @@ export function App() {
     [triggerDialogue],
   );
 
-  const refreshBundles = useCallback(async () => {
+  /**
+   * Loads the list from its start, one page at a time, until `targetCount` bundles are in.
+   * Only the newest call may change the list, whichever finishes last.
+   */
+  const loadBundlePages = useCallback(async (targetCount: number) => {
     if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
+    bundlesGenerationRef.current += 1;
+    const generation = bundlesGenerationRef.current;
     setBundlesLoading(true);
+    setBundlesLoadingMore(false);
     setBundlesError(null);
     try {
-      const res = await fetchBundles({ limit: PAGE_LIMIT, offset: 0 });
-      setBundles(res.items);
-      setTotalBundles(res.total);
+      const loaded: BundleDto[] = [];
+      const seen = new Set<string>();
+      let total = 0;
+      for (let offset = 0; ; offset += PAGE_LIMIT) {
+        const res = await fetchBundles({ limit: PAGE_LIMIT, offset });
+        if (generation !== bundlesGenerationRef.current) return;
+        total = res.total;
+        for (const item of res.items) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          loaded.push(item);
+        }
+        const reachedEnd = res.items.length < PAGE_LIMIT || offset + PAGE_LIMIT >= res.total;
+        // A bundle added meanwhile shifts the pages, so the count of distinct ones decides.
+        if (reachedEnd || loaded.length >= targetCount) break;
+      }
+      setBundles(loaded);
+      setTotalBundles(total);
     } catch (err) {
+      if (generation !== bundlesGenerationRef.current) return;
       setBundlesError(err instanceof Error ? err.message : '목록을 불러오지 못했습니다.');
     } finally {
-      setBundlesLoading(false);
+      if (generation === bundlesGenerationRef.current) setBundlesLoading(false);
     }
   }, []);
 
+  const refreshBundles = useCallback(() => loadBundlePages(PAGE_LIMIT), [loadBundlePages]);
+
+  /** Reloads the list with as many bundles as `더 보기` had unfolded. */
+  const refreshUnfoldedBundles = useCallback(
+    () => loadBundlePages(Math.max(PAGE_LIMIT, bundlesRef.current.length)),
+    [loadBundlePages],
+  );
+
   const loadMoreBundles = useCallback(async () => {
     if (bundlesLoadingMore) return;
+    const generation = bundlesGenerationRef.current;
     setBundlesLoadingMore(true);
     setBundlesError(null);
     try {
       const res = await fetchBundles({ limit: PAGE_LIMIT, offset: bundles.length });
+      if (generation !== bundlesGenerationRef.current) return;
       setBundles((prev) => {
         const existingIds = new Set(prev.map((item) => item.id));
         const appended = res.items.filter((item) => !existingIds.has(item.id));
@@ -268,9 +307,10 @@ export function App() {
       });
       setTotalBundles(res.total);
     } catch (err) {
+      if (generation !== bundlesGenerationRef.current) return;
       setBundlesError(err instanceof Error ? err.message : '목록을 더 불러오지 못했습니다.');
     } finally {
-      setBundlesLoadingMore(false);
+      if (generation === bundlesGenerationRef.current) setBundlesLoadingMore(false);
     }
   }, [bundles.length, bundlesLoadingMore]);
 
@@ -466,6 +506,19 @@ export function App() {
     }
   }, [deviceStatus, navigateTo, triggerDialogue]);
 
+  // The app reaching the server again brings back what the missing connection left stale.
+  const online = desktopState?.online;
+  const previousOnlineRef = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousOnlineRef.current;
+    previousOnlineRef.current = online;
+    if (!isDesktop || !canLoad || previous !== false || online !== true) return;
+    void refreshStorage();
+    if (activeViewRef.current === 'download' || bundlesErrorRef.current !== null) {
+      void refreshUnfoldedBundles();
+    }
+  }, [canLoad, online, refreshStorage, refreshUnfoldedBundles]);
+
   useEffect(() => {
     if (!isDesktop) return undefined;
     const stops = [
@@ -629,6 +682,7 @@ export function App() {
                 onBackHome={goHome}
                 onTriggerDialogue={triggerDialogue}
                 onSendingChange={handleDirectSendingChange}
+                online={desktopState?.online ?? true}
                 notice={unapproved || undefined}
                 onDraftChange={setHasDraft}
               />

@@ -29,7 +29,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             leave_dock(&handle);
         }
         // Also when it comes back from the task bar, which nothing else reports.
-        WindowEvent::Focused(true) => emit(&handle, "window-focused", json!(null)),
+        WindowEvent::Focused(true) => {
+            emit(&handle, "window-focused", json!(null));
+            let engine = handle.try_state::<Arc<Engine>>().filter(|engine| !engine.is_online());
+            if let Some(engine) = engine {
+                let engine = Arc::clone(&engine);
+                tauri::async_runtime::spawn(async move { engine.nudge() });
+            }
+        }
         WindowEvent::DragDrop(drag) => match drag {
             DragDropEvent::Enter { .. } => emit(&handle, "file-drag", json!(true)),
             DragDropEvent::Leave => emit(&handle, "file-drag", json!(false)),

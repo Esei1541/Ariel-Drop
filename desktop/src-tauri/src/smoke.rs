@@ -3,10 +3,14 @@
 
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::register_files;
+use crate::{
+    clipboard::{self, ClipboardContent},
+    commands::register_files,
+};
 
 /// A fixed place: an update starts the new version without the environment of the old one.
 fn folder() -> PathBuf {
@@ -47,6 +51,30 @@ pub fn smoke_report(id: String, value: Value) {
 pub fn smoke_drop(app: AppHandle, paths: Vec<PathBuf>) {
     let files = register_files(&app, paths);
     let _ = app.emit_to("main", "files-dropped", json!(files));
+}
+
+/// What the next paste finds. A virtual screen has no program that could fill the real clipboard.
+static CLIPBOARD: Mutex<Option<ClipboardContent>> = Mutex::new(None);
+
+pub fn take_clipboard() -> Option<ClipboardContent> {
+    CLIPBOARD.lock().unwrap().take()
+}
+
+#[derive(Deserialize)]
+pub struct Picture {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// `image` is a captured picture, `paths` are copied files and folders.
+#[tauri::command]
+pub fn smoke_clipboard(image: Option<Picture>, paths: Option<Vec<PathBuf>>) {
+    let content = match image {
+        Some(Picture { width, height, rgba }) => ClipboardContent::Image { width, height, rgba },
+        None => clipboard::regular_files(paths.unwrap_or_default()),
+    };
+    *CLIPBOARD.lock().unwrap() = Some(content);
 }
 
 /// Answer to the next question for a place to save, on systems that do not let a script press its buttons.

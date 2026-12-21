@@ -492,6 +492,280 @@ describe('desktop app receiving', () => {
   });
 });
 
+/** Presses a key and tells whether the page took the press over. */
+async function keyDown(init: KeyboardEventInit, target: EventTarget = document.body) {
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+/** Pastes from a menu and tells whether the page took the paste over. */
+async function pasteEvent(target: EventTarget = window, text = '') {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { items: [], files: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+  });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+const CTRL_V = { key: 'v', ctrlKey: true };
+
+describe('desktop app clipboard', () => {
+  const picked = (id: string, name: string) => ({ id, name, mimeType: 'image/png', size: 5 });
+
+  it('adds what the app reads from the clipboard on Ctrl+V, Command+V and the paste menu', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let count = 0;
+    app.commands.paste_files = () => {
+      count += 1;
+      return [picked(`p${count}`, `캡처 ${count}.png`)];
+    };
+
+    expect(await keyDown(CTRL_V)).toBe(true);
+    expect(screen.getByAltText('캡처 1.png')).toHaveAttribute('src', 'ariel://localhost/local%2Fp1');
+    expect(await keyDown({ key: 'V', metaKey: true })).toBe(true);
+    expect(screen.getByAltText('캡처 2.png')).toBeInTheDocument();
+
+    expect(await keyDown({ ...CTRL_V, shiftKey: true })).toBe(false);
+    expect(await keyDown({ ...CTRL_V, altKey: true })).toBe(false);
+    expect(await keyDown({ key: 'v' })).toBe(false);
+    expect(await keyDown({ key: 'c', ctrlKey: true })).toBe(false);
+    expect(called('paste_files')).toHaveLength(2);
+
+    expect(await pasteEvent()).toBe(true);
+    expect(called('paste_files')).toHaveLength(3);
+    expect(screen.getByAltText('캡처 3.png')).toBeInTheDocument();
+
+    app.commands.upload_bundle = () => new Promise(() => {});
+    await click(screen.getByTestId('upload-submit-btn'));
+    expect(called('upload_bundle')).toMatchObject([{ files: ['p1', 'p2', 'p3'] }]);
+  });
+
+  it('leaves text pasted into the fields alone and asks the app only when the clipboard has no text', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    const title = screen.getByTestId('upload-title-input');
+    title.focus();
+
+    expect(await keyDown(CTRL_V, title)).toBe(false);
+    expect(await pasteEvent(title, '붙여넣은 글')).toBe(false);
+    expect(called('paste_files')).toEqual([]);
+
+    expect(await pasteEvent(title)).toBe(true);
+    expect(called('paste_files')).toHaveLength(1);
+    expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
+  });
+
+  it('asks once for a repeated key and ignores empty and failed answers quietly', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let answer: (files: unknown) => void = () => {};
+    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+
+    await keyDown(CTRL_V);
+    await keyDown(CTRL_V);
+    await keyDown(CTRL_V);
+    expect(called('paste_files')).toHaveLength(1);
+    await act(async () => answer([]));
+    expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
+
+    app.commands.paste_files = () =>
+      Promise.reject({ status: 0, code: 'CLIPBOARD', message: '클립보드를 읽지 못했습니다' });
+    await keyDown(CTRL_V);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
+
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    await keyDown(CTRL_V);
+    expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
+
+    // Korean IME delivers key 'ㅍ' with code 'KeyV' for Ctrl+V.
+    app.commands.paste_files = () => [picked('p2', '한글IME.png')];
+    expect(await keyDown({ key: 'ㅍ', code: 'KeyV', ctrlKey: true })).toBe(true);
+    expect(screen.getByAltText('한글IME.png')).toBeInTheDocument();
+  });
+
+  it('does not paste while uploading and lets go of files that arrive after leaving the screen', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let answer: (files: unknown) => void = () => {};
+    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+    await keyDown(CTRL_V);
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await act(async () => answer([picked('late', '늦은 캡처.png')]));
+    expect(called('forget_files').flatMap(({ ids }) => ids as string[])).toContain('late');
+
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    await click(screen.getByTestId('pc-nav-upload'));
+    await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
+    app.commands.upload_bundle = () => new Promise(() => {});
+    await click(screen.getByTestId('upload-submit-btn'));
+    const before = called('paste_files').length;
+    expect(await keyDown(CTRL_V)).toBe(false);
+    expect(await pasteEvent()).toBe(false);
+    expect(called('paste_files')).toHaveLength(before);
+  });
+});
+
+describe('desktop app coming back online', () => {
+  const TOTAL = 130;
+  const bundle = (index: number) => ({
+    ...BUNDLE,
+    id: `b${index}`,
+    title: `묶음 ${index}`,
+    files: [{ ...FILE, id: `f${index}`, bundleId: `b${index}` }],
+  });
+  const storageRequests = () =>
+    called('request').filter(({ path }) => path === '/api/v1/storage').length;
+  const bundleRequests = () =>
+    called('request')
+      .filter(({ path }) => String(path).startsWith('/api/v1/bundles'))
+      .map(({ path }) => {
+        const query = new URL(String(path), 'http://localhost').searchParams;
+        return { limit: Number(query.get('limit')), offset: Number(query.get('offset')) };
+      });
+
+  it('reloads the storage and every page the list was unfolded to, without duplicates', async () => {
+    let shifted = false;
+    app.commands.request = ({ path }) => {
+      const url = new URL(String(path), 'http://localhost');
+      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      const limit = Number(url.searchParams.get('limit'));
+      const offset = Number(url.searchParams.get('offset'));
+      // A bundle added in between moves the later pages by one.
+      const start = shifted && offset > 0 ? offset - 1 : offset;
+      const count = Math.max(0, Math.min(limit, TOTAL - start));
+      return {
+        items: Array.from({ length: count }, (_, index) => bundle(start + index)),
+        total: TOTAL,
+        limit,
+        offset,
+      };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('download-load-more-btn'));
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(100);
+
+    await emit('state', makeState({ online: false }));
+    const storageBefore = storageRequests();
+    app.calls.length = 0;
+    expect(bundleRequests()).toEqual([]);
+
+    shifted = true;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([
+      { limit: 50, offset: 0 },
+      { limit: 50, offset: 50 },
+      { limit: 50, offset: 100 },
+    ]);
+    expect(storageRequests()).toBe(1);
+    expect(storageBefore).toBeGreaterThan(0);
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(TOTAL);
+    expect(screen.queryByTestId('download-load-more-btn')).not.toBeInTheDocument();
+
+    // Staying online asks for nothing more.
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true, deviceName: '새 이름' }));
+    expect(called('request')).toEqual([]);
+  });
+
+  it('reloads only the first page of a list that was not unfolded', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await emit('state', makeState({ online: false }));
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([{ limit: 50, offset: 0 }]);
+    expect(storageRequests()).toBe(1);
+  });
+
+  it('refreshes only the storage on another screen, and the list too after it failed', async () => {
+    let used = 3;
+    let failing = false;
+    app.commands.request = ({ path }) => {
+      if (String(path).startsWith('/api/v1/bundles')) {
+        if (failing) return Promise.reject({ status: 0, code: 'OFFLINE', message: '연결 실패' });
+        return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
+      }
+      return { ...STORAGE, usedBytes: used };
+    };
+    await open(makeState());
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('3 B / 100 B');
+
+    await emit('state', makeState({ online: false }));
+    app.calls.length = 0;
+    used = 50;
+    await emit('state', makeState({ online: true }));
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('50 B / 100 B');
+    expect(bundleRequests()).toEqual([]);
+
+    failing = true;
+    await emit('state', makeState({ online: false }));
+    await click(screen.getByTestId('pc-nav-upload'));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await emit('state', makeState({ online: false }));
+    failing = false;
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([{ limit: 50, offset: 0 }]);
+  });
+
+  it('asks nothing while the device is not approved', async () => {
+    await open(makeState({ status: 'PENDING', online: false }));
+    await emit('state', makeState({ status: 'PENDING', online: true }));
+    expect(called('request')).toEqual([]);
+  });
+
+  it('keeps the load-more button usable when online recovery overlaps with loading more', async () => {
+    let finishLoadMore: (value: unknown) => void = () => {};
+    let loadMoreCalls = 0;
+    app.commands.request = ({ path }) => {
+      const url = new URL(String(path), 'http://localhost');
+      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      const limit = Number(url.searchParams.get('limit'));
+      const offset = Number(url.searchParams.get('offset'));
+      if (offset === 50 && loadMoreCalls === 0) {
+        loadMoreCalls += 1;
+        return new Promise((resolve) => {
+          finishLoadMore = resolve;
+        });
+      }
+      const count = Math.max(0, Math.min(limit, TOTAL - offset));
+      return {
+        items: Array.from({ length: count }, (_, index) => bundle(offset + index)),
+        total: TOTAL,
+        limit,
+        offset,
+      };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const loadMoreBtn = screen.getByTestId('download-load-more-btn');
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => expect(loadMoreBtn).toBeDisabled());
+
+    await emit('state', makeState({ online: false }));
+    await emit('state', makeState({ online: true }));
+    expect(screen.getByTestId('download-load-more-btn')).toBeEnabled();
+
+    // Settling the stale load-more response must not lock or overwrite the recovered list.
+    await act(async () => {
+      finishLoadMore({ items: [], total: TOTAL, limit: 50, offset: 50 });
+    });
+    expect(screen.getByTestId('download-load-more-btn')).toBeEnabled();
+    await click(screen.getByTestId('download-load-more-btn'));
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(100);
+  });
+});
+
 describe('desktop app settings', () => {
   it('switches automatic receiving and walks through an update', async () => {
     await open(makeState());

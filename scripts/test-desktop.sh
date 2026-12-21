@@ -62,6 +62,8 @@ mkdir -p "$OUT"
 RUN='
   set -e
   cd "$SOURCE/desktop/src-tauri"
+  "$CARGO_HOME/bin/cargo" test --locked --bin ariel-desktop
+  "$CARGO_HOME/bin/cargo" check --locked --features tauri/custom-protocol
   "$CARGO_HOME/bin/cargo" build --locked --features smoke,tauri/custom-protocol
   exec dbus-run-session -- xvfb-run -a -s "-screen 0 1400x900x24" \
     node "$SOURCE/desktop/smoke/local.mjs" "$CARGO_TARGET_DIR/debug/ariel-desktop" "$OUT"
