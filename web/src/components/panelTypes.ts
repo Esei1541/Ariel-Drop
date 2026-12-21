@@ -58,6 +58,8 @@ export interface DevicesPanelProps extends PanelCommonProps {
 export interface DirectTransferPanelProps
   extends Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'> {
   onSendingChange?: (sending: boolean) => void;
+  /** Whether the desktop app reaches the server. A comeback refreshes the device list. */
+  online?: boolean;
   /** Shown instead of the device list. */
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;

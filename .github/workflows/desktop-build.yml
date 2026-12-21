@@ -166,16 +166,12 @@ jobs:
             pnpm --dir "$dir" install --frozen-lockfile
           done
 
-      - name: Test the app core against the real backend (Tauri build mode)
+      - name: Build backend for platform smoke test (Tauri build mode)
         if: steps.detect.outputs.mode == 'build'
         shell: bash
-        env:
-          RUST_TARGET: ${{ matrix.rust_target == 'universal-apple-darwin' && 'aarch64-apple-darwin' || matrix.rust_target }}
         run: |
           set -euo pipefail
           pnpm --dir backend run build
-          pnpm --dir web run build
-          cargo test --manifest-path desktop/src-tauri/Cargo.toml --target "$RUST_TARGET" --workspace
 
       - name: Build Tauri v2 desktop app
         if: steps.detect.outputs.mode == 'build'
@@ -304,26 +300,17 @@ jobs:
         continue-on-error: true
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
 
-      - name: Drive the installed app through every feature (Tauri build mode)
+      - name: Verify platform install, update, and Windows permissions (Tauri build mode)
         if: steps.detect.outputs.mode == 'build'
         shell: bash
-        timeout-minutes: 20
+        timeout-minutes: 15
         env:
           NEW_VERSION: "0.0.2"
         run: |
           set -euo pipefail
           OLD="$(ls smoke/0.0.1*)"
           NEW="$(ls smoke/0.0.2* | grep -v '\.sig$')"
-          node desktop/smoke/run.mjs "$OLD" "$NEW" "$NEW.sig" smoke/screenshots
-
-      - name: Upload smoke test screenshots (Tauri build mode)
-        if: always() && steps.detect.outputs.mode == 'build'
-        uses: actions/upload-artifact@v4
-        with:
-          name: arieldrop-desktop-${{ matrix.platform }}-smoke-screenshots
-          path: smoke/screenshots
-          retention-days: 14
-          if-no-files-found: warn
+          node desktop/smoke/run.mjs "$OLD" "$NEW" "$NEW.sig"
 
   release:
     name: Create Draft GitHub Release

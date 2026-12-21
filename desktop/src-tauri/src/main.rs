@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod commands;
 mod host;
 mod images;
@@ -51,6 +52,7 @@ fn main() {
                 fallback_ports: vec![10000, 8443, 443],
                 allow_local_http: cfg!(feature = "smoke"),
             };
+            clipboard::cleanup_dir(&config.data_dir.join(clipboard::FOLDER));
             // An update started by hand comes back with its window, however the app was launched.
             let updated = std::fs::remove_file(config.data_dir.join(commands::UPDATED_MARK)).is_ok();
             let engine = Engine::new(config, Box::new(host::Host(app.handle().clone())))?;

@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::StreamExt;
@@ -28,7 +28,9 @@ use crate::{
 };
 
 const PENDING_POLL: Duration = Duration::from_secs(5);
-const RECONNECT_DELAYS: [u64; 5] = [1, 3, 10, 30, 60];
+const RECONNECT_DELAYS: [u64; 4] = [1, 2, 3, 5];
+/// Waits before asking the server again while the app looks offline.
+const RECOVERY_DELAYS: [u64; 3] = [2, 3, 5];
 /// Waits between attempts at one automatic receive. After the last one the user is told.
 const RECEIVE_RETRY_DELAYS: [u64; 3] = [10, 30, 60];
 
@@ -165,6 +167,8 @@ struct Inner {
     finished: BTreeSet<String>,
     receiving: Option<Receiving>,
     receive_attempts: BTreeMap<String, usize>,
+    /// When the next automatic attempt at a transfer that failed may start.
+    receive_retry_after: BTreeMap<String, Instant>,
     settings_error: Option<String>,
     syncing_auto_receive: bool,
     update: UpdateState,
@@ -183,6 +187,8 @@ pub struct Engine {
     wake: Notify,
     /// Ends the current event stream so that the loop looks at the new registration.
     disconnect: Notify,
+    /// Wakes the recovery loop: the app just went offline, or the user is back at it.
+    offline_wake: Notify,
     receive_lock: tokio::sync::Mutex<()>,
     /// Keeps an older list of waiting transfers from replacing a newer one.
     list_lock: tokio::sync::Mutex<()>,
@@ -212,6 +218,7 @@ impl Engine {
                 finished: BTreeSet::new(),
                 receiving: None,
                 receive_attempts: BTreeMap::new(),
+                receive_retry_after: BTreeMap::new(),
                 settings_error: None,
                 syncing_auto_receive: false,
                 update: UpdateState::NONE,
@@ -220,6 +227,7 @@ impl Engine {
             }),
             wake: Notify::new(),
             disconnect: Notify::new(),
+            offline_wake: Notify::new(),
             receive_lock: Default::default(),
             list_lock: Default::default(),
             port_lock: Default::default(),
@@ -281,6 +289,11 @@ impl Engine {
 
     fn status(&self) -> Option<DeviceStatus> {
         self.lock().saved.registration().map(|r| r.status)
+    }
+
+    /// Whether the last request got an answer.
+    pub fn is_online(&self) -> bool {
+        self.lock().online
     }
 
     pub fn auto_receive(&self) -> bool {
@@ -386,7 +399,15 @@ impl Engine {
             self.set_status(status.expect("a changed status"));
         }
         if !same_online {
-            self.show(|inner| inner.online = online);
+            self.set_online(online);
+        }
+    }
+
+    /// Only a change wakes the recovery loop. Its own failed requests must not cut its waits short.
+    fn set_online(&self, online: bool) {
+        self.show(|inner| inner.online = online);
+        if !online {
+            self.offline_wake.notify_one();
         }
     }
 
@@ -472,8 +493,7 @@ impl Engine {
                 result = self.api.register(&base, name, &self.config.os_name, &public_key).await;
             }
         }
-        let online = !result.as_ref().is_err_and(ArielError::is_network);
-        self.show(|inner| inner.online = online);
+        self.set_online(!result.as_ref().is_err_and(ArielError::is_network));
         let body = result?;
         self.apply_device(&base, &body["device"])
     }
@@ -811,6 +831,7 @@ impl Engine {
     pub async fn set_auto_receive(self: &Arc<Self>, enabled: bool) -> Result<()> {
         self.change(|inner| {
             inner.saved.auto_receive = enabled;
+            inner.receive_retry_after.clear();
             inner.settings_error = None;
             if let Some(registration) = inner.saved.registration_mut() {
                 registration.synced_auto_receive = None;
@@ -853,6 +874,8 @@ impl Engine {
     pub fn set_save_folder(&self, folder: PathBuf) {
         self.change(|inner| {
             inner.saved.save_folder = (folder != self.default_folder()).then_some(folder);
+            // What failed in the old folder is worth a try in the new one right away.
+            inner.receive_retry_after.clear();
             inner.settings_error = None;
         });
     }
@@ -879,6 +902,7 @@ impl Engine {
             let waiting: BTreeSet<String> = pending.iter().map(|t| t.id.clone()).collect();
             inner.announced.retain(|id| waiting.contains(id));
             inner.receive_attempts.retain(|id, _| waiting.contains(id));
+            inner.receive_retry_after.retain(|id, _| waiting.contains(id));
             let auto = inner.saved.auto_receive;
             let fresh: Vec<Transfer> = if auto {
                 Vec::new()
@@ -908,42 +932,60 @@ impl Engine {
         loop {
             let next = {
                 let inner = self.lock();
-                inner.pending.iter().find(|t| inner.saved.auto_receive && !tried.contains(&t.id)).cloned()
+                let due = |t: &&Transfer| !tried.contains(&t.id) && is_due(&inner, &t.id);
+                inner.pending.iter().find(|t| inner.saved.auto_receive && due(t)).cloned()
             };
             let Some(transfer) = next else { return };
             tried.insert(transfer.id.clone());
-            match self.receive(&transfer).await {
-                Ok(true) => self.host.received(&transfer),
-                Ok(false) => {}
-                Err(error) if error.is_final_for_transfer() => {}
-                Err(error) => self.retry_later(&transfer, &error),
+            let guard = self.receive_lock.lock().await;
+            // Another run may have failed at it while this one waited for its turn.
+            let due = is_due(&self.lock(), &transfer.id);
+            if !due {
+                continue;
+            }
+            let result = self.receive(&transfer).await;
+            if let Err(error) = &result {
+                if !error.is_final_for_transfer() {
+                    self.retry_later(&transfer, error);
+                }
+            }
+            drop(guard);
+            if matches!(result, Ok(true)) {
+                self.host.received(&transfer);
             }
         }
     }
 
+    /// Plans the next automatic attempt, or tells the user after the last one. Whatever else looks
+    /// for waiting transfers meanwhile, such as a new connection, leaves this one alone.
     fn retry_later(self: &Arc<Self>, transfer: &Transfer, error: &ArielError) {
-        let attempt = {
+        let planned = RECEIVE_RETRY_DELAYS.len();
+        let (attempt, delay) = {
             let mut inner = self.lock();
             let attempts = inner.receive_attempts.entry(transfer.id.clone()).or_default();
             *attempts += 1;
-            *attempts
+            let attempt = *attempts;
+            // The longest wait also follows the last attempt. A failed download makes the app look
+            // offline, and coming back from that would start it over again and again.
+            let delay = Duration::from_secs(RECEIVE_RETRY_DELAYS[attempt.min(planned) - 1]);
+            inner.receive_retry_after.insert(transfer.id.clone(), Instant::now() + delay);
+            (attempt, delay)
         };
-        if let Some(delay) = RECEIVE_RETRY_DELAYS.get(attempt - 1) {
+        if attempt <= planned {
             let engine = self.clone();
-            let delay = Duration::from_secs(*delay);
             tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
                 engine.check_pending();
             });
-        } else if attempt == RECEIVE_RETRY_DELAYS.len() + 1 {
+        } else if attempt == planned + 1 {
             self.show(|inner| inner.settings_error = Some(error.message.clone()));
             self.host.receive_failed(&error.message);
         }
     }
 
-    /// Saves one transfer. False when another run already finished it.
+    /// Saves one transfer. False when another run already finished it. The caller holds
+    /// `receive_lock`.
     async fn receive(&self, transfer: &Transfer) -> Result<bool> {
-        let _guard = self.receive_lock.lock().await;
         if !self.lock().pending.iter().any(|t| t.id == transfer.id) {
             return Ok(false);
         }
@@ -989,6 +1031,7 @@ impl Engine {
 
     pub async fn accept(&self, id: &str) -> Result<u32> {
         let transfer = self.waiting(id)?;
+        let _guard = self.receive_lock.lock().await;
         self.receive(&transfer).await?;
         Ok(transfer.file_count)
     }
@@ -1117,6 +1160,7 @@ impl Engine {
     /// Reconnects at once and looks for waiting transfers, for example when the window opens again.
     pub fn nudge(self: &Arc<Self>) {
         self.wake.notify_one();
+        self.offline_wake.notify_one();
         if self.status() == Some(DeviceStatus::Approved) {
             self.check_pending();
         }
@@ -1125,6 +1169,42 @@ impl Engine {
     /// Keeps this computer reachable for as long as the app runs.
     pub async fn run(self: Arc<Self>) {
         self.remove_partial_files();
+        tokio::join!(self.run_events(), self.run_recovery());
+    }
+
+    /// Asks the server again while the app looks offline, for which one lost request is enough. The
+    /// event stream does not notice: it may be fine, or still hang on a network that is gone.
+    async fn run_recovery(self: &Arc<Self>) {
+        let mut failures = 0usize;
+        loop {
+            if self.is_online() || self.status() != Some(DeviceStatus::Approved) {
+                failures = 0;
+                self.offline_wake.notified().await;
+                continue;
+            }
+            let delay = RECOVERY_DELAYS[failures.min(RECOVERY_DELAYS.len() - 1)];
+            self.sleep_or_offline_wake(Duration::from_secs(delay)).await;
+            if self.status() != Some(DeviceStatus::Approved) {
+                continue;
+            }
+            // Another request (such as the event stream reopening) may have reached the server meanwhile.
+            if self.is_online() {
+                failures = 0;
+                continue;
+            }
+            let _ = self.refresh().await;
+            if self.is_online() {
+                failures = 0;
+                self.reconnect();
+                self.check_pending();
+            } else {
+                failures += 1;
+            }
+        }
+    }
+
+    /// Follows the approval, then the event stream.
+    async fn run_events(self: &Arc<Self>) {
         let mut failures = 0usize;
         loop {
             match self.status() {
@@ -1181,6 +1261,13 @@ impl Engine {
         }
     }
 
+    async fn sleep_or_offline_wake(&self, delay: Duration) {
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = self.offline_wake.notified() => {}
+        }
+    }
+
     /// Follows the event stream until it ends. True when it had been open.
     async fn listen(self: &Arc<Self>) -> bool {
         let disconnected = self.disconnect.notified();
@@ -1234,8 +1321,14 @@ fn is_cleared(partial: &Path) -> bool {
     }
 }
 
+/// Whether an automatic attempt at this transfer may start now.
+fn is_due(inner: &Inner, transfer_id: &str) -> bool {
+    inner.receive_retry_after.get(transfer_id).is_none_or(|until| *until <= Instant::now())
+}
+
 fn finish(inner: &mut Inner, transfer_id: &str) {
     inner.pending.retain(|t| t.id != transfer_id);
+    inner.receive_retry_after.remove(transfer_id);
     inner.finished.insert(transfer_id.to_owned());
 }
 
@@ -1246,6 +1339,7 @@ fn forget_session(inner: &mut Inner) {
     inner.announced.clear();
     inner.finished.clear();
     inner.receive_attempts.clear();
+    inner.receive_retry_after.clear();
     inner.settings_error = None;
     inner.update = UpdateState::NONE;
     for token in inner.jobs.values() {

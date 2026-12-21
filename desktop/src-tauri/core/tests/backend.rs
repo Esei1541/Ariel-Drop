@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ariel_core::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile};
@@ -14,6 +14,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, Command},
+    sync::Notify,
 };
 
 /// What the proxy does to requests whose first line contains the given text.
@@ -25,29 +26,39 @@ enum Fault {
     Refuse(&'static str),
     /// The answer stops after its first bytes.
     Stall,
+    /// Opens an event stream and delivers its initial greeting, then stops forwarding without closing.
+    SilentStream,
 }
 
-type Faults = Arc<Mutex<BTreeMap<&'static str, Fault>>>;
+/// What the tests change and see of the connections through a proxy.
+#[derive(Clone, Default)]
+struct Wire {
+    faults: Arc<Mutex<BTreeMap<&'static str, Fault>>>,
+    /// First line of every request and when it came.
+    requests: Arc<Mutex<Vec<(Instant, String)>>>,
+    /// Drops the connections that are open.
+    cut: Arc<Notify>,
+}
 
 struct Backend {
     _child: Child,
     internal: String,
     external: String,
     proxy: String,
-    faults: Faults,
+    wire: Wire,
     dir: tempfile::TempDir,
     http: reqwest::Client,
 }
 
 /// Forwards to the backend, one request per connection, except where a fault says otherwise.
-async fn start_proxy(upstream: &str, faults: Faults) -> String {
+async fn start_proxy(upstream: &str, wire: Wire) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let upstream = upstream.trim_start_matches("http://").to_owned();
     tokio::spawn(async move {
         loop {
             let (mut client, _) = listener.accept().await.unwrap();
-            let (upstream, faults) = (upstream.clone(), faults.clone());
+            let (upstream, wire) = (upstream.clone(), wire.clone());
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 while !head.ends_with(b"\r\n\r\n") {
@@ -58,7 +69,9 @@ async fn start_proxy(upstream: &str, faults: Faults) -> String {
                 }
                 let text = String::from_utf8_lossy(&head).into_owned();
                 let line = text.lines().next().unwrap_or_default().to_owned();
-                let fault = faults
+                wire.requests.lock().unwrap().push((Instant::now(), line.clone()));
+                let fault = wire
+                    .faults
                     .lock()
                     .unwrap()
                     .iter()
@@ -70,19 +83,38 @@ async fn start_proxy(upstream: &str, faults: Faults) -> String {
                         let _ = client.write_all(answer.as_bytes()).await;
                         return;
                     }
-                    Some(Fault::LoseAnswer | Fault::Stall) | None => {}
+                    Some(Fault::LoseAnswer | Fault::Stall | Fault::SilentStream) | None => {}
                 }
                 let head = text.replacen("\r\n", "\r\nConnection: close\r\n", 1);
                 let mut server = TcpStream::connect(upstream).await.unwrap();
                 server.write_all(head.as_bytes()).await.unwrap();
                 if fault.is_none() {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        () = wire.cut.notified() => {}
+                    }
                     return;
                 }
                 if matches!(fault, Some(Fault::Stall)) {
                     let mut start = vec![0; 100_000];
                     server.read_exact(&mut start).await.unwrap();
                     client.write_all(&start).await.unwrap();
+                    let _ = client.read_u8().await;
+                    return;
+                }
+                if matches!(fault, Some(Fault::SilentStream)) {
+                    // Forward until the SSE greeting finishes, then hold the socket open in silence.
+                    let mut initial = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while !initial.windows(12).any(|w| w == b": connected\n") {
+                        let read = server.read(&mut chunk).await.unwrap_or(0);
+                        if read == 0 {
+                            return;
+                        }
+                        initial.extend_from_slice(&chunk[..read]);
+                    }
+                    let _ = client.write_all(&initial).await;
+                    drop(server);
                     let _ = client.read_u8().await;
                     return;
                 }
@@ -114,30 +146,42 @@ impl Backend {
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
         let addresses: Value = serde_json::from_str(&line).unwrap();
-        let faults = Faults::default();
+        let wire = Wire::default();
         let external = addresses["external"].as_str().unwrap().to_owned();
         Self {
             _child: child,
             internal: addresses["internal"].as_str().unwrap().to_owned(),
-            proxy: start_proxy(&external, faults.clone()).await,
+            proxy: start_proxy(&external, wire.clone()).await,
             external,
-            faults,
+            wire,
             dir,
             http: reqwest::Client::new(),
         }
     }
 
     fn fail(&self, part: &'static str, fault: Fault) {
-        self.faults.lock().unwrap().insert(part, fault);
+        self.wire.faults.lock().unwrap().insert(part, fault);
     }
 
     fn recover(&self) {
-        self.faults.lock().unwrap().clear();
+        self.wire.faults.lock().unwrap().clear();
+    }
+
+    /// Takes the network away, also from the connections that are open.
+    fn go_dark(&self) {
+        self.fail("/api/v1/", Fault::HangUp);
+        self.wire.cut.notify_waiters();
+    }
+
+    /// When the requests came whose first line contains the given text.
+    fn requests(&self, part: &str) -> Vec<Instant> {
+        let requests = self.wire.requests.lock().unwrap();
+        requests.iter().filter(|(_, line)| line.contains(part)).map(|(at, _)| *at).collect()
     }
 
     /// A second port that reaches the same server without faults.
     async fn other_port(&self) -> u16 {
-        let address = start_proxy(&self.external, Faults::default()).await;
+        let address = start_proxy(&self.external, Wire::default()).await;
         address.rsplit(':').next().unwrap().parse().unwrap()
     }
 
@@ -273,14 +317,26 @@ impl App {
         self.engine.snapshot()["pending"].as_array().unwrap().clone()
     }
 
+    fn is_online(&self) -> bool {
+        self.engine.snapshot()["online"] == true
+    }
+
+    /// Waits until the event stream is open and the first look at the waiting transfers is over, so
+    /// that nothing else asks the server.
+    async fn until_connected(&self) {
+        self.until("the event stream", |app| app.engine.snapshot()["pendingKnown"] == true).await;
+    }
+
     async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        for _ in 0..300 {
-            if done(self) {
-                return;
-            }
+        self.until_within(20, what, done).await;
+    }
+
+    async fn until_within(&self, seconds: u64, what: &str, done: impl Fn(&Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting for {what}: {}", self.engine.snapshot());
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("timed out waiting for {what}: {}", self.engine.snapshot());
     }
 
     /// Waits until this many files are saved and telling the server about them has failed. A request
@@ -791,4 +847,145 @@ async fn asks_again_when_the_list_of_transfers_fails() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     backend.recover();
     app.until("the transfer", |app| app.log.lock().unwrap().received == [1]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comes_back_by_itself_after_one_lost_request() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.until_connected().await;
+
+    // The event stream stays open, so only the lost request tells that something was wrong.
+    backend.fail("/api/v1/storage", Fault::HangUp);
+    assert!(app.engine.request("GET", "/api/v1/storage").await.unwrap_err().is_network());
+    backend.recover();
+    assert!(!app.is_online());
+    app.until_within(10, "the connection", App::is_online).await;
+    backend.send(&[("a.txt", b"first")]).await;
+    app.until("the request", |app| app.log.lock().unwrap().incoming == ["Web"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comes_back_soon_after_a_long_outage() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.set_auto_receive(true).await.unwrap();
+    app.until_connected().await;
+
+    backend.go_dark();
+    app.until("the outage", |app| !app.is_online()).await;
+    backend.send(&[("a.txt", b"first")]).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(!app.is_online());
+    assert!(app.saved().is_empty());
+
+    backend.recover();
+    app.until_within(10, "the connection", App::is_online).await;
+    app.until_within(10, "the transfer", |app| app.log.lock().unwrap().received == [1]).await;
+    assert_eq!(app.saved(), [("a.txt".to_owned(), b"first".to_vec())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_download_ends_soon_and_leaves_the_event_stream_alone() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.until_connected().await;
+    let source = file(backend.dir.path(), "a.bin", &vec![7u8; 900_000]);
+    let bundle = app.engine.upload_bundle("job", "", "", vec![source]).await.unwrap()["bundle"].clone();
+    let url = bundle["files"][0]["downloadUrl"].as_str().unwrap();
+
+    backend.fail("/download", Fault::Stall);
+    let started = Instant::now();
+    let target = save_as(backend.dir.path().join("a.bin"));
+    app.start_download(&[(url, "a.bin", Some(900_000))], target).await;
+    app.until("the first bytes", |app| app.downloads()[0]["moved"] != 0).await;
+    let streams = backend.requests("/direct-transfers/events").len();
+    backend.send(&[("b.txt", b"second")]).await;
+    app.until_within(5, "the request", |app| app.log.lock().unwrap().incoming == ["Web"]).await;
+    assert_eq!(app.downloads()[0]["running"], true);
+    assert!(app.is_online());
+    assert_eq!(backend.requests("/direct-transfers/events").len(), streams);
+
+    app.until_within(25, "the end of the download", |app| app.downloads()[0]["running"] == false).await;
+    let seconds = started.elapsed().as_secs();
+    assert!((14..=20).contains(&seconds), "ended after {seconds} seconds");
+    assert_eq!(app.downloads()[0]["error"], "네트워크 오류가 발생했습니다");
+    app.until_within(10, "the connection", App::is_online).await;
+}
+
+/// Takes two minutes, as it waits for every planned attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn coming_back_does_not_rush_automatic_receives() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.set_auto_receive(true).await.unwrap();
+    app.until_connected().await;
+
+    // The first download goes silent, every later one of the same transfer is cut off at once.
+    let big = vec![7u8; 900_000];
+    backend.fail("/download", Fault::Stall);
+    backend.send(&[("a.bin", big.as_slice())]).await;
+    app.until("the first attempt", |_| backend.requests("/download").len() == 1).await;
+    let id: &'static str = app.pending()[0]["id"].as_str().unwrap().to_owned().leak();
+    backend.recover();
+    backend.fail(id, Fault::HangUp);
+
+    // Another transfer comes through as soon as the silent one ends.
+    backend.send(&[("b.txt", b"second")]).await;
+    app.until_within(25, "the other transfer", |app| app.log.lock().unwrap().received == [1]).await;
+
+    // Each failure makes the app look offline for a moment. Coming back must not add an attempt,
+    // also not after the last one.
+    app.until_within(130, "the report", |app| !app.log.lock().unwrap().failed.is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(app.is_online());
+    let attempts = backend.requests(&format!("{id}/files/"));
+    let waits: Vec<u64> = attempts.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+    assert_eq!(waits.len(), 3, "{waits:?}");
+    // The first wait starts after the 15 seconds of silence.
+    for (wait, planned) in waits.iter().zip([15 + 10, 30, 60]) {
+        assert!((planned - 1..planned + 5).contains(wait), "{waits:?}");
+    }
+    assert_eq!(app.log.lock().unwrap().failed.len(), 1);
+
+    // The user does not have to wait for anything.
+    backend.recover();
+    assert_eq!(app.engine.accept(id).await.unwrap(), 1);
+    assert_eq!(app.saved(), [("a.bin".to_owned(), big), ("b.txt".to_owned(), b"second".to_vec())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receives_at_once_into_a_newly_chosen_folder() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.engine.set_save_folder(backend.dir.path().join("gone"));
+    app.set_auto_receive(true).await.unwrap();
+    app.until_connected().await;
+    backend.send(&[("a.txt", b"first")]).await;
+    app.until("the transfer", |app| app.pending().len() == 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(app.log.lock().unwrap().received.is_empty());
+
+    app.engine.set_save_folder(app.downloads.clone());
+    app.engine.check_pending();
+    app.until_within(5, "the file", |app| app.log.lock().unwrap().received == [1]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovers_from_a_silent_event_stream_and_catches_up() {
+    let backend = Backend::start().await;
+    backend.fail("/direct-transfers/events", Fault::SilentStream);
+    let app = App::approved(&backend).await;
+    app.set_auto_receive(true).await.unwrap();
+    app.until("the silent stream", |_| !backend.requests("/direct-transfers/events").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Let subsequent reconnects succeed while leaving the open silent socket hung.
+    backend.recover();
+    backend.send(&[("silent.txt", b"recovered")]).await;
+    app.until_within(50, "the transfer after silent stream timeout", |app| {
+        app.log.lock().unwrap().received == [1]
+    })
+    .await;
+    assert_eq!(app.saved(), [("silent.txt".to_owned(), b"recovered".to_vec())]);
+    assert!(app.is_online());
 }

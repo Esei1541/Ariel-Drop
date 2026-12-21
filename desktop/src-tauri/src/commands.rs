@@ -16,19 +16,28 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::{system, window};
+use crate::{
+    clipboard::{self, ClipboardContent},
+    system, window,
+};
 
 /// Left behind by an update so that the new version opens its window.
 pub const UPDATED_MARK: &str = "updated";
 
 type App<'a> = State<'a, Arc<Engine>>;
 
-/// Files the user picked or dropped. Pages only learn an id, a name and a size, never a path, and
-/// can only send what is listed here.
+/// Files the user picked, dropped or pasted. Pages only learn an id, a name and a size, never a path,
+/// and can only send what is listed here.
 #[derive(Default)]
 pub struct PickedFiles {
     last: AtomicU64,
-    files: Mutex<HashMap<String, UploadFile>>,
+    files: Mutex<HashMap<String, Entry>>,
+}
+
+struct Entry {
+    file: UploadFile,
+    /// A pasted picture that the app wrote itself, to be deleted once the page lets go of it.
+    ephemeral: bool,
 }
 
 #[derive(Serialize)]
@@ -42,7 +51,19 @@ pub struct PickedFile {
 
 impl PickedFiles {
     pub fn get(&self, id: &str) -> Option<UploadFile> {
-        self.files.lock().unwrap().get(id).cloned()
+        self.files.lock().unwrap().get(id).map(|entry| entry.file.clone())
+    }
+
+    fn list(&self, files: &mut HashMap<String, Entry>, file: UploadFile, ephemeral: bool) -> PickedFile {
+        let id = (self.last.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let listed = PickedFile {
+            id: id.clone(),
+            name: file.name.clone(),
+            mime_type: file.mime_type.clone(),
+            size: file.size,
+        };
+        files.insert(id, Entry { file, ephemeral });
+        listed
     }
 
     fn take(&self, ids: &[String]) -> Result<Vec<UploadFile>> {
@@ -65,21 +86,15 @@ pub fn register_files(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<PickedFile> {
         let mime_type = mime_guess::from_path(&path).first_or_octet_stream().essence_str().to_owned();
         Some(UploadFile { path, name, mime_type, size })
     };
-    paths
-        .into_iter()
-        .filter_map(readable)
-        .map(|file| {
-            let id = (picked.last.fetch_add(1, Ordering::Relaxed) + 1).to_string();
-            let listed = PickedFile {
-                id: id.clone(),
-                name: file.name.clone(),
-                mime_type: file.mime_type.clone(),
-                size: file.size,
-            };
-            files.insert(id, file);
-            listed
-        })
-        .collect()
+    paths.into_iter().filter_map(readable).map(|file| picked.list(&mut files, file, false)).collect()
+}
+
+/// Lists a pasted picture, numbered when another file of the same name is listed.
+fn register_ephemeral_file(app: &AppHandle, mut file: UploadFile) -> PickedFile {
+    let picked = app.state::<PickedFiles>();
+    let mut files = picked.files.lock().unwrap();
+    file.name = clipboard::free_name(&file.name, |name| files.values().any(|entry| entry.file.name == name));
+    picked.list(&mut files, file, true)
 }
 
 pub fn state(app: &AppHandle) -> Value {
@@ -132,11 +147,39 @@ async fn pick_files(app: AppHandle) -> Result<Vec<PickedFile>> {
     Ok(register_files(&app, paths))
 }
 
+fn read_clipboard() -> ClipboardContent {
+    #[cfg(feature = "smoke")]
+    if let Some(content) = crate::smoke::take_clipboard() {
+        return content;
+    }
+    clipboard::read_system_clipboard()
+}
+
+/// Lists the copied files or the captured picture of the clipboard. Nothing when it holds neither.
+#[tauri::command]
+async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
+    let paste = move || -> Result<Vec<PickedFile>> {
+        match read_clipboard() {
+            ClipboardContent::Files(paths) => Ok(register_files(&app, paths)),
+            ClipboardContent::Image { width, height, rgba } => {
+                let dir = app.path().app_local_data_dir().map_err(failed)?.join(clipboard::FOLDER);
+                let now = chrono::Local::now();
+                let file = clipboard::save_clipboard_image(&dir, width, height, &rgba, now).map_err(failed)?;
+                Ok(vec![register_ephemeral_file(&app, file)])
+            }
+            ClipboardContent::Empty => Ok(Vec::new()),
+        }
+    };
+    tauri::async_runtime::spawn_blocking(paste).await.map_err(failed)?
+}
+
 #[tauri::command]
 fn forget_files(picked: State<'_, PickedFiles>, ids: Vec<String>) {
     let mut files = picked.files.lock().unwrap();
     for id in ids {
-        files.remove(&id);
+        if let Some(entry) = files.remove(&id).filter(|entry| entry.ephemeral) {
+            let _ = std::fs::remove_file(&entry.file.path);
+        }
     }
 }
 
@@ -305,6 +348,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         rename,
         request,
         pick_files,
+        paste_files,
         forget_files,
         upload_bundle,
         send_direct,
@@ -324,6 +368,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_report,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_drop,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_clipboard,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_answer,
         #[cfg(feature = "smoke")]

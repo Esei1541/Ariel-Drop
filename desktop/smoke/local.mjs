@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -61,6 +62,13 @@ const fill = (label, value) =>
   inPage(`const el = document.querySelector('[aria-label="${label}"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Presses Ctrl+V as a keyboard does: the paste event follows unless the page takes the key over. */
+const pressPaste = () =>
+  inPage(`const target = document.activeElement ?? document.body;
+    const init = { bubbles: true, cancelable: true };
+    if (target.dispatchEvent(new KeyboardEvent('keydown', { ...init, key: 'v', code: 'KeyV', ctrlKey: true }))) {
+      target.dispatchEvent(new ClipboardEvent('paste', init));
+    }`);
 const screenshot = (name) =>
   execFileSync('import-im6.q16', ['-window', 'root', path.join(OUT, `${name}.png`)]);
 
@@ -105,12 +113,76 @@ function startApp() {
   return spawn(APP, [], { env, stdio: ['ignore', log, log] });
 }
 
+async function startProxy(upstreamUrl) {
+  const { hostname, port } = new URL(upstreamUrl);
+  const sockets = new Set();
+  let blocked = false;
+  const server = net.createServer((client) => {
+    if (blocked) {
+      client.destroy();
+      return;
+    }
+    const upstream = net.connect(Number(port), hostname);
+    sockets.add(client);
+    sockets.add(upstream);
+    const drop = () => {
+      sockets.delete(client);
+      sockets.delete(upstream);
+      client.destroy();
+      upstream.destroy();
+    };
+    client.on('error', drop);
+    upstream.on('error', drop);
+    client.on('close', drop);
+    upstream.on('close', drop);
+    client.pipe(upstream);
+    upstream.pipe(client);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    cut() {
+      blocked = true;
+      for (const s of [...sockets]) s.destroy();
+      sockets.clear();
+    },
+    restore() {
+      blocked = false;
+    },
+    close() {
+      this.cut();
+      server.close();
+    },
+  };
+}
+
 const backend = await startBackend();
+const proxy = await startProxy(backend.external);
 const app = startApp();
 const api = async (url, init) => (await fetch(`${backend.internal}${url}`, init)).json();
 const picture = fs.readFileSync(path.join(HERE, '../src-tauri/icons/128x128.png'));
 const big = crypto.randomBytes(40 * 1024 * 1024);
 const home = () => click('[data-testid=panel-back-home-btn]');
+const openUpload = async () => {
+  await home();
+  await click('[data-testid=pc-nav-upload]');
+};
+const { identifier } = JSON.parse(fs.readFileSync(path.join(HERE, '../src-tauri/tauri.conf.json'), 'utf8'));
+/** Where the app keeps pasted pictures until the page lets go of them. */
+const PASTED = path.join(HOME, '.local/share', identifier, 'clipboard');
+/** Uploads the files on the screen and returns them as the server has them, once the screen is empty. */
+async function uploadPasted(prefix) {
+  await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+  await click('[data-testid=upload-submit-btn]');
+  const bundle = await until('the upload', async () =>
+    (await api('/api/v1/bundles')).items.find(({ files }) => files.some((file) => file.originalName.startsWith(prefix))),
+  );
+  await until('the empty screen', () =>
+    inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
+  );
+  return bundle.files;
+}
 /** Answers the next question for a place to save. Without a folder the dialog is closed. */
 const choose = (folder) => command('smoke_answer', { folder });
 const finished = (kind) =>
@@ -122,7 +194,7 @@ const start = Date.now();
 
 await step('register and get approved', async () => {
   await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'), 60);
-  await fill('서버 주소', backend.external);
+  await fill('서버 주소', proxy.url);
   await clickText('기기 등록');
   await until('the registration', async () => (await state()).status === 'PENDING');
   const [device] = (await api('/api/v1/admin/devices')).items;
@@ -180,6 +252,47 @@ await step('save a bundle as ZIP', async () => {
   assert.equal(fs.statSync(path.join(OTHER, name)).size, moved);
 });
 
+await step('paste captured pictures and upload them', async () => {
+  const [width, height] = [48, 32];
+  const pictures = [1, 2].map(() => crypto.randomBytes(width * height * 4));
+  await openUpload();
+  for (const [index, pixels] of pictures.entries()) {
+    await command('smoke_clipboard', { image: { width, height, rgba: [...pixels] } });
+    await pressPaste();
+    await until('the picture', () =>
+      inPage(`return document.querySelectorAll('[data-testid^=upload-remove-btn-][aria-label^="캡처 "]').length === ${index + 1}`),
+    );
+  }
+  assert.equal(fs.readdirSync(PASTED).length, 2);
+  screenshot('pasted');
+  const files = await uploadPasted('캡처 ');
+  assert.equal(files.length, 2);
+  assert.notEqual(files[0].originalName, files[1].originalName);
+  for (const [index, file] of files.entries()) {
+    assert.match(file.originalName, /^캡처 \d{4}-\d{2}-\d{2} \d{6}( \(2\))?\.png$/);
+    assert.equal(file.mimeType, 'image/png');
+    const response = await fetch(`${backend.internal}${file.downloadUrl}`);
+    const content = Buffer.from(await response.arrayBuffer());
+    assert.equal(sha256(content), file.sha256);
+    const found = execFileSync('convert-im6.q16', ['png:-', '-depth', '8', 'rgba:-'], { input: content });
+    assert.equal(sha256(found), sha256(pictures[index]));
+  }
+  await until('the deleted copies', () => fs.readdirSync(PASTED).length === 0);
+});
+
+await step('paste copied files and upload them', async () => {
+  const name = '복사한 파일.bin';
+  const content = crypto.randomBytes(300_000);
+  fs.writeFileSync(path.join(WORK, name), content);
+  await openUpload();
+  // The copied folder is left out.
+  await command('smoke_clipboard', { paths: [OTHER, path.join(WORK, name)] });
+  await pressPaste();
+  const files = await uploadPasted(name);
+  assert.deepEqual(files.map((file) => [file.originalName, file.sha256]), [[name, sha256(content)]]);
+  assert.equal(sha256(fs.readFileSync(path.join(WORK, name))), sha256(content));
+});
+
 await step('receive a direct transfer', async () => {
   const [device] = (await api('/api/v1/admin/devices')).items;
   const form = new FormData();
@@ -194,9 +307,32 @@ await step('receive a direct transfer', async () => {
   assert.equal(fs.readFileSync(path.join(HOME, 'Downloads/ArielDrop/직접.txt'), 'utf8'), 'hello');
 });
 
+await step('recover connection automatically after network outage', async () => {
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the download screen', async () => (await text()).includes('ZIP으로 다운로드'));
+  proxy.cut();
+  await click('[data-testid=panel-refresh-btn]');
+  await until('offline status', async () => {
+    const current = await state();
+    return current.online === false && (await text()).includes('미연결');
+  });
+  const form = new FormData();
+  form.append('title', '회복 확인 묶음');
+  form.append('files', new Blob(['recovered']), '회복.txt');
+  await api('/api/v1/bundles', { method: 'POST', body: form });
+  proxy.restore();
+  await until('automatic recovery and refreshed list', async () => {
+    const current = await state();
+    return current.online === true && (await text()).includes('연결됨') && (await text()).includes('회복 확인 묶음');
+  }, 15);
+  screenshot('recovered');
+});
+
 const seconds = ((Date.now() - start) / 1000).toFixed(1);
 console.log(failures.length > 0 ? `failed: ${failures.join(', ')}` : `all steps passed in ${seconds}s`);
 app.kill();
+proxy.close();
 backend.child.kill();
 await sleep(300);
 fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

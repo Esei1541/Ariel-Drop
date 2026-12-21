@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
@@ -14,6 +14,22 @@ vi.mock('../src/api/client', async (importOriginal) => {
     sendDirectTransferWithProgress: vi.fn(),
   };
 });
+
+/** Pastes into `target` and tells whether the page took the paste over. */
+function paste(target: EventTarget, { files = [], text = '' }: { files?: File[]; text?: string }) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      items: files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+      files,
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
 
 describe('withRo Korean particle helper', () => {
   it('appends 로 or 으로 correctly for Hangul and alphanumeric device names', () => {
@@ -347,6 +363,71 @@ describe('DirectTransferPanel flow', () => {
     window.history.back();
     expect(await screen.findByTestId('pc-nav-direct')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/');
+  });
+
+  it('adds pasted files on the compose screen and ignores them while sending and after success', async () => {
+    const transfer = holdTransfer();
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+
+    expect(paste(window, { files: [new File(['a'], 'a.txt', { type: 'text/plain' })] })).toBe(true);
+    expect(screen.getByTestId('direct-file-list')).toHaveTextContent('a.txt');
+    const capture = new File(['p'], 'image.png', { type: 'image/png' });
+    expect(paste(window, { files: [capture] })).toBe(true);
+    expect(screen.getByTestId('direct-file-list')).toHaveTextContent(/캡처 \d{4}-\d{2}-\d{2} \d{6}\.png/);
+
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    await screen.findByTestId('direct-sending-view');
+    expect(paste(window, { files: [new File(['b'], 'b.txt')] })).toBe(false);
+
+    transfer.resolve();
+    const success = await screen.findByTestId('direct-success-view');
+    expect(paste(window, { files: [new File(['c'], 'c.txt')] })).toBe(false);
+    expect(success).toHaveTextContent('2개');
+    expect(success).not.toHaveTextContent('b.txt');
+    expect(success).not.toHaveTextContent('c.txt');
+  });
+
+  it('ignores a paste on the failure screen', async () => {
+    const transfer = holdTransfer();
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    await sendPickedFile();
+    await screen.findByTestId('direct-sending-view');
+    transfer.reject();
+    const failed = await screen.findByTestId('direct-failed-view');
+
+    expect(paste(window, { files: [new File(['b'], 'b.txt')] })).toBe(false);
+    expect(failed).toHaveTextContent('보낼 파일 1개 (3 B)');
+  });
+
+  it('reloads the device list when the app comes back online', async () => {
+    const panel = (online: boolean) => (
+      <DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} online={online} />
+    );
+    const { rerender } = render(panel(false));
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(1);
+
+    rerender(panel(true));
+    await waitFor(() => {
+      expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
+    });
+
+    rerender(panel(true));
+    rerender(panel(false));
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
+    rerender(panel(true));
+    await waitFor(() => {
+      expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(3);
+    });
   });
 
   it('refreshes the device list on every entry to the device step', async () => {

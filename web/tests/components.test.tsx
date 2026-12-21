@@ -101,6 +101,56 @@ const sampleDevices: PublicDeviceDto[] = [
   },
 ];
 
+/** Pastes into `target` and tells whether the page took the paste over. */
+function paste(
+  target: EventTarget,
+  {
+    files = [],
+    text = '',
+    directories = [],
+  }: { files?: File[]; text?: string; directories?: string[] },
+) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  const dirFiles = directories.map((name) => new File([], name));
+  const items = [
+    ...files.map((file) => ({
+      kind: 'file',
+      type: file.type,
+      getAsFile: () => file,
+      webkitGetAsEntry: () => ({ isDirectory: false }),
+    })),
+    ...dirFiles.map((dir) => ({
+      kind: 'file',
+      type: '',
+      getAsFile: () => dir,
+      webkitGetAsEntry: () => ({ isDirectory: true }),
+    })),
+  ];
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      items,
+      files: [...files, ...dirFiles],
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+function renderUploadPanel() {
+  return render(
+    <UploadPanel
+      storage={sampleStorage}
+      onBackHome={vi.fn()}
+      onTriggerDialogue={vi.fn()}
+      onTapAmbient={vi.fn()}
+      onUploadComplete={vi.fn()}
+    />,
+  );
+}
+
 describe('ArielDrop Web UI Components', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -205,6 +255,72 @@ describe('ArielDrop Web UI Components', () => {
     // PC viewport must not render the mobile bottom sheet
     fireEvent.click(screen.getByTestId('upload-dropzone'));
     expect(screen.queryByTestId('upload-picker-sheet')).toBeNull();
+  });
+
+  it('adds pasted captures named by their time and keeps the names of pasted files', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 21, 9, 5, 7));
+    try {
+      renderUploadPanel();
+      const prevented = paste(window, {
+        files: [
+          new File(['a'], 'image.png', { type: 'image/png' }),
+          new File(['b'], '', { type: 'image/png' }),
+          new File(['c'], '보고서.pdf', { type: 'application/pdf' }),
+        ],
+      });
+      expect(prevented).toBe(true);
+      const list = screen.getByTestId('upload-file-list');
+      expect(list).toHaveTextContent('캡처 2026-12-21 090507.png');
+      expect(list).toHaveTextContent('캡처 2026-12-21 090507 (2).png');
+      expect(list).toHaveTextContent('보고서.pdf');
+      expect(screen.getByTestId('upload-submit-btn')).toBeEnabled();
+
+      // A second paste within the same second numbers against existing items.
+      expect(paste(window, { files: [new File(['d'], 'image.png', { type: 'image/png' })] })).toBe(true);
+      expect(list).toHaveTextContent('캡처 2026-12-21 090507 (3).png');
+
+      // Directories are ignored, even when pasted alone.
+      expect(paste(window, { directories: ['빈 폴더'] })).toBe(false);
+      expect(list).not.toHaveTextContent('빈 폴더');
+      expect(paste(window, { files: [new File(['e'], 'ok.txt')], directories: ['제외 폴더'] })).toBe(true);
+      expect(list).toHaveTextContent('ok.txt');
+      expect(list).not.toHaveTextContent('제외 폴더');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves pasted text in the title and memo fields but takes a lone picture there', () => {
+    renderUploadPanel();
+    const title = screen.getByTestId('upload-title-input');
+    const memo = screen.getByTestId('upload-memo-input');
+    const picture = () => new File(['a'], 'image.png', { type: 'image/png' });
+
+    title.focus();
+    expect(paste(title, { text: '붙여넣은 글' })).toBe(false);
+    expect(paste(title, { text: '글과 함께', files: [picture()] })).toBe(false);
+    memo.focus();
+    expect(paste(memo, { text: '메모 글', files: [picture()] })).toBe(false);
+    expect(screen.queryByTestId('upload-file-list')).toBeNull();
+
+    expect(paste(memo, { files: [picture()] })).toBe(true);
+    expect(screen.getByTestId('upload-file-list')).toHaveTextContent(/캡처 \d{4}-\d{2}-\d{2} \d{6}\.png/);
+  });
+
+  it('ignores a paste while uploading', async () => {
+    vi.spyOn(apiClient, 'uploadBundleWithProgress').mockReturnValue(new Promise(() => {}));
+    renderUploadPanel();
+    fireEvent.change(screen.getByTestId('upload-file-input'), {
+      target: { files: [new File(['a'], 'first.txt')] },
+    });
+    fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    await screen.findByTestId('upload-cancel-btn');
+
+    const prevented = paste(window, { files: [new File(['b'], 'second.txt')] });
+    expect(prevented).toBe(false);
+    expect(screen.getByTestId('upload-file-list')).toHaveTextContent('first.txt');
+    expect(screen.getByTestId('upload-file-list')).not.toHaveTextContent('second.txt');
   });
 
   it('renders mobile upload redesign with empty placeholder, bottom sheet, horizontal cards, and lightbox removal', () => {
