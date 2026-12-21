@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
+import type { DesktopDownload } from '../desktop/bridge';
 import type { BundleDto, PublicDeviceDto, StorageStats } from '../types/api';
 
 /** Screens only the desktop app has. */
@@ -33,6 +34,8 @@ export interface UploadPanelProps extends PanelCommonProps {
 export interface DownloadPanelProps extends PanelCommonProps {
   /** Shown instead of the bundle list. */
   notice?: ReactNode;
+  /** Downloads of the desktop app. A browser shows its own. */
+  downloads?: DesktopDownload[];
   bundles: BundleDto[];
   totalBundles: number;
   loading: boolean;

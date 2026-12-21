@@ -2609,3 +2609,106 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+@keyframes gaugeUnknown {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(334%); }
+}
+
+.gauge-fill.unknown {
+  width: 30%;
+  animation: gaugeUnknown 1.6s ease-in-out infinite;
+}
+
+.dl-status {
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--pc-scale));
+  margin-top: calc(12px * var(--pc-scale));
+  padding: calc(10px * var(--pc-scale)) calc(12px * var(--pc-scale)) calc(10px * var(--pc-scale)) calc(14px * var(--pc-scale));
+  border-radius: calc(14px * var(--pc-scale));
+  background: #fffaf0;
+  border: 1px solid rgba(206, 162, 78, 0.42);
+}
+
+.dl-status .progress-block,
+.dl-saved {
+  flex: 1;
+  min-width: 0;
+}
+
+.dl-status .ariel-btn,
+.lightbox-overlay .lightbox-bottom .dl-status .ariel-btn {
+  flex: none;
+  height: calc(34px * var(--pc-scale));
+  padding: 0 calc(14px * var(--pc-scale));
+  font-size: calc(12.5px * var(--pc-scale));
+}
+
+.dl-label {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.dl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-folder {
+  display: flex;
+  color: var(--gold-deep);
+}
+
+.dl-saved-label {
+  font-size: calc(11.5px * var(--pc-scale));
+  color: var(--ink-sub);
+  line-height: 1.3;
+}
+
+.dl-saved-path {
+  margin-top: 2px;
+  font-size: calc(13px * var(--pc-scale));
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-failed {
+  margin-top: calc(12px * var(--pc-scale));
+}
+
+.lightbox-bottom {
+  position: relative;
+}
+
+.lightbox-bottom > .dl-status,
+.lightbox-bottom > .dl-ended {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: calc(560px * var(--pc-scale));
+  margin-top: 0;
+}
+
+/* Grows upwards, as there is no room below. */
+.lightbox-bottom > .dl-ended {
+  align-self: flex-end;
+  margin-bottom: calc(19px - 28px * var(--pc-scale));
+}
+
+.lightbox-bottom > .dl-ended > :first-child {
+  margin-top: 0;
+}
+
+.lightbox-bottom .progress-row,
+.lightbox-bottom .dl-failed {
+  font-size: calc(12.5px * var(--pc-scale));
+}

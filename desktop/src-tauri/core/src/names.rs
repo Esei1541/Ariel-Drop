@@ -1,11 +1,14 @@
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
 use crate::Result;
 
 const MAX_NAME_BYTES: usize = 200;
+/// How far the clock of a network drive may be ahead.
+const CLOCK_DIFFERENCE: Duration = Duration::from_secs(5 * 60);
 const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
 fn is_reserved(stem: &str) -> bool {
@@ -83,6 +86,65 @@ pub fn place(
     Ok(target)
 }
 
+/// Tells the content of a file apart from what replaced it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    modified: Option<SystemTime>,
+    size: u64,
+}
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(Stamp { modified: metadata.modified().ok(), size: metadata.len() })
+}
+
+/// The file the user agreed to replace in a dialog that opened at `asked`. A newer file may have come
+/// after the answer, so it does not count. A time far ahead says nothing: the file was made in another time
+/// zone, for example.
+pub fn agreed(path: &Path, asked: SystemTime) -> Option<Stamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let latest = SystemTime::now() + CLOCK_DIFFERENCE;
+    let newer = |time: std::io::Result<SystemTime>| time.is_ok_and(|time| time > asked && time < latest);
+    if newer(metadata.modified()) || newer(metadata.created()) {
+        return None;
+    }
+    stamp(path)
+}
+
+/// Gives a finished download its name, or one with a number. Never replaces a file, not even one that
+/// another program makes at the same moment.
+pub fn place_new(partial: &Path, folder: &Path, name: &str) -> Result<PathBuf> {
+    let _guard = NAMING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let target = loop {
+        let target = unique_path(folder, name, |path| path.exists());
+        // Takes the name with an empty file, which the rename then replaces.
+        match std::fs::File::create_new(&target) {
+            Ok(_) => break target,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && target.exists() => {}
+            Err(error) => return Err(crate::client::disk_error(error)),
+        }
+    };
+    std::fs::rename(partial, &target).map_err(|error| {
+        let _ = std::fs::remove_file(&target);
+        crate::client::disk_error(error)
+    })?;
+    Ok(target)
+}
+
+/// Gives a finished download the name the user chose. Only the file the user agreed to replace is
+/// replaced. Whatever took the name since then stays, and the download gets a number.
+pub fn place_at(partial: &Path, chosen: &Path, replaced: Option<Stamp>) -> Result<PathBuf> {
+    {
+        let _guard = NAMING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if replaced.is_some() && stamp(chosen) == replaced {
+            std::fs::rename(partial, chosen).map_err(crate::client::disk_error)?;
+            return Ok(chosen.to_owned());
+        }
+    }
+    let name = chosen.file_name().unwrap_or_default().to_string_lossy();
+    place_new(partial, chosen.parent().unwrap_or(Path::new("")), &name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +161,36 @@ mod tests {
         assert_eq!(sanitize(".gitignore"), ".gitignore");
         let long = sanitize(&format!("{}.jpeg", "가".repeat(300)));
         assert!(long.len() <= MAX_NAME_BYTES && long.ends_with("가.jpeg"));
+    }
+
+    #[test]
+    fn replaces_only_what_the_user_agreed_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+        let download = |content: &str| {
+            std::fs::write(path("part"), content).unwrap();
+            path("part")
+        };
+        let before = SystemTime::now() - Duration::from_secs(5);
+        std::fs::write(path("a.txt"), "old").unwrap();
+        assert_eq!(agreed(&path("a.txt"), before), None);
+        let agreed = agreed(&path("a.txt"), SystemTime::now() + Duration::from_secs(5));
+        assert!(agreed.is_some());
+        let far_ahead = SystemTime::now() + Duration::from_secs(9 * 60 * 60);
+        let dated = std::fs::File::create(path("dated.txt")).unwrap();
+        dated.set_modified(far_ahead).unwrap();
+        let asked = SystemTime::now() + Duration::from_secs(1);
+        assert!(super::agreed(&path("dated.txt"), asked).is_some());
+        assert_eq!(place_at(&download("first"), &path("a.txt"), agreed).unwrap(), path("a.txt"));
+        assert_eq!(read("a.txt"), "first");
+        // The same answer does not cover the file that is there by now.
+        assert_eq!(place_at(&download("second"), &path("a.txt"), agreed).unwrap(), path("a (1).txt"));
+        assert_eq!((read("a.txt"), read("a (1).txt")), ("first".into(), "second".into()));
+
+        assert_eq!(place_at(&download("new"), &path("b.txt"), None).unwrap(), path("b.txt"));
+        assert_eq!(place_at(&download("late"), &path("b.txt"), None).unwrap(), path("b (1).txt"));
+        assert_eq!(read("b.txt"), "new");
     }
 
     #[test]

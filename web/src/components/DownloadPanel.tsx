@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiClientError, deleteBundle } from '../api/client';
 import type { ArielExpression } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
-import { desktop, desktopErrorMessage, isDesktop } from '../desktop/bridge';
+import {
+  desktop,
+  desktopErrorMessage,
+  isDesktop,
+  type DesktopDownload,
+} from '../desktop/bridge';
+import { DownloadStatus } from '../desktop/DownloadStatus';
 import type { BundleDto, FileDto, StorageStats } from '../types/api';
 import { formatBytes, formatDateTime, isImageMimeType } from '../utils/format';
 import { FileCard } from './FileCard';
@@ -25,6 +31,7 @@ function triggerFileDownload(file: FileDto) {
 
 interface BundleCardProps {
   bundle: BundleDto;
+  downloads: DesktopDownload[];
   onBundleDeleted: (bundleId: string, nextStorage: StorageStats) => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
   onAnnounceStatus?: (text: string, expr?: ArielExpression) => void;
@@ -32,6 +39,7 @@ interface BundleCardProps {
 
 function BundleCard({
   bundle,
+  downloads,
   onBundleDeleted,
   onTriggerDialogue,
   onAnnounceStatus,
@@ -57,27 +65,37 @@ function BundleCard({
   const imageFiles = bundle.files.filter((file) => isImageMimeType(file.mimeType));
   const previewIndex = imageFiles.findIndex((file) => file.id === previewFileId);
 
-  /** The desktop app saves into its folder by itself. A browser follows the link. */
-  const saveInApp = async (path: string, name: string) => {
+  /** The desktop app asks for the place and downloads by itself. A browser follows the link. */
+  const saveInApp = async (
+    files: { path: string; name: string; size: number | null }[],
+    all = false,
+  ) => {
     setActionError(null);
     try {
-      await desktop.download(path, name);
+      await desktop.download(bundle.id, files, all);
     } catch (err) {
       setActionError(desktopErrorMessage(err));
     }
   };
+  const appFile = (file: FileDto) => ({
+    path: file.downloadUrl,
+    name: file.originalName,
+    size: file.size,
+  });
 
   const saveAll = async () => {
+    if (isDesktop) {
+      if (bundle.files.length === 0) return;
+      setSavingAll(true);
+      await saveInApp(bundle.files.map(appFile), true);
+      setSavingAll(false);
+      return;
+    }
     onTriggerDialogue('dlAll');
     clearTimers();
     if (bundle.files.length === 0) return;
     onAnnounceStatus?.(`${bundle.files.length}개의 파일 다운로드를 시작했어요.`, 'smile');
     setSavingAll(true);
-    if (isDesktop) {
-      for (const file of bundle.files) await saveInApp(file.downloadUrl, file.originalName);
-      setSavingAll(false);
-      return;
-    }
     timersRef.current = bundle.files.map((file, index) =>
       window.setTimeout(() => {
         triggerFileDownload(file);
@@ -120,9 +138,12 @@ function BundleCard({
   };
 
   const startFileDownload = (file: FileDto) => {
+    if (isDesktop) {
+      void saveInApp([appFile(file)]);
+      return;
+    }
     onTriggerDialogue('dlOne');
     onAnnounceStatus?.(`${file.originalName} 다운로드를 시작했어요.`, 'smile');
-    if (isDesktop) void saveInApp(file.downloadUrl, file.originalName);
   };
 
   return (
@@ -214,6 +235,10 @@ function BundleCard({
         </FileRail>
       )}
 
+      {downloads.map((download) => (
+        <DownloadStatus key={download.id} download={download} />
+      ))}
+
       <div className="bundle-actions" data-testid={`bundle-actions-${bundle.id}`}>
         <a
           className="ariel-btn royal"
@@ -221,12 +246,14 @@ function BundleCard({
           download
           data-testid={`bundle-zip-link-${bundle.id}`}
           onClick={(event) => {
-            onTriggerDialogue('dlZip');
-            onAnnounceStatus?.('ZIP 파일 다운로드를 시작했어요.', 'smile');
-            if (!isDesktop) return;
+            if (!isDesktop) {
+              onTriggerDialogue('dlZip');
+              onAnnounceStatus?.('ZIP 파일 다운로드를 시작했어요.', 'smile');
+              return;
+            }
             event.preventDefault();
             const name = (bundle.title ?? `bundle-${bundle.id.slice(0, 8)}`).replace(/\.zip$/i, '');
-            void saveInApp(bundle.archiveUrl, `${name}.zip`);
+            void saveInApp([{ path: bundle.archiveUrl, name: `${name}.zip`, size: null }]);
           }}
         >
           ZIP으로 다운로드
@@ -235,7 +262,9 @@ function BundleCard({
           type="button"
           className="ariel-btn pearl"
           data-testid={`bundle-save-all-btn-${bundle.id}`}
-          disabled={savingAll || deleting}
+          disabled={
+            savingAll || deleting || downloads.some(({ kind, running }) => kind === 'all' && running)
+          }
           onClick={() => void saveAll()}
         >
           한 번에 다운로드
@@ -248,6 +277,12 @@ function BundleCard({
           initialIndex={previewIndex}
           onClose={closePreview}
           onDownloadFile={startFileDownload}
+          renderStatus={(file) => {
+            const latest = downloads.filter(
+              ({ kind, source }) => kind === 'file' && source === file.downloadUrl,
+            );
+            return latest.slice(-1).map((item) => <DownloadStatus key={item.id} download={item} />);
+          }}
         />
       )}
     </article>
@@ -267,7 +302,9 @@ export function DownloadPanel({
   onLoadMore,
   onBundleDeleted,
   notice,
+  downloads = [],
 }: DownloadPanelProps) {
+  const listed = new Set(bundles.map((bundle) => bundle.id));
   return (
     <PanelFrame
       testId="download-panel"
@@ -283,10 +320,17 @@ export function DownloadPanel({
         </div>
       )}
 
+      {downloads
+        .filter((download) => !listed.has(download.bundleId))
+        .map((download) => (
+          <DownloadStatus key={download.id} download={download} />
+        ))}
+
       {bundles.map((bundle) => (
         <BundleCard
           key={bundle.id}
           bundle={bundle}
+          downloads={downloads.filter((download) => download.bundleId === bundle.id)}
           onBundleDeleted={onBundleDeleted}
           onTriggerDialogue={onTriggerDialogue}
           onAnnounceStatus={onAnnounceStatus}

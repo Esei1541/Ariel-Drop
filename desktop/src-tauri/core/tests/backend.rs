@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ariel_core::{Engine, EngineConfig, EngineHost, Transfer, UploadFile};
+use ariel_core::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -23,6 +23,8 @@ enum Fault {
     /// The server gets the request, but its answer never arrives.
     LoseAnswer,
     Refuse(&'static str),
+    /// The answer stops after its first bytes.
+    Stall,
 }
 
 type Faults = Arc<Mutex<BTreeMap<&'static str, Fault>>>;
@@ -68,13 +70,20 @@ async fn start_proxy(upstream: &str, faults: Faults) -> String {
                         let _ = client.write_all(answer.as_bytes()).await;
                         return;
                     }
-                    Some(Fault::LoseAnswer) | None => {}
+                    Some(Fault::LoseAnswer | Fault::Stall) | None => {}
                 }
                 let head = text.replacen("\r\n", "\r\nConnection: close\r\n", 1);
                 let mut server = TcpStream::connect(upstream).await.unwrap();
                 server.write_all(head.as_bytes()).await.unwrap();
                 if fault.is_none() {
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    return;
+                }
+                if matches!(fault, Some(Fault::Stall)) {
+                    let mut start = vec![0; 100_000];
+                    server.read_exact(&mut start).await.unwrap();
+                    client.write_all(&start).await.unwrap();
+                    let _ = client.read_u8().await;
                     return;
                 }
                 let (mut from_client, _keep) = client.split();
@@ -281,6 +290,34 @@ impl App {
         self.until("files without a confirmation", done).await;
     }
 
+    /// Starts on the app's runtime, so that the download dies with the app.
+    async fn start_download(&self, items: &[(&str, &str, Option<u64>)], target: DownloadTarget) -> String {
+        let items = items
+            .iter()
+            .map(|(path, name, size)| DownloadItem {
+                path: path.to_string(),
+                name: name.to_string(),
+                size: *size,
+            })
+            .collect();
+        let engine = self.engine.clone();
+        let task = async move { engine.start_download("bundle", items, target).unwrap() };
+        self.runtime.as_ref().unwrap().spawn(task).await.unwrap()
+    }
+
+    fn downloads(&self) -> Vec<Value> {
+        self.engine.snapshot()["downloads"].as_array().unwrap().clone()
+    }
+
+    /// Runs a download to its end and returns what the screens get to know about it.
+    async fn download(&self, items: &[(&str, &str, Option<u64>)], target: DownloadTarget) -> Value {
+        let id = self.start_download(items, target).await;
+        let ended =
+            |app: &Self| app.downloads().iter().any(|d| d["id"] == id.as_str() && d["running"] == false);
+        self.until("the download", ended).await;
+        self.downloads().pop().unwrap()
+    }
+
     fn saved(&self) -> Vec<(String, Vec<u8>)> {
         let mut files: Vec<_> = std::fs::read_dir(&self.downloads)
             .into_iter()
@@ -314,6 +351,10 @@ fn file(dir: &Path, name: &str, content: &[u8]) -> UploadFile {
         mime_type: "application/octet-stream".into(),
         size: content.len() as u64,
     }
+}
+
+fn save_as(path: PathBuf) -> DownloadTarget {
+    DownloadTarget::file(path, std::time::SystemTime::now())
 }
 
 fn uuid_name() -> String {
@@ -378,13 +419,34 @@ async fn shares_files_both_ways() {
     assert_eq!(bundle["files"][1]["size"], 0);
 
     let url = bundle["files"][0]["downloadUrl"].as_str().unwrap();
-    assert_eq!(app.engine.download(url, "여행 \"사진\" 1.png").await.unwrap().name, "여행 _사진_ 1.png");
-    assert_eq!(app.engine.download(url, "여행 \"사진\" 1.png").await.unwrap().name, "여행 _사진_ 1 (1).png");
+    assert_eq!(app.engine.download_folder(), app.downloads);
+    let chosen = app.downloads.join("고른 이름.png");
+    let one = app.download(&[(url, "여행.png", Some(900_000))], save_as(chosen.clone())).await;
+    assert_eq!((&one["kind"], &one["name"]), (&json!("file"), &json!("고른 이름.png")));
+    assert_eq!((&one["moved"], &one["total"]), (&json!(900_000), &json!(900_000)));
+    assert_eq!(one["location"], "Downloads / ArielDrop / 고른 이름.png");
+    assert_eq!(app.engine.downloaded_file(one["id"].as_str().unwrap()), Some(chosen));
+
     let archive = bundle["archiveUrl"].as_str().unwrap();
-    assert_eq!(app.engine.download(archive, "주말 여행.zip").await.unwrap().name, "주말 여행.zip");
-    let saved = app.saved();
-    assert_eq!(saved.len(), 3);
-    assert!(saved.iter().any(|(name, content)| name == "여행 _사진_ 1.png" && *content == big));
+    let other = backend.dir.path().join("다른 곳");
+    std::fs::create_dir(&other).unwrap();
+    let target = save_as(other.join("주말 여행.zip"));
+    let zip = app.download(&[(archive, "주말 여행.zip", None)], target).await;
+    assert_eq!((&zip["kind"], &zip["total"]), (&json!("zip"), &json!(0)));
+    let size = std::fs::metadata(other.join("주말 여행.zip")).unwrap().len();
+    assert_eq!(zip["moved"], size);
+    // Only the latest download of a bundle stays, and the next one starts where this one went.
+    assert_eq!(app.downloads().len(), 1);
+    assert_eq!(app.engine.download_folder(), other);
+
+    let name = "여행 \"사진\" 1.png";
+    let items = [(url, name, Some(900_000)), (url, name, Some(900_000))];
+    let all = app.download(&items, DownloadTarget::Folder(app.downloads.clone())).await;
+    assert_eq!((&all["kind"], &all["savedCount"], &all["fileCount"]), (&json!("all"), &json!(2), &json!(2)));
+    assert_eq!(all["location"], "Downloads / ArielDrop");
+    let names: Vec<_> = app.saved().into_iter().map(|(name, content)| (name, content == big)).collect();
+    let expected = ["고른 이름.png", "여행 _사진_ 1 (1).png", "여행 _사진_ 1.png"];
+    assert_eq!(names, expected.map(|name| (name.to_owned(), true)));
 
     let path = format!("/api/v1/bundles/{}", bundle["id"].as_str().unwrap());
     assert_eq!(app.engine.request("DELETE", &path).await.unwrap()["deleted"], true);
@@ -397,6 +459,91 @@ async fn shares_files_both_ways() {
         assert_eq!(app.engine.request(method, path).await.unwrap_err().code, "FORBIDDEN", "{path}");
     }
     assert!(app.engine.image("/api/v1/bundles/x/archive").await.is_err());
+    let item = DownloadItem { path: "/api/v1/storage".into(), name: "x".into(), size: None };
+    let refused = app.engine.start_download("b", vec![item], DownloadTarget::Folder(app.downloads.clone()));
+    assert_eq!(refused.unwrap_err().code, "FORBIDDEN");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_leave_nothing_behind_when_they_stop() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let content = vec![7u8; 900_000];
+    let files = ["a.bin", "b.bin"].map(|name| file(backend.dir.path(), name, &content)).to_vec();
+    let bundle = app.engine.upload_bundle("job", "", "", files).await.unwrap()["bundle"].clone();
+    let url = |index: usize| bundle["files"][index]["downloadUrl"].as_str().unwrap().to_owned();
+    let (first, second) = (url(0), url(1));
+    let second_id: &'static str = bundle["files"][1]["id"].as_str().unwrap().to_owned().leak();
+    let items = [(&*first, "a.bin", Some(900_000)), (&*second, "b.bin", Some(900_000))];
+    let folder = backend.dir.path().join("chosen");
+    std::fs::create_dir(&folder).unwrap();
+    let left = || {
+        let names = std::fs::read_dir(&folder).unwrap();
+        let mut names: Vec<_> =
+            names.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let moving = |app: &App| app.downloads().last().is_some_and(|d| d["moved"].as_u64() > Some(900_000));
+
+    // Canceled in the middle of the second file: the first one stays.
+    backend.fail(second_id, Fault::Stall);
+    let id = app.start_download(&items, DownloadTarget::Folder(folder.clone())).await;
+    app.until("the second file", moving).await;
+    app.engine.cancel_download(&id);
+    app.until("the end", |app| app.downloads()[0]["running"] == false).await;
+    assert_eq!((&app.downloads()[0]["savedCount"], &app.downloads()[0]["error"]), (&json!(1), &Value::Null));
+    assert_eq!(left(), ["a.bin"]);
+
+    // Canceled without any file, there is nothing to tell.
+    let id = app.start_download(&items[1..], save_as(folder.join("b.bin"))).await;
+    app.until("the first bytes", |app| app.downloads().last().is_some_and(|d| d["moved"] != 0)).await;
+    app.engine.cancel_download(&id);
+    app.until("the end", |app| app.downloads().is_empty()).await;
+    assert_eq!(left(), ["a.bin"]);
+
+    // A file the server does not give does not keep the others back.
+    let refusal = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 35\r\n\r\n{\"error\":{\"code\":\"FILE_NOT_FOUND\"}}";
+    backend.fail(second_id, Fault::Refuse(refusal));
+    let reversed = [items[1], items[0]];
+    let partly = app.download(&reversed, DownloadTarget::Folder(folder.clone())).await;
+    assert_eq!((&partly["savedCount"], &partly["failedCount"]), (&json!(1), &json!(1)));
+    assert_eq!(partly["error"], "대상을 찾을 수 없습니다 (404)");
+    assert_eq!(left(), ["a (1).bin", "a.bin"]);
+
+    let nowhere = save_as(backend.dir.path().join("gone/a.bin"));
+    let failed = app.download(&items[..1], nowhere).await;
+    assert_eq!((&failed["savedCount"], &failed["location"]), (&json!(0), &Value::Null));
+    assert_eq!(failed["error"], "저장 위치에 접근할 수 없습니다");
+
+    // The drive goes away in the middle: what is left there is cleared once it is back.
+    backend.fail(second_id, Fault::Stall);
+    let drive = backend.dir.path().join("drive");
+    let unplugged = backend.dir.path().join("unplugged");
+    std::fs::create_dir(&drive).unwrap();
+    let id = app.start_download(&items[1..], save_as(drive.join("b.bin"))).await;
+    app.until("the first bytes", |app| app.downloads().last().is_some_and(|d| d["moved"] != 0)).await;
+    if std::fs::rename(&drive, &unplugged).is_ok() {
+        app.engine.cancel_download(&id);
+        app.until("the end", |app| app.downloads().iter().all(|d| d["running"] == false)).await;
+        std::fs::rename(&unplugged, &drive).unwrap();
+        assert_eq!(std::fs::read_dir(&drive).unwrap().count(), 1);
+    } else {
+        // Windows does not let go of a folder with an open file.
+        app.engine.cancel_download(&id);
+        app.until("the end", |app| app.downloads().iter().all(|d| d["running"] == false)).await;
+    }
+
+    // Killed in the middle: the next start clears what is left, wherever it was.
+    backend.fail(second_id, Fault::Stall);
+    app.start_download(&items[1..], save_as(folder.join("b.bin"))).await;
+    app.until("the first bytes", |app| app.downloads().last().is_some_and(|d| d["moved"] != 0)).await;
+    drop(app);
+    assert_eq!(left().len(), 3);
+    let app = App::open(&backend);
+    app.until("the cleaning", |_| left() == ["a (1).bin", "a.bin"]).await;
+    app.until("the drive", |_| std::fs::read_dir(&drive).unwrap().count() == 0).await;
+    assert_eq!(app.engine.download_folder(), folder);
 }
 
 #[tokio::test(flavor = "multi_thread")]

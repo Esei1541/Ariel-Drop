@@ -280,7 +280,9 @@ impl Meter {
     fn add(&self, bytes: u64) {
         let moved = self.moved.fetch_add(bytes, Ordering::Relaxed) + bytes;
         let mut last = self.last.lock().unwrap();
-        if moved >= self.total || last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
+        // An answer of unknown length has a total of 0.
+        let finished = self.total > 0 && moved >= self.total;
+        if finished || last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
             *last = Some(Instant::now());
             drop(last);
             (self.report)(moved, self.total);

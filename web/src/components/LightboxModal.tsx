@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { imageSrc, isDesktop } from '../desktop/bridge';
 import type { FileDto } from '../types/api';
@@ -10,6 +17,8 @@ interface LightboxModalProps {
   initialIndex: number;
   onClose: () => void;
   onDownloadFile?: (file: FileDto) => void;
+  /** Shown next to the download button. */
+  renderStatus?: (file: FileDto) => ReactNode;
   onRemoveFile?: (file: FileDto) => void;
   readOnly?: boolean;
 }
@@ -87,6 +96,7 @@ export function LightboxModal({
   initialIndex,
   onClose,
   onDownloadFile,
+  renderStatus,
   onRemoveFile,
   readOnly = false,
 }: LightboxModalProps) {
@@ -307,6 +317,7 @@ export function LightboxModal({
 
       <div className="lightbox-bottom">
         <span className="lightbox-size">{formatBytes(file.size)}</span>
+        {renderStatus?.(file)}
         {readOnly ? null : onRemoveFile ? (
           <button
             type="button"

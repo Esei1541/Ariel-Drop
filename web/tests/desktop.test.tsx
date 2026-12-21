@@ -44,7 +44,11 @@ const app = vi.hoisted(() => {
 });
 
 import { App } from '../src/App';
-import type { DesktopState } from '../src/desktop/bridge';
+import {
+  isChoosingPlace,
+  type DesktopDownload,
+  type DesktopState,
+} from '../src/desktop/bridge';
 import type { DirectTransferDto } from '../src/types/api';
 
 const IDLE = { phase: 'idle', release: null, moved: 0, total: 0, error: null } as const;
@@ -67,6 +71,26 @@ function makeState(changes: Partial<DesktopState> = {}): DesktopState {
     pendingKnown: true,
     receiving: null,
     update: IDLE,
+    downloads: [],
+    ...changes,
+  };
+}
+
+function makeDownload(changes: Partial<DesktopDownload> = {}): DesktopDownload {
+  return {
+    id: 'd1',
+    bundleId: 'b1',
+    kind: 'file',
+    source: '/api/v1/files/f1/download',
+    name: '내 사진.png',
+    fileCount: 1,
+    running: true,
+    moved: 0,
+    total: 3,
+    savedCount: 0,
+    failedCount: 0,
+    location: null,
+    error: null,
     ...changes,
   };
 }
@@ -136,6 +160,8 @@ const called = (command: string) =>
   app.calls.filter(([name]) => name === command).map(([, args]) => args);
 
 async function open(state: DesktopState) {
+  // A dialog of the test before may count for a moment longer.
+  await waitFor(() => expect(isChoosingPlace()).toBe(false));
   app.commands.get_state = () => state;
   render(<App />);
   await act(async () => {});
@@ -258,23 +284,117 @@ describe('desktop app files', () => {
     expect(called('send_direct')).toMatchObject([{ target: 'tab', files: ['9'] }]);
   });
 
-  it('saves shared files through the app and reports a failure on the bundle', async () => {
+  it('asks for the place of every download and waits for the app to start it', async () => {
     await open(makeState());
     await click(screen.getByTestId('pc-nav-download'));
     expect(screen.getByAltText('사진.png')).toHaveAttribute(
       'src',
       'ariel://localhost/api%2Fv1%2Ffiles%2Ff1%2Fthumb',
     );
+    const line = screen.getByTestId('pc-speech-bubble').textContent;
     await click(screen.getByTestId('file-download-link-f1'));
     await click(screen.getByTestId('bundle-zip-link-b1'));
-    expect(called('download')).toEqual([
-      { path: FILE.downloadUrl, name: '사진.png' },
-      { path: BUNDLE.archiveUrl, name: '여행.zip' },
-    ]);
-    app.commands.download = () =>
-      Promise.reject({ status: 0, code: 'DISK_ERROR', message: '저장 위치에 접근할 수 없습니다' });
     await click(screen.getByTestId('bundle-save-all-btn-b1'));
-    expect(screen.getByRole('alert')).toHaveTextContent('저장 위치에 접근할 수 없습니다');
+    const file = { path: FILE.downloadUrl, name: '사진.png', size: 3 };
+    expect(called('download')).toEqual([
+      { bundle: 'b1', files: [file], all: false },
+      {
+        bundle: 'b1',
+        files: [{ path: BUNDLE.archiveUrl, name: '여행.zip', size: null }],
+        all: false,
+      },
+      { bundle: 'b1', files: [file], all: true },
+    ]);
+    // Closing the dialog is no download to talk about.
+    expect(screen.getByTestId('pc-speech-bubble').textContent).toBe(line);
+    app.commands.download = () =>
+      Promise.reject({ status: 0, code: 'SYSTEM_ERROR', message: '요청을 처리하지 못했습니다' });
+    await click(screen.getByTestId('bundle-save-all-btn-b1'));
+    expect(screen.getByRole('alert')).toHaveTextContent('요청을 처리하지 못했습니다');
+  });
+
+  it('shows how a download goes on its bundle, also after leaving the screen', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const card = () => within(screen.getByTestId('bundle-card-b1'));
+    await emit('state', makeState({ downloads: [makeDownload({ moved: 1.26, total: 3 })] }));
+    expect(card().getByText('내 사진.png')).toBeInTheDocument();
+    expect(card().getByText('42%')).toBeInTheDocument();
+    expect(screen.getByText('내 사진.png 다운로드를 시작했어요.')).toBeInTheDocument();
+    await click(card().getByText('취소'));
+    expect(called('cancel_download')).toEqual([{ id: 'd1' }]);
+
+    await click(screen.getByTestId('panel-back-home-btn'));
+    const location = 'Downloads / ArielDrop / 내 사진.png';
+    const saved = makeDownload({ running: false, moved: 3, savedCount: 1, location });
+    await emit('state', makeState({ downloads: [saved] }));
+    expect(screen.getByText('내 사진.png 저장했어요.')).toBeInTheDocument();
+    await click(screen.getByTestId('pc-nav-download'));
+    expect(card().getByText(location)).toBeInTheDocument();
+    await click(card().getByText('폴더 열기'));
+    expect(called('show_download')).toEqual([{ id: 'd1' }]);
+    app.commands.show_download = () =>
+      Promise.reject({ status: 0, code: 'FILE_MISSING', message: '저장한 파일을 찾을 수 없습니다' });
+    await click(card().getByText('폴더 열기'));
+    expect(card().getByRole('alert')).toHaveTextContent('저장한 파일을 찾을 수 없습니다');
+    expect(card().getByText(location)).toBeInTheDocument();
+    app.commands.show_download = () => null;
+    await click(card().getByText('폴더 열기'));
+    expect(card().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('tells apart ZIP, several files, failures and bundles that left the list', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const zip = makeDownload({ kind: 'zip', name: '여행.zip', moved: 2048, total: 0 });
+    await emit('state', makeState({ downloads: [zip] }));
+    expect(screen.getByText('2.0 KB')).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: '여행.zip 다운로드 진행률' })).not.toHaveAttribute('aria-valuenow');
+
+    const partly = makeDownload({
+      id: 'd2',
+      bundleId: 'gone',
+      kind: 'all',
+      fileCount: 3,
+      running: false,
+      savedCount: 2,
+      failedCount: 1,
+      location: 'D: / 받은 것',
+      error: '대상을 찾을 수 없습니다 (404)',
+    });
+    await emit('state', makeState({ downloads: [partly] }));
+    expect(screen.getByText('D: / 받은 것')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('파일 1개대상을 찾을 수 없습니다 (404)');
+    expect(screen.getByText('2개의 파일을 저장했어요.')).toBeInTheDocument();
+  });
+
+  it('shows the download of the picture that is open in the preview', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('file-preview-btn-f1'));
+    await click(screen.getByTestId('lightbox-download-link'));
+    expect(called('download')).toHaveLength(1);
+    const preview = () => within(screen.getByTestId('lightbox-download-link').parentElement!);
+    const zip = makeDownload({ id: 'z', kind: 'zip', name: '여행.zip', source: 'archive' });
+    await emit('state', makeState({ downloads: [zip, makeDownload()] }));
+    expect(preview().getByText('내 사진.png')).toBeInTheDocument();
+    expect(preview().queryByText('여행.zip')).not.toBeInTheDocument();
+  });
+
+  it('stays on the downloads when the window gets its focus back from the dialog', async () => {
+    const waiting = makeState({ pending: [makeTransfer('a')] });
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await emit('state', waiting);
+    let choose: (id: string | null) => void = () => {};
+    app.commands.download = () => new Promise((resolve) => (choose = resolve));
+    await click(screen.getByTestId('file-download-link-f1'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
+    await act(async () => choose('d1'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
   });
 });
 

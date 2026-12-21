@@ -23,14 +23,20 @@
   --green: #2f9e66;
 }
 
+.lightbox-overlay {
+  --pc-scale: 1;
+}
+
 @media (min-width: 1750px) {
-  .screen-pc {
+  .screen-pc,
+  .lightbox-overlay {
     --pc-scale: 1.08;
   }
 }
 
 @media (min-width: 2200px) {
-  .screen-pc {
+  .screen-pc,
+  .lightbox-overlay {
     --pc-scale: 1.32;
   }
 }
@@ -221,7 +227,7 @@ a.ariel-btn {
   gap: 12px;
 }
 
-.upload-progress {
+.upload-progress.frosted-panel {
   flex: 1;
   min-width: 0;
   padding: 10px 14px;
@@ -292,17 +298,36 @@ a.ariel-btn {
   display: flex;
   gap: 10px;
   align-items: center;
-  margin-top: auto;
 }
 
 .pc-actions > .ariel-btn {
   flex: 1;
 }
 
-.pc-actions > .upload-progress {
+.pc-actions > .ariel-btn.danger {
   flex: 1.4;
-  min-height: 44px;
-  justify-content: center;
+}
+
+.pc-panel-scroll .upload-progress {
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+/* Gives way to the progress where space is short, so that the buttons stay in their place. */
+.pc-panel-scroll > .pc-memo {
+  flex: 0 1 auto;
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+}
+
+.pc-memo .field-label {
+  flex-shrink: 0;
+}
+
+.pc-panel-scroll .pc-memo .ariel-textarea {
+  flex: 0 1 auto;
+  min-height: 0;
 }
 
 .screen-pc .fifo-actions {

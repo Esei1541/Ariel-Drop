@@ -23,12 +23,13 @@ import { MobileTitleBar, PcHeader } from './components/HeaderBar';
 import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
 import { UploadPanel } from './components/UploadPanel';
-import { isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
+import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
 import { ReceivePanel } from './desktop/ReceivePanel';
 import { SettingsPanel } from './desktop/SettingsPanel';
 import { useDesktopState } from './desktop/useDesktop';
+import { useDownloadLines } from './desktop/useDownloadLines';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import type { BundleDto, PublicDeviceDto, StorageStats } from './types/api';
 
@@ -447,6 +448,8 @@ export function App() {
     directSendingRef.current = sending;
   }, []);
 
+  useDownloadLines(desktopState?.downloads, triggerDialogue, announceStatus);
+
   const deviceStatus = desktopState?.status;
   const shownStatusRef = useRef<DesktopState['status'] | undefined>(undefined);
   useEffect(() => {
@@ -470,7 +473,7 @@ export function App() {
       // Coming back to a window that stayed open only brings up what was not shown yet.
       onDesktopEvent('window-focused', () => {
         const { autoReceive: automatic, pending = [] } = desktopRef.current ?? {};
-        if (KEPT_ON_FOCUS.has(activeViewRef.current) || automatic) return;
+        if (KEPT_ON_FOCUS.has(activeViewRef.current) || automatic || isChoosingPlace()) return;
         if (pending.some(({ id }) => !offeredRef.current.has(id))) {
           // The window opened for a clicked notification gets the focus too.
           setReceiveRequest((request) => request ?? { id: null });
@@ -659,6 +662,7 @@ export function App() {
                 onLoadMore={loadMoreBundles}
                 onBundleDeleted={handleBundleDeleted}
                 notice={unapproved || undefined}
+                downloads={desktopState?.downloads}
               />
             )}
 

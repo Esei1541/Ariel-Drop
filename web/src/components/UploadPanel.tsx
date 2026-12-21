@@ -17,9 +17,15 @@ import type { UploadPanelProps } from './panelTypes';
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
 
-function UploadProgressBlock({ progress }: { progress: UploadProgress }) {
+function UploadProgressBlock({
+  progress,
+  framed = false,
+}: {
+  progress: UploadProgress;
+  framed?: boolean;
+}) {
   return (
-    <div className="frosted-panel progress-block upload-progress">
+    <div className={`progress-block upload-progress ${framed ? 'frosted-panel' : ''}`}>
       <div className="progress-row">
         <span>업로드 중 {progress.percent}%</span>
         <span className="sub">
@@ -246,7 +252,7 @@ export function UploadPanel({
         fifoBanner
       ) : progress !== null ? (
         <div className="flex items-center gap-[10px]">
-          <UploadProgressBlock progress={progress} />
+          <UploadProgressBlock progress={progress} framed />
           {cancelButton}
         </div>
       ) : (
@@ -258,16 +264,12 @@ export function UploadPanel({
   const pcActions = askingFifo ? (
     <div className="mt-auto">{fifoBanner}</div>
   ) : (
-    <div className="pc-actions">
-      {pickButton}
-      {progress !== null ? (
-        <>
-          <UploadProgressBlock progress={progress} />
-          {cancelButton}
-        </>
-      ) : (
-        submitButton
-      )}
+    <div className="mt-auto">
+      {progress !== null && <UploadProgressBlock progress={progress} />}
+      <div className="pc-actions">
+        {pickButton}
+        {progress !== null ? cancelButton : submitButton}
+      </div>
     </div>
   );
 
@@ -314,7 +316,7 @@ export function UploadPanel({
         )}
       </div>
 
-      <div>
+      <div className={uploading ? 'pc-memo' : undefined}>
         <label className="field-label" htmlFor="upload-memo">
           메모
         </label>
