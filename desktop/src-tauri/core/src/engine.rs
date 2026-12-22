@@ -1,0 +1,1381 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, Weak,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+use futures_util::StreamExt;
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    client::{disk_error, Api, OnProgress, Session, UploadFile},
+    identity::DeviceKey,
+    names,
+    receive::{self, Ledger, Receipts, Transfer},
+    server_url,
+    store::{DeviceStatus, Registration, Saved, SavedReceipt},
+    update::{is_newer, DesktopRelease},
+    ArielError, Result,
+};
+
+const PENDING_POLL: Duration = Duration::from_secs(5);
+const RECONNECT_DELAYS: [u64; 4] = [1, 2, 3, 5];
+/// Waits before asking the server again while the app looks offline.
+const RECOVERY_DELAYS: [u64; 3] = [2, 3, 5];
+/// Waits between attempts at one automatic receive. After the last one the user is told.
+const RECEIVE_RETRY_DELAYS: [u64; 3] = [10, 30, 60];
+
+pub struct EngineConfig {
+    pub data_dir: PathBuf,
+    pub downloads_dir: PathBuf,
+    pub home_dir: PathBuf,
+    /// Shown under the device name, such as `macOS 26`.
+    pub os_name: String,
+    pub computer_name: String,
+    pub app_version: String,
+    /// `{os}-{arch}` of the builds this computer can install.
+    pub update_target: String,
+    /// Ports to look for the server on when the given one does not answer.
+    pub fallback_ports: Vec<u16>,
+    /// Accepts `http://127.0.0.1` servers. For tests only.
+    pub allow_local_http: bool,
+}
+
+/// What the engine asks of the app around it. Calls come from any thread and must not block.
+pub trait EngineHost: Send + Sync + 'static {
+    fn state_changed(&self);
+    fn job_progress(&self, job: &str, moved: u64, total: u64);
+    /// A transfer waits for the user's answer.
+    fn incoming(&self, transfer: &Transfer);
+    fn received(&self, transfer: &Transfer);
+    fn receive_failed(&self, reason: &str);
+}
+
+/// A shared file, or a whole bundle as ZIP, to download.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadItem {
+    pub path: String,
+    pub name: String,
+    /// None when only the server finds out while it sends, like for a ZIP.
+    pub size: Option<u64>,
+}
+
+/// Where the user wants a download.
+#[derive(Debug, Clone)]
+pub enum DownloadTarget {
+    /// One item under exactly this name.
+    File { path: PathBuf, replaced: Option<names::Stamp> },
+    /// Every item under its own name.
+    Folder(PathBuf),
+}
+
+impl DownloadTarget {
+    /// The answer to a dialog that opened at `asked` and asks before it takes the name of a file.
+    pub fn file(path: PathBuf, asked: SystemTime) -> Self {
+        let replaced = names::agreed(&path, asked);
+        Self::File { path, replaced }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DownloadKind {
+    File,
+    Zip,
+    All,
+}
+
+/// A download the user started, kept after its end to tell where the files are.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Download {
+    id: String,
+    bundle_id: String,
+    kind: DownloadKind,
+    /// Path of the first item on the server.
+    source: String,
+    name: String,
+    file_count: usize,
+    running: bool,
+    moved: u64,
+    /// 0 while unknown.
+    total: u64,
+    saved_count: usize,
+    failed_count: usize,
+    /// Where the files are, for the user to read.
+    location: Option<String>,
+    error: Option<String>,
+    #[serde(skip)]
+    saved: Option<PathBuf>,
+    #[serde(skip)]
+    token: CancellationToken,
+}
+
+pub struct ImageData {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum UpdatePhase {
+    Idle,
+    Checking,
+    Downloading,
+    Ready,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateState {
+    phase: UpdatePhase,
+    release: Option<DesktopRelease>,
+    moved: u64,
+    total: u64,
+    error: Option<String>,
+}
+
+impl UpdateState {
+    const NONE: Self = Self { phase: UpdatePhase::Idle, release: None, moved: 0, total: 0, error: None };
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Receiving {
+    transfer_id: String,
+    moved: u64,
+    total: u64,
+}
+
+struct Inner {
+    saved: Saved,
+    online: bool,
+    pending: Vec<Transfer>,
+    /// Whether `pending` was asked of the server yet.
+    pending_known: bool,
+    announced: BTreeSet<String>,
+    /// Transfers answered here. A list requested earlier may still name them.
+    finished: BTreeSet<String>,
+    receiving: Option<Receiving>,
+    receive_attempts: BTreeMap<String, usize>,
+    /// When the next automatic attempt at a transfer that failed may start.
+    receive_retry_after: BTreeMap<String, Instant>,
+    settings_error: Option<String>,
+    syncing_auto_receive: bool,
+    update: UpdateState,
+    jobs: BTreeMap<String, CancellationToken>,
+    downloads: Vec<Download>,
+}
+
+pub struct Engine {
+    this: Weak<Self>,
+    config: EngineConfig,
+    api: Api,
+    key: Arc<DeviceKey>,
+    host: Box<dyn EngineHost>,
+    inner: Mutex<Inner>,
+    /// Wakes the background loop: the server, the registration or the settings changed.
+    wake: Notify,
+    /// Ends the current event stream so that the loop looks at the new registration.
+    disconnect: Notify,
+    /// Wakes the recovery loop: the app just went offline, or the user is back at it.
+    offline_wake: Notify,
+    receive_lock: tokio::sync::Mutex<()>,
+    /// Keeps an older list of waiting transfers from replacing a newer one.
+    list_lock: tokio::sync::Mutex<()>,
+    port_lock: tokio::sync::Mutex<()>,
+    update_lock: tokio::sync::Mutex<()>,
+}
+
+impl Engine {
+    pub fn new(config: EngineConfig, host: Box<dyn EngineHost>) -> std::io::Result<Arc<Self>> {
+        let key = DeviceKey::load_or_create(&config.data_dir.join("device.key"))?;
+        let mut saved = Saved::load(&config.data_dir.join("state.json"));
+        let fingerprint = key.fingerprint();
+        // A registration made with a key that is gone cannot sign in any more.
+        saved.registrations.retain(|_, registration| registration.fingerprint == fingerprint);
+        let _ = std::fs::remove_dir_all(config.data_dir.join("updates"));
+        Ok(Arc::new_cyclic(|this| Self {
+            this: this.clone(),
+            api: Api::new(&format!("ArielDrop-Desktop/{}", config.app_version)),
+            key: Arc::new(key),
+            host,
+            inner: Mutex::new(Inner {
+                saved,
+                online: true,
+                pending: Vec::new(),
+                pending_known: false,
+                announced: BTreeSet::new(),
+                finished: BTreeSet::new(),
+                receiving: None,
+                receive_attempts: BTreeMap::new(),
+                receive_retry_after: BTreeMap::new(),
+                settings_error: None,
+                syncing_auto_receive: false,
+                update: UpdateState::NONE,
+                jobs: BTreeMap::new(),
+                downloads: Vec::new(),
+            }),
+            wake: Notify::new(),
+            disconnect: Notify::new(),
+            offline_wake: Notify::new(),
+            receive_lock: Default::default(),
+            list_lock: Default::default(),
+            port_lock: Default::default(),
+            update_lock: Default::default(),
+            config,
+        }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Changes the state, writes the part that survives a restart and tells the screens.
+    fn change<T>(&self, edit: impl FnOnce(&mut Inner) -> T) -> T {
+        let result = {
+            let mut inner = self.lock();
+            let result = edit(&mut inner);
+            if let Err(error) = inner.saved.save(&self.config.data_dir.join("state.json")) {
+                eprintln!("could not save the settings: {error}");
+            }
+            result
+        };
+        self.host.state_changed();
+        result
+    }
+
+    /// Changes only what lives in memory.
+    fn show(&self, edit: impl FnOnce(&mut Inner)) {
+        edit(&mut self.lock());
+        self.host.state_changed();
+    }
+
+    /// Everything the screens draw from.
+    pub fn snapshot(&self) -> Value {
+        let inner = self.lock();
+        let registration = inner.saved.registration();
+        let status = registration.map_or(DeviceStatus::Unregistered, |r| r.status);
+        json!({
+            "appVersion": self.config.app_version,
+            "serverUrl": inner.saved.server_url,
+            "status": status,
+            "online": inner.online,
+            "deviceName": registration.map(|r| r.name.as_str())
+                .or(inner.saved.device_name.as_deref())
+                .unwrap_or(&self.config.computer_name),
+            "osName": self.config.os_name,
+            "fingerprint": registration.map(|r| r.fingerprint.as_str()),
+            "autoReceive": inner.saved.auto_receive,
+            "syncingAutoReceive": inner.syncing_auto_receive,
+            "saveFolder": self.folder_label(inner.saved.save_folder.as_deref()),
+            "settingsError": inner.settings_error,
+            "pending": inner.pending,
+            "pendingKnown": inner.pending_known,
+            "receiving": inner.receiving,
+            "update": inner.update,
+            "downloads": inner.downloads,
+        })
+    }
+
+    fn status(&self) -> Option<DeviceStatus> {
+        self.lock().saved.registration().map(|r| r.status)
+    }
+
+    /// Whether the last request got an answer.
+    pub fn is_online(&self) -> bool {
+        self.lock().online
+    }
+
+    pub fn auto_receive(&self) -> bool {
+        self.lock().saved.auto_receive
+    }
+
+    fn default_folder(&self) -> PathBuf {
+        self.config.downloads_dir.join("ArielDrop")
+    }
+
+    fn folder_label(&self, chosen: Option<&Path>) -> String {
+        chosen.map_or_else(|| self.path_label(&self.default_folder()), |folder| self.path_label(folder))
+    }
+
+    /// `Downloads / ArielDrop`, leaving out the home folder.
+    fn path_label(&self, folder: &Path) -> String {
+        let shown = folder.strip_prefix(&self.config.home_dir).unwrap_or(folder);
+        let parts: Vec<_> = shown
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().trim_matches(['/', '\\']).to_owned())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.is_empty() {
+            folder.to_string_lossy().into_owned()
+        } else {
+            parts.join(" / ")
+        }
+    }
+
+    // ---- talking to the server ----
+
+    fn session(&self) -> Result<Session> {
+        let inner = self.lock();
+        let registration = inner
+            .saved
+            .registration()
+            .ok_or_else(|| ArielError::local("UNREGISTERED", "등록된 기기가 없습니다"))?;
+        Ok(Session {
+            api: self.api.clone(),
+            base: inner.saved.server_url.clone(),
+            device_id: registration.device_id.clone(),
+            key: self.key.clone(),
+        })
+    }
+
+    fn is_current(&self, session: &Session) -> bool {
+        let inner = self.lock();
+        inner.saved.server_url == session.base
+            && inner.saved.registration().is_some_and(|r| r.device_id == session.device_id)
+    }
+
+    /// Runs a signed request, moving to another published port when this one does not answer, and
+    /// keeps the shown connection state in step with the answer.
+    async fn call<T, F, Fut>(&self, request: F) -> Result<T>
+    where
+        F: Fn(Session) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        self.call_while(|| true, request).await
+    }
+
+    /// Like [`Self::call`], but only starts over on another port while `repeatable` says so.
+    async fn call_while<T, F, Fut>(&self, repeatable: impl Fn() -> bool, request: F) -> Result<T>
+    where
+        F: Fn(Session) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let mut session = self.session()?;
+        let mut result = request(session.clone()).await;
+        if result.as_ref().is_err_and(ArielError::may_be_wrong_port) && repeatable() {
+            if let Some(base) = self.find_other_port(&session.base).await {
+                session.base = base;
+                result = request(session.clone()).await;
+            }
+        }
+        if self.is_current(&session) {
+            self.observe(result.as_ref().err());
+        }
+        result
+    }
+
+    fn observe(&self, error: Option<&ArielError>) {
+        let status = match error {
+            Some(error) if (error.status, error.code.as_str()) == (403, "DEVICE_REVOKED") => {
+                Some(DeviceStatus::Revoked)
+            }
+            Some(error) if (error.status, error.code.as_str()) == (403, "DEVICE_PENDING") => {
+                Some(DeviceStatus::Pending)
+            }
+            // The server gives this answer for a device it no longer knows.
+            Some(error) if (error.status, error.code.as_str()) == (401, "AUTHENTICATION_FAILED") => {
+                Some(DeviceStatus::Unregistered)
+            }
+            _ => None,
+        };
+        let online = !error.is_some_and(ArielError::is_network);
+        let (same_status, same_online) = {
+            let inner = self.lock();
+            let now = inner.saved.registration().map(|r| r.status);
+            (status.is_none() || status == now, inner.online == online)
+        };
+        if !same_status {
+            self.set_status(status.expect("a changed status"));
+        }
+        if !same_online {
+            self.set_online(online);
+        }
+    }
+
+    /// Only a change wakes the recovery loop. Its own failed requests must not cut its waits short.
+    fn set_online(&self, online: bool) {
+        self.show(|inner| inner.online = online);
+        if !online {
+            self.offline_wake.notify_one();
+        }
+    }
+
+    fn set_status(&self, status: DeviceStatus) {
+        self.change(|inner| {
+            if status == DeviceStatus::Unregistered {
+                let url = inner.saved.server_url.clone();
+                inner.saved.registrations.remove(&url);
+            } else if let Some(registration) = inner.saved.registration_mut() {
+                registration.status = status;
+            }
+            if status != DeviceStatus::Approved {
+                forget_session(inner);
+            }
+        });
+        self.reconnect();
+    }
+
+    fn reconnect(&self) {
+        self.disconnect.notify_waiters();
+        self.wake.notify_one();
+    }
+
+    async fn find_other_port(&self, failed: &str) -> Option<String> {
+        let _guard = self.port_lock.lock().await;
+        let current = self.lock().saved.server_url.clone();
+        let candidates = server_url::fallback_candidates(failed, &self.config.fallback_ports);
+        if current != failed {
+            // Another request already moved to the port that answers.
+            return candidates.contains(&current).then_some(current);
+        }
+        for candidate in candidates {
+            if self.api.probe(&candidate).await {
+                if self.lock().saved.server_url != failed {
+                    return None;
+                }
+                self.change(|inner| {
+                    if let Some(registration) = inner.saved.registration().cloned() {
+                        inner.saved.registrations.insert(candidate.clone(), registration);
+                    }
+                    inner.saved.server_url = candidate.clone();
+                });
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    // ---- registration ----
+
+    /// Switches to another server and whatever this computer knows about it.
+    fn use_server(&self, url: &str) {
+        if self.lock().saved.server_url == url {
+            return;
+        }
+        self.change(|inner| {
+            inner.saved.server_url = url.to_owned();
+            inner.online = true;
+            forget_session(inner);
+        });
+        self.reconnect();
+    }
+
+    fn parse_server(&self, input: &str) -> Result<String> {
+        server_url::normalize(input, self.config.allow_local_http)
+            .ok_or_else(|| ArielError::local("INVALID_URL", "https:// 주소를 입력하세요"))
+    }
+
+    pub async fn register(&self, server: Option<&str>, name: &str) -> Result<()> {
+        let name = valid_name(name)?;
+        if let Some(server) = server {
+            self.use_server(&self.parse_server(server)?);
+        }
+        let mut base = self.lock().saved.server_url.clone();
+        if base.is_empty() {
+            return Err(ArielError::local("INVALID_URL", "https:// 주소를 입력하세요"));
+        }
+        let public_key = self.key.public_key_base64();
+        let mut result = self.api.register(&base, name, &self.config.os_name, &public_key).await;
+        if result.as_ref().is_err_and(ArielError::may_be_wrong_port) {
+            if let Some(other) = self.find_other_port(&base).await {
+                base = other;
+                result = self.api.register(&base, name, &self.config.os_name, &public_key).await;
+            }
+        }
+        self.set_online(!result.as_ref().is_err_and(ArielError::is_network));
+        let body = result?;
+        self.apply_device(&base, &body["device"])
+    }
+
+    /// Stores what the server says about this device.
+    fn apply_device(&self, base: &str, device: &Value) -> Result<()> {
+        let invalid = || ArielError::http(200, "INVALID_RESPONSE");
+        let status: DeviceStatus = serde_json::from_value(device["status"].clone()).map_err(|_| invalid())?;
+        let text = |field: &str| device[field].as_str().map(str::to_owned).ok_or_else(invalid);
+        let (device_id, name) = (text("id")?, text("name")?);
+        let synced = device["directReceiveEnabled"].as_bool();
+        let changed = self.change(|inner| {
+            if inner.saved.server_url != base {
+                return false;
+            }
+            let before = inner.saved.registration().map(|r| (r.device_id.clone(), r.status));
+            inner.saved.device_name = Some(name.clone());
+            let registration = Registration {
+                device_id: device_id.clone(),
+                name,
+                fingerprint: self.key.fingerprint(),
+                status,
+                synced_auto_receive: synced,
+            };
+            inner.saved.registrations.insert(base.to_owned(), registration);
+            before != Some((device_id, status))
+        });
+        if changed {
+            self.reconnect();
+        }
+        Ok(())
+    }
+
+    pub async fn refresh(&self) -> Result<()> {
+        let device =
+            self.call(|s| async move { s.json(Method::GET, "/api/v1/devices/me", None).await }).await?;
+        let base = self.lock().saved.server_url.clone();
+        self.apply_device(&base, &device["device"])
+    }
+
+    pub async fn save_server(&self, input: &str) -> Result<()> {
+        self.use_server(&self.parse_server(input)?);
+        if self.session().is_ok() {
+            self.refresh().await
+        } else {
+            Ok(())
+        }
+    }
+
+    pub async fn rename(&self, name: &str) -> Result<()> {
+        let name = valid_name(name)?;
+        let device = self.patch_me(json!({ "name": name })).await?;
+        let base = self.lock().saved.server_url.clone();
+        self.apply_device(&base, &device["device"])
+    }
+
+    async fn patch_me(&self, body: Value) -> Result<Value> {
+        self.call(|s| {
+            let body = body.clone();
+            async move { s.json(Method::PATCH, "/api/v1/devices/me", Some(body)).await }
+        })
+        .await
+    }
+
+    // ---- what the shared screens use ----
+
+    /// Forwards one of the requests the web screens make. Anything else is refused, so a page can
+    /// never sign an arbitrary request with the device key.
+    pub async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let route = path.split('?').next().unwrap_or_default();
+        let method = match (method, route) {
+            (
+                "GET",
+                "/api/v1/storage"
+                | "/api/v1/bundles"
+                | "/api/v1/tags"
+                | "/api/v1/direct-transfers/targets"
+                | "/api/v1/direct-transfers/storage",
+            ) => Method::GET,
+            ("PATCH", route) if matches!(segments(route).as_slice(), ["bundles", _, "bookmark"]) => {
+                Method::PATCH
+            }
+            ("POST", "/api/v1/bundles/batch-delete") => Method::POST,
+            ("DELETE", route) if matches!(segments(route).as_slice(), ["bundles", _]) => Method::DELETE,
+            _ => return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
+        };
+        let body = body.filter(|_| matches!(method, Method::PATCH | Method::POST));
+        self.call(|s| {
+            let (method, body) = (method.clone(), body.clone());
+            async move { s.json(method, path, body).await }
+        })
+        .await
+    }
+
+    pub async fn image(&self, path: &str) -> Result<ImageData> {
+        let allowed = match segments(path).as_slice() {
+            ["files", _, kind] | ["direct-transfers", _, "files", _, kind] => {
+                matches!(*kind, "thumb" | "preview" | "download")
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+        }
+        let (media_type, bytes) = self.call(|s| async move { s.bytes(path).await }).await?;
+        Ok(ImageData { media_type, bytes: bytes.into() })
+    }
+
+    fn progress(self: &Arc<Self>, job: &str) -> OnProgress {
+        let (engine, job) = (self.clone(), job.to_owned());
+        Arc::new(move |moved, total| engine.host.job_progress(&job, moved, total))
+    }
+
+    /// Runs a job the user can cancel by its id.
+    async fn cancelable<T>(&self, job: &str, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let token = CancellationToken::new();
+        self.lock().jobs.insert(job.to_owned(), token.clone());
+        let result = tokio::select! {
+            biased;
+            () = token.cancelled() => Err(ArielError::canceled()),
+            result = work => result,
+        };
+        self.lock().jobs.remove(job);
+        result
+    }
+
+    pub fn cancel(&self, job: &str) {
+        if let Some(token) = self.lock().jobs.get(job) {
+            token.cancel();
+        }
+    }
+
+    pub async fn upload_bundle(
+        self: &Arc<Self>,
+        job: &str,
+        title: &str,
+        memo: &str,
+        tags: &[String],
+        files: Vec<UploadFile>,
+    ) -> Result<Value> {
+        let fields = [("title", title.trim()), ("memo", memo.trim())];
+        let mut fields: Vec<_> =
+            fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.to_owned())).collect();
+        if !tags.is_empty() {
+            fields.push(("tags", json!(tags).to_string()));
+        }
+        self.upload(job, "/api/v1/bundles", fields, files).await
+    }
+
+    pub async fn send_direct(
+        self: &Arc<Self>,
+        job: &str,
+        target: &str,
+        files: Vec<UploadFile>,
+    ) -> Result<Value> {
+        self.upload(job, "/api/v1/direct-transfers", vec![("targetDeviceId", target.to_owned())], files).await
+    }
+
+    async fn upload(
+        self: &Arc<Self>,
+        job: &str,
+        path: &str,
+        fields: Vec<(&'static str, String)>,
+        files: Vec<UploadFile>,
+    ) -> Result<Value> {
+        // Once content went out, the server may have kept it although its answer got lost. Sending it
+        // again would share the same files twice.
+        let sent = Arc::new(AtomicBool::new(false));
+        let progress: OnProgress = {
+            let (report, sent) = (self.progress(job), sent.clone());
+            Arc::new(move |moved, total| {
+                sent.store(true, Ordering::Relaxed);
+                report(moved, total);
+            })
+        };
+        let work = self.call_while(
+            || !sent.load(Ordering::Relaxed),
+            |s| {
+                let (fields, files, progress) = (&fields, &files, progress.clone());
+                async move { s.upload(path, fields, files, progress).await }
+            },
+        );
+        self.cancelable(job, work).await
+    }
+
+    // ---- downloads ----
+
+    /// The folder to offer for a download: the last one, or the ArielDrop folder in Downloads.
+    pub fn download_folder(&self) -> PathBuf {
+        let last = self.lock().saved.download_folder.clone();
+        last.filter(|folder| folder.is_dir()).unwrap_or_else(|| {
+            let default = self.default_folder();
+            // Without it the dialog still opens, just somewhere else.
+            let _ = std::fs::create_dir_all(&default);
+            default
+        })
+    }
+
+    /// Downloads into the place the user chose, in the background and whatever screen is open.
+    /// The state tells how it goes.
+    pub fn start_download(
+        self: &Arc<Self>,
+        bundle_id: &str,
+        items: Vec<DownloadItem>,
+        target: DownloadTarget,
+    ) -> Result<String> {
+        let is_zip =
+            |item: &DownloadItem| matches!(segments(&item.path).as_slice(), ["bundles", _, "archive"]);
+        let is_file =
+            |item: &DownloadItem| matches!(segments(&item.path).as_slice(), ["files", _, "download"]);
+        let refused = || ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다");
+        let first = items.first().ok_or_else(refused)?;
+        let (kind, folder, name) = match &target {
+            DownloadTarget::File { path, .. } if items.len() == 1 => {
+                let name = path.file_name().ok_or_else(refused)?.to_string_lossy().into_owned();
+                let kind = if is_zip(first) { DownloadKind::Zip } else { DownloadKind::File };
+                (kind, path.parent().ok_or_else(refused)?.to_owned(), name)
+            }
+            DownloadTarget::File { .. } => return Err(refused()),
+            DownloadTarget::Folder(folder) => (DownloadKind::All, folder.clone(), first.name.clone()),
+        };
+        if !items.iter().all(|item| is_file(item) || is_zip(item)) {
+            return Err(refused());
+        }
+        let download = Download {
+            id: uuid::Uuid::new_v4().to_string(),
+            bundle_id: bundle_id.to_owned(),
+            kind,
+            source: first.path.clone(),
+            name,
+            file_count: items.len(),
+            running: true,
+            moved: 0,
+            total: items.iter().map(|item| item.size).sum::<Option<u64>>().unwrap_or(0),
+            saved_count: 0,
+            failed_count: 0,
+            location: None,
+            error: None,
+            saved: None,
+            token: CancellationToken::new(),
+        };
+        let (id, token) = (download.id.clone(), download.token.clone());
+        self.change(|inner| {
+            inner.saved.download_folder = Some(folder.clone());
+            inner.downloads.retain(|other| other.running || other.bundle_id != bundle_id);
+            inner.downloads.push(download);
+        });
+        let (engine, started) = (self.clone(), id.clone());
+        tokio::spawn(async move { engine.run_download(&started, items, &folder, target, token).await });
+        Ok(id)
+    }
+
+    async fn run_download(
+        self: &Arc<Self>,
+        id: &str,
+        items: Vec<DownloadItem>,
+        folder: &Path,
+        target: DownloadTarget,
+        token: CancellationToken,
+    ) {
+        let mut before = 0;
+        for item in &items {
+            let partial = folder.join(format!(".arieldrop-{}.part", uuid::Uuid::new_v4()));
+            self.change(|inner| inner.saved.partial_downloads.insert(partial.clone()));
+            let report: OnProgress = {
+                let (engine, id) = (self.clone(), id.to_owned());
+                Arc::new(move |moved, _| engine.show_download(&id, |shown| shown.moved = before + moved))
+            };
+            let work = async {
+                let (_, size) = self
+                    .call(|s| {
+                        let (partial, report) = (&partial, report.clone());
+                        async move { s.download(&item.path, partial, report).await }
+                    })
+                    .await?;
+                let path = match &target {
+                    DownloadTarget::File { path, replaced } => names::place_at(&partial, path, *replaced)?,
+                    DownloadTarget::Folder(_) => {
+                        names::place_new(&partial, folder, &names::sanitize(&item.name))?
+                    }
+                };
+                Ok::<_, ArielError>((path, size))
+            };
+            let result = tokio::select! {
+                biased;
+                () = token.cancelled() => None,
+                result = work => Some(result),
+            };
+            if matches!(result, Some(Ok(_))) || is_cleared(&partial) {
+                self.change(|inner| inner.saved.partial_downloads.remove(&partial));
+            }
+            let Some(result) = result else { break };
+            before += item.size.unwrap_or_else(|| result.as_ref().map_or(0, |(_, size)| *size));
+            self.show_download(id, |shown| shown.moved = before);
+            match result {
+                Ok((path, _)) => self.show_download(id, |shown| {
+                    shown.saved_count += 1;
+                    shown.saved.get_or_insert(path);
+                }),
+                // The other files may still arrive.
+                Err(error) => self.show_download(id, |shown| {
+                    shown.failed_count += 1;
+                    shown.error = Some(error.message);
+                }),
+            }
+        }
+        self.show(|inner| {
+            // A canceled download without any file leaves nothing to tell.
+            inner.downloads.retain(|shown| shown.id != id || shown.saved_count + shown.failed_count > 0);
+            let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) else { return };
+            shown.running = false;
+            shown.location = shown.saved.as_deref().map(|path| match shown.kind {
+                DownloadKind::All => self.path_label(folder),
+                _ => self.path_label(path),
+            });
+            if let (Some(path), DownloadKind::File | DownloadKind::Zip) = (&shown.saved, shown.kind) {
+                // It got a number when the name was taken meanwhile.
+                shown.name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            }
+        });
+    }
+
+    fn show_download(&self, id: &str, edit: impl FnOnce(&mut Download)) {
+        self.show(|inner| {
+            if let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) {
+                edit(shown);
+            }
+        });
+    }
+
+    /// Files that a download of several already saved stay.
+    pub fn cancel_download(&self, id: &str) {
+        if let Some(download) = self.lock().downloads.iter().find(|download| download.id == id) {
+            download.token.cancel();
+        }
+    }
+
+    /// The first file that a download saved.
+    pub fn downloaded_file(&self, id: &str) -> Option<PathBuf> {
+        self.lock().downloads.iter().find(|download| download.id == id)?.saved.clone()
+    }
+
+    // ---- receiving ----
+
+    pub async fn set_auto_receive(self: &Arc<Self>, enabled: bool) -> Result<()> {
+        self.change(|inner| {
+            inner.saved.auto_receive = enabled;
+            inner.receive_retry_after.clear();
+            inner.settings_error = None;
+            if let Some(registration) = inner.saved.registration_mut() {
+                registration.synced_auto_receive = None;
+            }
+        });
+        if self.status() != Some(DeviceStatus::Approved) {
+            return Ok(());
+        }
+        self.show(|inner| inner.syncing_auto_receive = true);
+        let result = self.sync_auto_receive().await;
+        self.show(|inner| {
+            inner.syncing_auto_receive = false;
+            inner.settings_error = result.as_ref().err().map(|error| error.message.clone());
+        });
+        self.wake.notify_one();
+        self.check_pending();
+        result
+    }
+
+    /// Tells the server the current setting unless it already confirmed it.
+    async fn sync_auto_receive(&self) -> Result<()> {
+        let (enabled, synced) = {
+            let inner = self.lock();
+            (inner.saved.auto_receive, inner.saved.registration().and_then(|r| r.synced_auto_receive))
+        };
+        if synced == Some(enabled) {
+            return Ok(());
+        }
+        self.patch_me(json!({ "directReceiveEnabled": enabled })).await?;
+        self.change(|inner| {
+            if inner.saved.auto_receive == enabled {
+                if let Some(registration) = inner.saved.registration_mut() {
+                    registration.synced_auto_receive = Some(enabled);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_save_folder(&self, folder: PathBuf) {
+        self.change(|inner| {
+            inner.saved.save_folder = (folder != self.default_folder()).then_some(folder);
+            // What failed in the old folder is worth a try in the new one right away.
+            inner.receive_retry_after.clear();
+            inner.settings_error = None;
+        });
+    }
+
+    /// Looks at the waiting transfers in the background, again and again until the server answers.
+    pub fn check_pending(self: &Arc<Self>) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            for delay in RECONNECT_DELAYS {
+                if engine.sync_pending().await.is_ok() || engine.status() != Some(DeviceStatus::Approved) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+        });
+    }
+
+    async fn sync_pending(self: &Arc<Self>) -> Result<()> {
+        let guard = self.list_lock.lock().await;
+        let mut pending = self.call(|s| async move { receive::pending(&s).await }).await?;
+        let (auto, fresh) = {
+            let mut inner = self.lock();
+            pending.retain(|t| !inner.finished.contains(&t.id));
+            let waiting: BTreeSet<String> = pending.iter().map(|t| t.id.clone()).collect();
+            inner.announced.retain(|id| waiting.contains(id));
+            inner.receive_attempts.retain(|id, _| waiting.contains(id));
+            inner.receive_retry_after.retain(|id, _| waiting.contains(id));
+            let auto = inner.saved.auto_receive;
+            let fresh: Vec<Transfer> = if auto {
+                Vec::new()
+            } else {
+                pending.iter().filter(|t| inner.announced.insert(t.id.clone())).cloned().collect()
+            };
+            (auto, fresh)
+        };
+        self.change(|inner| {
+            // The server forgets a transfer once it is confirmed, so its receipts have served.
+            inner.saved.receipts.retain(|id, _| pending.iter().any(|t| &t.id == id));
+            inner.pending = pending;
+            inner.pending_known = true;
+        });
+        drop(guard);
+        for transfer in &fresh {
+            self.host.incoming(transfer);
+        }
+        if auto {
+            self.receive_all().await;
+        }
+        Ok(())
+    }
+
+    async fn receive_all(self: &Arc<Self>) {
+        let mut tried = BTreeSet::new();
+        loop {
+            let next = {
+                let inner = self.lock();
+                let due = |t: &&Transfer| !tried.contains(&t.id) && is_due(&inner, &t.id);
+                inner.pending.iter().find(|t| inner.saved.auto_receive && due(t)).cloned()
+            };
+            let Some(transfer) = next else { return };
+            tried.insert(transfer.id.clone());
+            let guard = self.receive_lock.lock().await;
+            // Another run may have failed at it while this one waited for its turn.
+            let due = is_due(&self.lock(), &transfer.id);
+            if !due {
+                continue;
+            }
+            let result = self.receive(&transfer).await;
+            if let Err(error) = &result {
+                if !error.is_final_for_transfer() {
+                    self.retry_later(&transfer, error);
+                }
+            }
+            drop(guard);
+            if matches!(result, Ok(true)) {
+                self.host.received(&transfer);
+            }
+        }
+    }
+
+    /// Plans the next automatic attempt, or tells the user after the last one. Whatever else looks
+    /// for waiting transfers meanwhile, such as a new connection, leaves this one alone.
+    fn retry_later(self: &Arc<Self>, transfer: &Transfer, error: &ArielError) {
+        let planned = RECEIVE_RETRY_DELAYS.len();
+        let (attempt, delay) = {
+            let mut inner = self.lock();
+            let attempts = inner.receive_attempts.entry(transfer.id.clone()).or_default();
+            *attempts += 1;
+            let attempt = *attempts;
+            // The longest wait also follows the last attempt. A failed download makes the app look
+            // offline, and coming back from that would start it over again and again.
+            let delay = Duration::from_secs(RECEIVE_RETRY_DELAYS[attempt.min(planned) - 1]);
+            inner.receive_retry_after.insert(transfer.id.clone(), Instant::now() + delay);
+            (attempt, delay)
+        };
+        if attempt <= planned {
+            let engine = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                engine.check_pending();
+            });
+        } else if attempt == planned + 1 {
+            self.show(|inner| inner.settings_error = Some(error.message.clone()));
+            self.host.receive_failed(&error.message);
+        }
+    }
+
+    /// Saves one transfer. False when another run already finished it. The caller holds
+    /// `receive_lock`.
+    async fn receive(&self, transfer: &Transfer) -> Result<bool> {
+        if !self.lock().pending.iter().any(|t| t.id == transfer.id) {
+            return Ok(false);
+        }
+        self.show(|inner| {
+            inner.receiving =
+                Some(Receiving { transfer_id: transfer.id.clone(), moved: 0, total: transfer.total_size });
+        });
+        let result = self.receive_locked(transfer).await;
+        self.show(|inner| {
+            inner.receiving = None;
+            if result.is_ok() {
+                inner.settings_error = None;
+            }
+            if result.as_ref().map_or_else(ArielError::is_final_for_transfer, |()| true) {
+                finish(inner, &transfer.id);
+            }
+        });
+        result.map(|()| true)
+    }
+
+    async fn receive_locked(&self, transfer: &Transfer) -> Result<()> {
+        let chosen = self.lock().saved.save_folder.clone();
+        let folder = receive::ready_folder(chosen, self.default_folder()).await?;
+        self.call(|s| {
+            let folder = &folder;
+            async move { receive::receive(&s, transfer, folder, self, self.receive_progress()).await }
+        })
+        .await
+    }
+
+    fn receive_progress(&self) -> OnProgress {
+        let engine = self.this.clone();
+        Arc::new(move |moved, _| {
+            if let Some(engine) = engine.upgrade() {
+                engine.show(|inner| {
+                    if let Some(receiving) = &mut inner.receiving {
+                        receiving.moved = moved;
+                    }
+                });
+            }
+        })
+    }
+
+    pub async fn accept(&self, id: &str) -> Result<u32> {
+        let transfer = self.waiting(id)?;
+        let _guard = self.receive_lock.lock().await;
+        self.receive(&transfer).await?;
+        Ok(transfer.file_count)
+    }
+
+    pub async fn reject(&self, id: &str) -> Result<()> {
+        let transfer = self.waiting(id)?;
+        let result = self.call(|s| async move { receive::reject(&s, id).await }).await;
+        if result.as_ref().map_or_else(ArielError::is_final_for_transfer, |()| true) {
+            self.show(|inner| finish(inner, &transfer.id));
+        }
+        result
+    }
+
+    fn waiting(&self, id: &str) -> Result<Transfer> {
+        let found = self.lock().pending.iter().find(|t| t.id == id).cloned();
+        found.ok_or_else(|| {
+            ArielError::local("DIRECT_TRANSFER_NOT_FOUND", "이미 처리되었거나 만료된 전송입니다.")
+        })
+    }
+
+    // ---- updates ----
+
+    pub async fn check_update(&self) -> Result<()> {
+        let Ok(_guard) = self.update_lock.try_lock() else { return Ok(()) };
+        if self.lock().update.phase == UpdatePhase::Ready {
+            return Ok(());
+        }
+        self.show(|inner| {
+            inner.update.phase = UpdatePhase::Checking;
+            inner.update.error = None;
+        });
+        let path = format!("/api/v1/app/update/desktop/{}", self.config.update_target);
+        let result = self
+            .call(|s| {
+                let path = &path;
+                async move { s.json(Method::GET, path, None).await }
+            })
+            .await;
+        self.show(|inner| {
+            inner.update.phase = UpdatePhase::Idle;
+            if let Ok(body) = &result {
+                let release: Option<DesktopRelease> = serde_json::from_value(body["release"].clone()).ok();
+                inner.update.release = release.filter(|r| is_newer(&r.version, &self.config.app_version));
+            }
+        });
+        result.map(drop)
+    }
+
+    /// Downloads the offered build and leaves it ready to install.
+    pub async fn download_update(self: &Arc<Self>) -> Result<()> {
+        let _guard = self.update_lock.lock().await;
+        let Some(release) = self.lock().update.release.clone() else { return Ok(()) };
+        self.show(|inner| {
+            inner.update = UpdateState {
+                phase: UpdatePhase::Downloading,
+                total: release.size,
+                release: Some(release.clone()),
+                ..UpdateState::NONE
+            };
+        });
+        let result = self.cancelable("update", self.fetch_update(&release)).await;
+        let canceled = result.as_ref().is_err_and(|error| *error == ArielError::canceled());
+        self.show(|inner| {
+            inner.update.phase = if result.is_ok() { UpdatePhase::Ready } else { UpdatePhase::Idle };
+            inner.update.error =
+                (result.is_err() && !canceled).then(|| "업데이트 파일을 내려받지 못했습니다".to_owned());
+        });
+        if canceled {
+            Ok(())
+        } else {
+            result
+        }
+    }
+
+    async fn fetch_update(self: &Arc<Self>, release: &DesktopRelease) -> Result<()> {
+        let target = self.update_file();
+        tokio::fs::create_dir_all(target.parent().expect("a folder")).await.map_err(disk_error)?;
+        let path = format!("/api/v1/app/update/desktop/{}/file", self.config.update_target);
+        let (sha256, _) = self
+            .call(|s| {
+                let (path, target, engine) = (&path, &target, self.clone());
+                let report: OnProgress =
+                    Arc::new(move |moved, _| engine.show(|inner| inner.update.moved = moved));
+                async move { s.download(path, target, report).await }
+            })
+            .await?;
+        if sha256 != release.sha256 {
+            return Err(ArielError::local("HASH_MISMATCH", "업데이트 파일을 내려받지 못했습니다"));
+        }
+        Ok(())
+    }
+
+    fn update_file(&self) -> PathBuf {
+        self.config.data_dir.join("updates").join("update.bin")
+    }
+
+    /// Hands the downloaded build to `install`, not before a running receive is done: installing
+    /// ends the app.
+    pub async fn install_update(
+        &self,
+        install: impl FnOnce(&DesktopRelease, Vec<u8>) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        let failed = || ArielError::local("UPDATE_FAILED", "업데이트 처리 중 오류가 발생했습니다");
+        let release = {
+            let inner = self.lock();
+            let ready = inner.update.phase == UpdatePhase::Ready;
+            inner.update.release.clone().filter(|_| ready).ok_or_else(failed)?
+        };
+        let _guard = self.receive_lock.lock().await;
+        let result = match tokio::fs::read(self.update_file()).await {
+            Ok(bytes) => install(&release, bytes),
+            Err(error) => Err(error.to_string()),
+        };
+        result.map_err(|reason| {
+            eprintln!("could not install the update: {reason}");
+            self.show(|inner| {
+                inner.update.phase = UpdatePhase::Idle;
+                inner.update.error = Some(failed().message);
+            });
+            failed()
+        })
+    }
+
+    // ---- background ----
+
+    /// Reconnects at once and looks for waiting transfers, for example when the window opens again.
+    pub fn nudge(self: &Arc<Self>) {
+        self.wake.notify_one();
+        self.offline_wake.notify_one();
+        if self.status() == Some(DeviceStatus::Approved) {
+            self.check_pending();
+        }
+    }
+
+    /// Keeps this computer reachable for as long as the app runs.
+    pub async fn run(self: Arc<Self>) {
+        self.remove_partial_files();
+        tokio::join!(self.run_events(), self.run_recovery());
+    }
+
+    /// Asks the server again while the app looks offline, for which one lost request is enough. The
+    /// event stream does not notice: it may be fine, or still hang on a network that is gone.
+    async fn run_recovery(self: &Arc<Self>) {
+        let mut failures = 0usize;
+        loop {
+            if self.is_online() || self.status() != Some(DeviceStatus::Approved) {
+                failures = 0;
+                self.offline_wake.notified().await;
+                continue;
+            }
+            let delay = RECOVERY_DELAYS[failures.min(RECOVERY_DELAYS.len() - 1)];
+            self.sleep_or_offline_wake(Duration::from_secs(delay)).await;
+            if self.status() != Some(DeviceStatus::Approved) {
+                continue;
+            }
+            // Another request (such as the event stream reopening) may have reached the server meanwhile.
+            if self.is_online() {
+                failures = 0;
+                continue;
+            }
+            let _ = self.refresh().await;
+            if self.is_online() {
+                failures = 0;
+                self.reconnect();
+                self.check_pending();
+            } else {
+                failures += 1;
+            }
+        }
+    }
+
+    /// Follows the approval, then the event stream.
+    async fn run_events(self: &Arc<Self>) {
+        let mut failures = 0usize;
+        loop {
+            match self.status() {
+                Some(DeviceStatus::Approved) => {
+                    let heard = self.listen().await;
+                    if self.status() != Some(DeviceStatus::Approved) {
+                        continue;
+                    }
+                    failures = if heard { 0 } else { failures + 1 };
+                    let delay = RECONNECT_DELAYS[failures.min(RECONNECT_DELAYS.len() - 1)];
+                    self.sleep_or_wake(Duration::from_secs(delay)).await;
+                    // The server closes the stream without a reason when it revokes the device.
+                    if heard {
+                        let _ = self.refresh().await;
+                    }
+                }
+                Some(DeviceStatus::Pending) => {
+                    let _ = self.refresh().await;
+                    if self.status() == Some(DeviceStatus::Pending) {
+                        self.sleep_or_wake(PENDING_POLL).await;
+                    }
+                }
+                _ => self.wake.notified().await,
+            }
+        }
+    }
+
+    /// Clears downloads that a crash cut off. Files waiting for their final name stay.
+    fn remove_partial_files(&self) {
+        let cut_off = self.lock().saved.partial_downloads.clone();
+        if !cut_off.is_empty() {
+            let gone: Vec<_> = cut_off.into_iter().filter(|path| is_cleared(path)).collect();
+            self.change(|inner| inner.saved.partial_downloads.retain(|path| !gone.contains(path)));
+        }
+        let (chosen, kept) = {
+            let inner = self.lock();
+            let receipts = inner.saved.receipts.values().flat_map(BTreeMap::values);
+            (inner.saved.save_folder.clone(), receipts.map(|r| r.partial.clone()).collect::<BTreeSet<_>>())
+        };
+        for folder in [Some(self.default_folder()), chosen].into_iter().flatten() {
+            for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with(".arieldrop-") && name.ends_with(".part") && !kept.contains(&path) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
+    async fn sleep_or_wake(&self, delay: Duration) {
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = self.wake.notified() => {}
+        }
+    }
+
+    async fn sleep_or_offline_wake(&self, delay: Duration) {
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = self.offline_wake.notified() => {}
+        }
+    }
+
+    /// Follows the event stream until it ends. True when it had been open.
+    async fn listen(self: &Arc<Self>) -> bool {
+        let disconnected = self.disconnect.notified();
+        tokio::pin!(disconnected);
+        disconnected.as_mut().enable();
+        let mut events = tokio::select! {
+            () = &mut disconnected => return false,
+            opened = self.call(|s| async move { s.events().await }) => match opened {
+                Ok(events) => events,
+                Err(_) => return false,
+            },
+        };
+        let _ = self.sync_auto_receive().await;
+        // Whatever arrived while this computer was off or offline.
+        self.check_pending();
+        loop {
+            tokio::select! {
+                () = &mut disconnected => return true,
+                event = events.next() => match event {
+                    Some(Ok(())) => self.check_pending(),
+                    Some(Err(_)) | None => return true,
+                },
+            }
+        }
+    }
+}
+
+impl Ledger for Engine {
+    fn receipts(&self, transfer_id: &str) -> Receipts {
+        self.lock().saved.receipts.get(transfer_id).cloned().unwrap_or_default()
+    }
+
+    fn record(&self, transfer_id: &str, file_id: &str, receipt: SavedReceipt) -> Result<()> {
+        let mut inner = self.lock();
+        inner.saved.receipts.entry(transfer_id.to_owned()).or_default().insert(file_id.to_owned(), receipt);
+        inner.saved.save(&self.config.data_dir.join("state.json")).map_err(disk_error)
+    }
+
+    fn clear(&self, transfer_id: &str) {
+        self.change(|inner| inner.saved.receipts.remove(transfer_id));
+    }
+}
+
+/// Removes an unfinished download. False while its drive is out, so that it has to be tried again.
+fn is_cleared(partial: &Path) -> bool {
+    match std::fs::remove_file(partial) {
+        Ok(()) => true,
+        Err(error) => {
+            error.kind() == std::io::ErrorKind::NotFound && partial.parent().is_some_and(Path::is_dir)
+        }
+    }
+}
+
+/// Whether an automatic attempt at this transfer may start now.
+fn is_due(inner: &Inner, transfer_id: &str) -> bool {
+    inner.receive_retry_after.get(transfer_id).is_none_or(|until| *until <= Instant::now())
+}
+
+fn finish(inner: &mut Inner, transfer_id: &str) {
+    inner.pending.retain(|t| t.id != transfer_id);
+    inner.receive_retry_after.remove(transfer_id);
+    inner.finished.insert(transfer_id.to_owned());
+}
+
+/// Drops what belongs to the server connection that just ended.
+fn forget_session(inner: &mut Inner) {
+    inner.pending.clear();
+    inner.pending_known = false;
+    inner.announced.clear();
+    inner.finished.clear();
+    inner.receive_attempts.clear();
+    inner.receive_retry_after.clear();
+    inner.settings_error = None;
+    inner.update = UpdateState::NONE;
+    for token in inner.jobs.values() {
+        token.cancel();
+    }
+}
+
+/// `["files", id, "thumb"]` of `/api/v1/files/{id}/thumb`. Empty for anything unusual.
+fn segments(path: &str) -> Vec<&str> {
+    let plain = |part: &&str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    let Some(rest) = path.strip_prefix("/api/v1/") else { return Vec::new() };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().all(plain) {
+        parts
+    } else {
+        Vec::new()
+    }
+}
+
+fn valid_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if (1..=100).contains(&name.encode_utf16().count()) {
+        Ok(name)
+    } else {
+        Err(ArielError::local("INVALID_NAME", "기기 이름은 1자 이상 100자 이하입니다"))
+    }
+}

@@ -44,3 +44,8 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Desktop app build output
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
+/smoke/

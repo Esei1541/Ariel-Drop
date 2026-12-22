@@ -8,10 +8,8 @@ import {
   type TimeOfDayKey,
 } from '../assets/ariel';
 
-export type WebDialogueAction = Exclude<
-  DialogueActionKey,
-  'androidPending' | 'androidApproved'
->;
+/** The device registration lines are spoken by the desktop app only. */
+export type WebDialogueAction = DialogueActionKey;
 
 export const RECENT_DIALOGUE_HISTORY_LIMIT = 36;
 export const MANY_FILES_THRESHOLD = 10;

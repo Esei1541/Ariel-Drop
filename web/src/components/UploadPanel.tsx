@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { ApiClientError, uploadBundleWithProgress, type UploadProgress } from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
+import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
+import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { usePastedFiles } from '../hooks/usePastedFiles';
 import { formatBytes } from '../utils/format';
+import { addTags } from '../utils/tags';
 import { DraftFileList } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -15,9 +19,15 @@ import type { UploadPanelProps } from './panelTypes';
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
 
-function UploadProgressBlock({ progress }: { progress: UploadProgress }) {
+function UploadProgressBlock({
+  progress,
+  framed = false,
+}: {
+  progress: UploadProgress;
+  framed?: boolean;
+}) {
   return (
-    <div className="frosted-panel progress-block upload-progress">
+    <div className={`progress-block upload-progress ${framed ? 'frosted-panel' : ''}`}>
       <div className="progress-row">
         <span>업로드 중 {progress.percent}%</span>
         <span className="sub">
@@ -45,11 +55,16 @@ export function UploadPanel({
   onTriggerDialogue,
   onAnnounceStatus,
   onUploadComplete,
+  notice,
+  onDraftChange,
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
-  const draft = useDraftFiles();
+  const draft = useDraftFiles(onDraftChange);
   const [title, setTitle] = useState('');
   const [memo, setMemo] = useState('');
+  const [uploadTags, setUploadTags] = useState<string[]>([]);
+  const [uploadTagInput, setUploadTagInput] = useState('');
+  const [tagError, setTagError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [confirmingFifo, setConfirmingFifo] = useState(false);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
@@ -69,21 +84,47 @@ export function UploadPanel({
 
   const uploading = progress !== null;
   const isEmpty = draft.items.length === 0;
-  const exceedsMax = storage !== null && draft.totalBytes > storage.maxBytes;
+  const totalSelectedBytes = draft.totalBytes;
+  const exceedsMax = storage !== null && totalSelectedBytes > storage.maxBytes;
+  /** Bookmarked bundles are never cleaned up, so nothing can make room beside them. */
+  const isBookmarkStorageFull =
+    storage !== null && storage.maxBytes > 0 && storage.bookmarkedBytes >= storage.maxBytes;
+  const isBlockedByBookmarkCapacity =
+    !isBookmarkStorageFull &&
+    storage !== null &&
+    storage.maxBytes > 0 &&
+    totalSelectedBytes > 0 &&
+    totalSelectedBytes <= storage.maxBytes &&
+    storage.bookmarkedBytes + totalSelectedBytes > storage.maxBytes;
+  const blockedByBookmarks = isBookmarkStorageFull || isBlockedByBookmarkCapacity;
   const needsEviction =
-    storage !== null && !exceedsMax && storage.usedBytes + draft.totalBytes > storage.maxBytes;
+    storage !== null &&
+    !exceedsMax &&
+    !blockedByBookmarks &&
+    storage.usedBytes + totalSelectedBytes > storage.maxBytes;
 
   const resetNotices = () => {
     setConfirmingFifo(false);
     setErrorMessage(null);
   };
 
-  const addFiles = (files: File[]) => {
-    if (controllerRef.current || files.length === 0) return;
+  const addFiles = (files: (File | DesktopFile)[]) => {
+    if (files.length === 0) return;
+    if (controllerRef.current) {
+      const desktopFiles = files.filter(isDesktopFile);
+      if (desktopFiles.length > 0) void Promise.resolve(desktop.forgetFiles(desktopFiles)).catch(() => {});
+      return;
+    }
     const count = draft.add(files);
     resetNotices();
     if (count >= MANY_FILES_THRESHOLD) onTriggerDialogue('manyFiles');
   };
+
+  usePastedFiles(
+    !uploading,
+    addFiles,
+    () => draft.items.map((item) => item.file.name),
+  );
 
   const removeFile = (id: number) => {
     draft.remove(id);
@@ -95,11 +136,53 @@ export function UploadPanel({
     resetNotices();
   };
 
+  /** Adds typed tags and keeps what was refused in the field. Returns the new list. */
+  const commitTags = (typed: string[], rest = '') => {
+    const { tags, rejected, error } = addTags(uploadTags, typed);
+    setUploadTags(tags);
+    setUploadTagInput([...rejected, rest].filter((text) => text !== '').join(', '));
+    setTagError(error);
+    return { tags, error };
+  };
+
+  /** Adds everything in the field. Refused tags wait there separated by commas. */
+  const commitTagInput = () => commitTags(uploadTagInput.split(','));
+
+  const changeTagInput = (value: string) => {
+    if (!value.includes(',')) {
+      setUploadTagInput(value);
+      setTagError(null);
+      return;
+    }
+    const typed = value.split(',');
+    const rest = typed.pop() ?? '';
+    commitTags(typed, rest.trimStart());
+  };
+
+  const handleTagKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    // This Enter only ends the letter an input method is still composing.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    commitTagInput();
+  };
+
+  const removeTag = (tag: string) => {
+    setUploadTags((prev) => prev.filter((item) => item !== tag));
+    setTagError(null);
+  };
+
   const startUpload = async () => {
-    if (controllerRef.current || draft.items.length === 0) return;
+    if (controllerRef.current || draft.items.length === 0 || blockedByBookmarks) return;
     if (exceedsMax) {
       setConfirmingFifo(false);
       onTriggerDialogue('uploadFail');
+      return;
+    }
+    // A tag typed without Enter belongs to the bundle too.
+    const { tags, error: typedTagError } = commitTagInput();
+    if (typedTagError !== null) {
+      setConfirmingFifo(false);
       return;
     }
 
@@ -114,6 +197,7 @@ export function UploadPanel({
         files: draft.items.map((item) => item.file),
         title,
         memo,
+        tags,
         signal: controller.signal,
         onProgress: (next) => {
           if (!mountedRef.current || controllerRef.current !== controller) return;
@@ -125,6 +209,8 @@ export function UploadPanel({
       draft.clear();
       setTitle('');
       setMemo('');
+      setUploadTags([]);
+      setUploadTagInput('');
       onTriggerDialogue('uploadSuccess');
       onAnnounceStatus?.(
         result.evictedBundleIds.length > 0
@@ -172,6 +258,8 @@ export function UploadPanel({
     addFiles(Array.from(event.dataTransfer.files));
   };
 
+  useDesktopDrop((next) => setDragging(next && !uploading), addFiles);
+
   const openPicker = () => pickerRef.current?.open();
   const cancelUpload = () => controllerRef.current?.abort();
 
@@ -201,7 +289,7 @@ export function UploadPanel({
       type="button"
       className="ariel-btn royal submit"
       data-testid="upload-submit-btn"
-      disabled={isEmpty}
+      disabled={isEmpty || blockedByBookmarks}
       onClick={handleSubmitClick}
     >
       <Icon name="upload" size={isMobile ? 17 : 16} />
@@ -240,7 +328,7 @@ export function UploadPanel({
         fifoBanner
       ) : progress !== null ? (
         <div className="flex items-center gap-[10px]">
-          <UploadProgressBlock progress={progress} />
+          <UploadProgressBlock progress={progress} framed />
           {cancelButton}
         </div>
       ) : (
@@ -250,23 +338,50 @@ export function UploadPanel({
   );
 
   const pcActions = askingFifo ? (
-    <div className="mt-auto">{fifoBanner}</div>
+    fifoBanner
   ) : (
-    <div className="pc-actions">
-      {pickButton}
-      {progress !== null ? (
-        <>
-          <UploadProgressBlock progress={progress} />
-          {cancelButton}
-        </>
-      ) : (
-        submitButton
+    <>
+      {progress !== null && <UploadProgressBlock progress={progress} />}
+      <div className="pc-actions">
+        {pickButton}
+        {progress !== null ? cancelButton : submitButton}
+      </div>
+    </>
+  );
+
+  const banners = (
+    <>
+      {blockedByBookmarks && storage !== null && (
+        <div role="alert" className="notice-banner rose" data-testid="upload-bookmark-banner">
+          <span>
+            {isBookmarkStorageFull
+              ? '북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다'
+              : '북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다'}
+          </span>
+          <span className="sub">
+            북마크 {formatBytes(storage.bookmarkedBytes)} / {formatBytes(storage.maxBytes)}
+          </span>
+        </div>
       )}
-    </div>
+      {exceedsMax && !blockedByBookmarks && storage !== null && (
+        <div role="alert" className="notice-banner rose" data-testid="upload-error-banner">
+          <span>단일 묶음 상한을 초과했습니다 (413)</span>
+          <span className="sub">
+            {formatBytes(draft.totalBytes)} / {formatBytes(storage.maxBytes)}
+          </span>
+        </div>
+      )}
+      {errorMessage !== null && (
+        <div role="alert" className="notice-banner rose" data-testid="upload-error-banner">
+          {errorMessage}
+        </div>
+      )}
+    </>
   );
 
   const fields = (
     <>
+      {notice}
       {isEmpty ? (
         <EmptyFileBox
           testId="upload-empty-file-placeholder"
@@ -328,20 +443,77 @@ export function UploadPanel({
         )}
       </div>
 
-      {exceedsMax && storage !== null && (
-        <div role="alert" className="notice-banner rose" data-testid="upload-error-banner">
-          <span>단일 묶음 상한을 초과했습니다 (413)</span>
-          <span className="sub">
-            {formatBytes(draft.totalBytes)} / {formatBytes(storage.maxBytes)}
-          </span>
+      <div>
+        <label className="field-label" htmlFor="upload-tag">
+          태그
+        </label>
+        <div className="upload-tag-row">
+          <input
+            id="upload-tag"
+            className="ariel-input"
+            type="text"
+            placeholder={isMobile ? '태그 입력' : '태그 입력 후 Enter'}
+            value={uploadTagInput}
+            disabled={uploading}
+            autoComplete="off"
+            data-testid="upload-tag-input"
+            onChange={(event) => changeTagInput(event.target.value)}
+            onKeyDown={handleTagKeyDown}
+          />
+          <button
+            type="button"
+            className="ariel-btn pearl"
+            data-testid="upload-tag-add-btn"
+            disabled={uploading}
+            onClick={commitTagInput}
+          >
+            <Icon name="plus" size={15} strokeWidth={2.2} />
+            <span>추가</span>
+          </button>
         </div>
-      )}
-      {errorMessage !== null && (
-        <div role="alert" className="notice-banner rose" data-testid="upload-error-banner">
-          {errorMessage}
-        </div>
-      )}
+        {tagError !== null && (
+          <div role="alert" className="field-error" data-testid="upload-tag-error">
+            {tagError}
+          </div>
+        )}
+        {uploadTags.length > 0 && (
+          <div className="upload-tag-list" data-testid="upload-tag-list">
+            {uploadTags.map((tag) => (
+              <span key={tag} className="tag-chip">
+                <span>#{tag}</span>
+                <button
+                  type="button"
+                  className="tag-remove"
+                  aria-label={`${tag} 태그 제거`}
+                  disabled={uploading}
+                  onClick={() => removeTag(tag)}
+                >
+                  <Icon name="x" size={11} strokeWidth={2.4} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
     </>
+  );
+
+  const pcBody = (
+    <div className="pc-upload-body">
+      {dragging && (
+        <div className="drop-overlay" data-testid="upload-drop-overlay">
+          <span className="empty-dashed-icon">
+            <Icon name="upload" size={22} />
+          </span>
+          <span>여기에 놓기</span>
+        </div>
+      )}
+      <div className="pc-upload-form">{fields}</div>
+      <div className="pc-upload-footer">
+        {banners}
+        {pcActions}
+      </div>
+    </div>
   );
 
   return (
@@ -360,27 +532,14 @@ export function UploadPanel({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         mobileFooter={mobileFooter}
-        overlay={
-          dragging && (
-            <div className="drop-overlay">
-              <span className="empty-dashed-icon">
-                <Icon name="upload" size={22} />
-              </span>
-              <span>여기에 놓기</span>
-            </div>
-          )
-        }
+        customBody={isMobile ? undefined : pcBody}
       >
-        {isMobile ? (
+        {isMobile && (
           <div className="inner-card upload-card">
             {fields}
+            {banners}
             {pickButton}
           </div>
-        ) : (
-          <>
-            {fields}
-            {pcActions}
-          </>
         )}
       </PanelFrame>
 

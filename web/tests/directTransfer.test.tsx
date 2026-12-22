@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../src/api/client';
+import { App } from '../src/App';
 import { DirectTransferPanel } from '../src/components/DirectTransferPanel';
 import { MobileLobbyTop, PcLobbyPanel } from '../src/components/LobbyView';
 import { withRo } from '../src/utils/format';
@@ -13,6 +14,22 @@ vi.mock('../src/api/client', async (importOriginal) => {
     sendDirectTransferWithProgress: vi.fn(),
   };
 });
+
+/** Pastes into `target` and tells whether the page took the paste over. */
+function paste(target: EventTarget, { files = [], text = '' }: { files?: File[]; text?: string }) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      items: files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+      files,
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
 
 describe('withRo Korean particle helper', () => {
   it('appends 로 or 으로 correctly for Hangul and alphanumeric device names', () => {
@@ -48,7 +65,7 @@ describe('LobbyView direct transfer overhaul', () => {
     expect(onNavigate).toHaveBeenCalledWith('direct');
   });
 
-  it('renders mobile lobby STORAGE inside frosted card', () => {
+  it('renders mobile lobby STORAGE inside frosted card and the direct button under the tiles', () => {
     const onNavigate = vi.fn();
     render(
       <MobileLobbyTop
@@ -59,6 +76,8 @@ describe('LobbyView direct transfer overhaul', () => {
           availableBytes: 29 * 1024 * 1024 * 1024,
           bundleCount: 3,
           fileCount: 7,
+          bookmarkedBytes: 0,
+          bookmarkedBundleCount: 0,
         }}
         onNavigate={onNavigate}
       />,
@@ -69,6 +88,17 @@ describe('LobbyView direct transfer overhaul', () => {
     expect(screen.getByTestId('mobile-private-badge')).toHaveTextContent('Private');
     expect(gauge).toHaveTextContent('STORAGE');
     expect(gauge).toHaveTextContent('500 MB / 30 GB');
+
+    const direct = screen.getByTestId('mobile-nav-direct');
+    expect(direct).toHaveTextContent(/^DIRECT직접 전송$/);
+    expect(direct.parentElement).toHaveClass('mobile-secondary-row');
+    expect(direct.querySelector('.pc-rect-icon-card svg')).toHaveAttribute('stroke-width', '1.8');
+    expect(
+      screen.getByTestId('mobile-nav-download').compareDocumentPosition(direct) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(direct);
+    expect(onNavigate).toHaveBeenCalledWith('direct');
   });
 });
 
@@ -158,6 +188,9 @@ describe('DirectTransferPanel flow', () => {
     expect(screen.getAllByTestId('direct-success-title')[0]).toHaveTextContent(
       'Galaxy Tab S9로 파일을 보냈어요.',
     );
+    const success = screen.getAllByTestId('direct-success-view')[0]!;
+    expect(success).toHaveTextContent('1개12 B');
+    expect(success).toHaveTextContent('sample.txt');
     expect(screen.queryByText('더 보내기')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('direct-success-confirm-btn')[0]).toHaveTextContent('확인');
 
@@ -224,33 +257,201 @@ describe('DirectTransferPanel flow', () => {
     expect(viewport).not.toHaveClass('swiping');
   });
 
-  it('shows only the sending label while a transfer runs and ignores a second tap', async () => {
-    let finish: () => void = () => {};
+  const sendPickedFile = async () => {
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByTestId('direct-file-input'), {
+      target: { files: [new File(['abc'], 'doc.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    fireEvent.click(screen.getByTestId('direct-target-dev-phone'));
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+  };
+
+  /** Keeps a transfer running until the test settles it or the panel aborts it. */
+  const holdTransfer = () => {
+    let settle = { resolve: () => {}, reject: () => {} };
     vi.mocked(apiClient.sendDirectTransferWithProgress).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({} as never);
+      ({ signal }) =>
+        new Promise((resolve, reject) => {
+          settle = {
+            resolve: () => resolve({} as never),
+            reject: () => reject(new apiClient.ApiClientError(0, 'NETWORK_ERROR', '연결 실패')),
+          };
+          signal?.addEventListener('abort', () =>
+            reject(new apiClient.ApiClientError(0, 'UPLOAD_ABORTED', '직접 전송을 취소했습니다.')),
+          );
         }),
     );
+    return { resolve: () => settle.resolve(), reject: () => settle.reject() };
+  };
+
+  const leavingIsConfirmed = () =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+  it('replaces the cloud content with the sending view and locks every way out', async () => {
+    const transfer = holdTransfer();
+    const onBackHome = vi.fn();
+    render(<DirectTransferPanel onBackHome={onBackHome} onTriggerDialogue={vi.fn()} />);
+    await sendPickedFile();
+
+    expect(screen.getByTestId('direct-sending-view')).toHaveTextContent('전송 중이에요...');
+    expect(screen.queryByTestId('direct-swipe-viewport')).toBeNull();
+    expect(screen.queryByLabelText('1단계 파일 선택')).toBeNull();
+    expect(screen.getByTestId('direct-pc-back-home-btn')).toBeDisabled();
+    expect(leavingIsConfirmed()).toBe(true);
+
+    transfer.resolve();
+    expect(await screen.findByTestId('direct-success-view')).toBeInTheDocument();
+    expect(screen.getByTestId('direct-pc-back-home-btn')).toBeEnabled();
+    expect(leavingIsConfirmed()).toBe(false);
+    expect(onBackHome).not.toHaveBeenCalled();
+  });
+
+  it('returns to the device step with the picks kept when a transfer or a retry is cancelled', async () => {
+    const transfer = holdTransfer();
+    const onTriggerDialogue = vi.fn();
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={onTriggerDialogue} />);
+    await sendPickedFile();
+
+    const expectDeviceStep = async () => {
+      await waitFor(() => {
+        expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-2');
+      });
+      expect(screen.getByTestId('direct-target-dev-phone')).toHaveClass('selected');
+      expect(screen.getByText('보낼 파일 1개 (3 B)')).toBeInTheDocument();
+      expect(screen.getByTestId('direct-send-btn')).toBeEnabled();
+    };
+    fireEvent.click(screen.getByTestId('direct-cancel-btn'));
+    await expectDeviceStep();
+    expect(onTriggerDialogue).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    transfer.reject();
+    fireEvent.click(await screen.findByTestId('direct-retry-btn'));
+    expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('direct-failed-view')).toBeNull();
+    expect(screen.getByTestId('direct-char-pc')).toHaveAttribute('data-status', 'compose');
+    fireEvent.click(screen.getByTestId('direct-cancel-btn'));
+    await expectDeviceStep();
+    expect(apiClient.sendDirectTransferWithProgress).toHaveBeenCalledTimes(3);
+  });
+
+  it('stays on the screen when the logo or browser history is used during a transfer', async () => {
+    const transfer = holdTransfer();
+    vi.spyOn(apiClient, 'fetchStorageStats').mockRejectedValue(new Error('unused'));
+    vi.spyOn(apiClient, 'fetchBundles').mockRejectedValue(new Error('unused'));
+    vi.spyOn(apiClient, 'fetchDevices').mockRejectedValue(new Error('unused'));
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+    fireEvent.click(screen.getByTestId('pc-nav-direct'));
+    await sendPickedFile();
+
+    fireEvent.click(screen.getByLabelText('ARIELDROP 홈으로 이동'));
+    expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/direct');
+
+    for (let i = 0; i < 2; i += 1) {
+      const moved = new Promise((resolve) =>
+        window.addEventListener('popstate', resolve, { once: true }),
+      );
+      window.history.back();
+      await moved;
+      await waitFor(() => expect(window.location.pathname).toBe('/direct'));
+      expect(screen.getByTestId('direct-sending-view')).toBeInTheDocument();
+    }
+
+    transfer.resolve();
+    await screen.findByTestId('direct-success-view');
+    window.history.back();
+    expect(await screen.findByTestId('pc-nav-direct')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/');
+  });
+
+  it('adds pasted files on the compose screen and ignores them while sending and after success', async () => {
+    const transfer = holdTransfer();
     render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
     await waitFor(() => {
       expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('direct-send-btn')).toBeDisabled();
-    fireEvent.change(screen.getByTestId('direct-file-input'), {
-      target: { files: [new File(['abc'], 'doc.pdf', { type: 'application/pdf' })] },
-    });
 
-    fireEvent.click(screen.getByTestId('direct-send-btn'));
-    expect(screen.getByTestId('direct-send-btn')).toHaveTextContent('전송 중...');
-    expect(screen.queryByRole('progressbar')).toBeNull();
-    fireEvent.click(screen.getByTestId('direct-send-btn'));
-    expect(apiClient.sendDirectTransferWithProgress).toHaveBeenCalledTimes(1);
+    expect(paste(window, { files: [new File(['a'], 'a.txt', { type: 'text/plain' })] })).toBe(true);
+    expect(screen.getByTestId('direct-file-list')).toHaveTextContent('a.txt');
+    const capture = new File(['p'], 'image.png', { type: 'image/png' });
+    expect(paste(window, { files: [capture] })).toBe(true);
+    expect(screen.getByTestId('direct-file-list')).toHaveTextContent(/캡처 \d{4}-\d{2}-\d{2} \d{6}\.png/);
 
-    finish();
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    await screen.findByTestId('direct-sending-view');
+    expect(paste(window, { files: [new File(['b'], 'b.txt')] })).toBe(false);
+
+    transfer.resolve();
+    const success = await screen.findByTestId('direct-success-view');
+    expect(paste(window, { files: [new File(['c'], 'c.txt')] })).toBe(false);
+    expect(success).toHaveTextContent('2개');
+    expect(success).not.toHaveTextContent('b.txt');
+    expect(success).not.toHaveTextContent('c.txt');
+  });
+
+  it('ignores a paste on the failure screen', async () => {
+    const transfer = holdTransfer();
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    await sendPickedFile();
+    await screen.findByTestId('direct-sending-view');
+    transfer.reject();
+    const failed = await screen.findByTestId('direct-failed-view');
+
+    expect(paste(window, { files: [new File(['b'], 'b.txt')] })).toBe(false);
+    expect(failed).toHaveTextContent('보낼 파일 1개 (3 B)');
+  });
+
+  it('reloads the device list when the app comes back online', async () => {
+    const panel = (online: boolean) => (
+      <DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} online={online} />
+    );
+    const { rerender } = render(panel(false));
     await waitFor(() => {
-      expect(screen.getByTestId('direct-success-view')).toBeInTheDocument();
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
     });
+    expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(1);
+
+    rerender(panel(true));
+    await waitFor(() => {
+      expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
+    });
+
+    rerender(panel(true));
+    rerender(panel(false));
+    await waitFor(() => {
+      expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument();
+    });
+    expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
+    rerender(panel(true));
+    await waitFor(() => {
+      expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('shows a dashed card with a spinner while the devices are loading', async () => {
+    let answer: (list: { items: [] }) => void = () => {};
+    vi.mocked(apiClient.fetchDirectTransferTargets).mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    const loading = screen.getByTestId('direct-devices-loading');
+    expect(loading).toHaveClass('empty-dashed-box');
+    expect(loading.querySelector('.direct-spinner')).toHaveClass('device-load-spinner');
+    expect(loading.querySelector('.empty-dashed-label')).toHaveTextContent(
+      '승인된 기기를 불러오는 중',
+    );
+
+    await act(async () => answer({ items: [] }));
+    expect(screen.queryByTestId('direct-devices-loading')).toBeNull();
+    expect(
+      screen.getByTestId('direct-no-devices').querySelector('.empty-dashed-label'),
+    ).toHaveTextContent('전송할 수 있는 승인된 기기가 없어요.');
   });
 
   it('refreshes the device list on every entry to the device step', async () => {

@@ -1,8 +1,13 @@
+import type { ReactNode } from 'react';
 import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
-import type { BundleDto, PublicDeviceDto, StorageStats } from '../types/api';
+import type { DesktopDownload } from '../desktop/bridge';
+import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from '../types/api';
+import type { BundleQuery } from '../utils/bundleQuery';
 
-export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct';
+/** Screens only the desktop app has. */
+export type DesktopView = 'settings' | 'connection' | 'receive';
+export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct' | DesktopView;
 
 export type DialogueEvent =
   | { kind: 'action'; action: WebDialogueAction }
@@ -17,6 +22,9 @@ export interface PanelCommonProps {
 
 export interface UploadPanelProps extends PanelCommonProps {
   storage: StorageStats | null;
+  /** Shown above the form. */
+  notice?: ReactNode;
+  onDraftChange?: (hasDraft: boolean) => void;
   onUploadComplete: (input: {
     bundle: BundleDto;
     evictedBundleIds: string[];
@@ -25,14 +33,28 @@ export interface UploadPanelProps extends PanelCommonProps {
 }
 
 export interface DownloadPanelProps extends PanelCommonProps {
+  /** Shown instead of the bundle list. */
+  notice?: ReactNode;
+  /** Downloads of the desktop app. A browser shows its own. */
+  downloads?: DesktopDownload[];
   bundles: BundleDto[];
+  /** Bundles the search found, of which `bundles` may be only the first pages. */
   totalBundles: number;
+  /** All bundles of the server, whatever is searched. `totalBundles` when left out. */
+  totalBundleCount?: number;
   loading: boolean;
   loadingMore: boolean;
   errorMessage: string | null;
   onRefresh: () => Promise<void>;
   onLoadMore: () => Promise<void>;
-  onBundleDeleted: (bundleId: string, nextStorage: StorageStats) => void;
+  /** Has the server search. Without it the panel searches the bundles it was given. */
+  onQueryChange?: (query: BundleQuery) => void;
+  /** The search `bundles` answers, while a newer one may still be on its way. */
+  resultQuery?: BundleQuery;
+  /** Tags of the server for the suggestions. Without them the ones of `bundles` are counted. */
+  tagCounts?: TagCountDto[] | null;
+  onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
+  onBundlesDeleted: (bundleIds: string[], nextStorage: StorageStats) => void;
 }
 
 export interface DevicesPanelProps extends PanelCommonProps {
@@ -44,10 +66,17 @@ export interface DevicesPanelProps extends PanelCommonProps {
   onDeviceDeleted: (deviceId: string) => void;
 }
 
-export type DirectTransferPanelProps = Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'>;
+export interface DirectTransferPanelProps
+  extends Pick<PanelCommonProps, 'onBackHome' | 'onTriggerDialogue'> {
+  onSendingChange?: (sending: boolean) => void;
+  /** Whether the desktop app reaches the server. A comeback refreshes the device list. */
+  online?: boolean;
+  /** Shown instead of the device list. */
+  notice?: ReactNode;
+  onDraftChange?: (hasDraft: boolean) => void;
+}
 
 export interface CharacterStageProps {
   dialogue: DialogueEntry;
   onTapCharacter: () => void;
-  onOpenDirect?: () => void;
 }

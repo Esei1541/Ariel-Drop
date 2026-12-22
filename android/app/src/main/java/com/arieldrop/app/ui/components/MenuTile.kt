@@ -5,11 +5,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,14 +38,22 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
+import com.arieldrop.app.ui.theme.cssLinearGradient
 import com.arieldrop.app.ui.theme.cssShadow
 
 private val RoyalLine = Color(252, 232, 178)
 private val PearlLine = Color(212, 165, 74)
+
+private val RectButtonBrush = cssLinearGradient(
+    155f,
+    0f to Color(255, 255, 253).copy(alpha = 0.97f),
+    1f to Color(253, 246, 232).copy(alpha = 0.95f),
+)
 
 private val FiligreeOuter = Path().apply {
     moveTo(2f, 14f)
@@ -52,11 +67,11 @@ private val FiligreeInner = Path().apply {
     lineTo(10f, 6f)
 }
 
-/** Corner ornaments: 18dp drawing placed 8dp inside the border, mirrored at the opposite corner. */
-private fun DrawScope.drawFiligree(color: Color) {
+/** Corner ornaments of [size], placed [inset] from the outer edge and mirrored at the opposite corner. */
+private fun DrawScope.drawFiligree(color: Color, inset: Dp = 9.dp, size: Dp = 18.dp) {
     fun corner() {
-        translate(9.dp.toPx(), 9.dp.toPx()) {
-            scale(18.dp.toPx() / 24f, pivot = Offset.Zero) {
+        translate(inset.toPx(), inset.toPx()) {
+            scale(size.toPx() / 24f, pivot = Offset.Zero) {
                 drawPath(FiligreeOuter, color, style = Stroke(width = 1.25f))
                 drawPath(FiligreeInner, color, style = Stroke(width = 1f))
             }
@@ -153,6 +168,121 @@ fun LobbyMenuTile(
     }
 }
 
+/** Tile of the landscape lobby: the icon in the top corner and the title in the bottom one, sized by [scale]. */
+@Composable
+fun LobbyWideTile(
+    title: String,
+    caption: String,
+    royal: Boolean,
+    onClick: () -> Unit,
+    scale: Float,
+    modifier: Modifier = Modifier,
+) {
+    MenuTileSurface(
+        royal = royal,
+        onClick = onClick,
+        filigreeColor = if (royal) RoyalLine.copy(alpha = 0.85f) else PearlLine.copy(alpha = 0.72f),
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(vertical = maxOf(28.dp * scale, 12.dp)).fillMaxHeight()) {
+            TransferIcon(
+                color = if (royal) ArielColors.OnRoyal else ArielColors.GoldDeep,
+                upward = royal,
+                size = maxOf(50.dp * scale, 28.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            ArielText(
+                text = caption,
+                size = maxOf(12f * scale, 9.5f),
+                weight = FontWeight.Bold,
+                color = if (royal) ArielColors.OnRoyal else ArielColors.GoldDeep,
+                lineHeight = maxOf(14.4f * scale, 11.4f),
+                letterSpacingEm = 0.18f,
+                maxLines = 1,
+                modifier = Modifier.alpha(0.9f),
+            )
+            ArielText(
+                text = title,
+                size = maxOf(28f * scale, 18f),
+                weight = FontWeight.ExtraBold,
+                color = if (royal) ArielColors.OnRoyal else ArielColors.Ink,
+                lineHeight = maxOf(33.6f * scale, 21.6f),
+                letterSpacingEm = -0.025f,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Small pearl button under the lobby tiles: an icon card next to a caption and a title.
+ * It is 156x54dp times [scale], or [minHeight] high if given, and only grows for a larger system font.
+ */
+@Composable
+fun LobbyRectButton(
+    title: String,
+    caption: String,
+    icon: ArielIcon,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    scale: Float = 1f,
+    minHeight: Dp = 54.dp * scale,
+) {
+    val shape = RoundedCornerShape(16.dp * scale)
+    val cardShape = RoundedCornerShape(9.dp * scale)
+    Row(
+        modifier = modifier
+            .widthIn(min = 156.dp * scale)
+            .heightIn(min = minHeight)
+            .cssShadow(shape, 8.dp, 22.dp, ArielColors.ShadowGold.copy(alpha = 0.1f))
+            .clip(shape)
+            .background(RectButtonBrush)
+            .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.48f), shape)
+            .drawBehind { drawFiligree(PearlLine.copy(alpha = 0.52f), inset = 4.dp, size = 10.dp) }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 13.dp * scale, end = 14.dp * scale),
+        horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(31.dp * scale)
+                .background(ArielColors.GoldLine.copy(alpha = 0.14f), cardShape)
+                .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.34f), cardShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            // The paper plane is heavier toward its upper right corner, so its center is moved the other way.
+            ArielIconImage(
+                icon = icon,
+                color = ArielColors.GoldDeep,
+                size = 16.dp * scale,
+                modifier = Modifier.offset(x = (-0.5).dp * scale, y = 0.5.dp * scale),
+                strokeWidth = 1.8f,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            ArielText(
+                text = caption,
+                size = 9.5f * scale,
+                weight = FontWeight.ExtraBold,
+                color = ArielColors.GoldDeep,
+                lineHeight = 10.45f * scale,
+                letterSpacingEm = 0.16f,
+                maxLines = 1,
+            )
+            ArielText(
+                text = title,
+                size = 15.5f * scale,
+                weight = FontWeight.ExtraBold,
+                lineHeight = 18.6f * scale,
+                letterSpacingEm = -0.02f,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @Composable
 fun TileCaption(text: String, color: Color, modifier: Modifier = Modifier) {
     ArielText(
@@ -169,9 +299,9 @@ fun TileCaption(text: String, color: Color, modifier: Modifier = Modifier) {
 
 /** Arrow with a tray and a halo, drawn on the 34x34 canvas of the design. */
 @Composable
-private fun TransferIcon(color: Color, upward: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(34.dp)) {
-        scale(size.minDimension / 34f, pivot = Offset.Zero) {
+private fun TransferIcon(color: Color, upward: Boolean, modifier: Modifier = Modifier, size: Dp = 34.dp) {
+    Canvas(modifier = modifier.size(size)) {
+        scale(this.size.minDimension / 34f, pivot = Offset.Zero) {
             drawOval(
                 color = color.copy(alpha = 0.65f),
                 topLeft = Offset(17f - 8.8f, 1.8f - 3f),

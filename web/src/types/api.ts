@@ -25,8 +25,20 @@ export interface BundleDto {
   fileCount: number;
   createdAt: number;
   uploadedByDeviceId: string | null;
+  /** Bookmarked bundles are left out of the automatic cleanup. */
+  bookmarked: boolean;
+  tags: string[];
   archiveUrl: string;
   files: FileDto[];
+}
+
+/** Part of a bundle a search looks at. `all` also covers the memo. */
+export type BundleSearchCategory = 'all' | 'title' | 'file' | 'tag';
+
+export interface TagCountDto {
+  tag: string;
+  /** Number of bundles with this tag. */
+  count: number;
 }
 
 export interface StorageStats {
@@ -35,6 +47,8 @@ export interface StorageStats {
   availableBytes: number;
   bundleCount: number;
   fileCount: number;
+  bookmarkedBytes: number;
+  bookmarkedBundleCount: number;
 }
 
 export interface PublicDeviceDto {
@@ -126,9 +140,18 @@ export interface UploadBundleResponse {
   storage: StorageStats;
 }
 
-export interface DeleteBundleResponse {
-  deleted: boolean;
-  id: string;
+export interface TagListResponse {
+  tags: TagCountDto[];
+}
+
+export interface ToggleBookmarkResponse {
+  bundle: BundleDto;
+  storage: StorageStats;
+}
+
+export interface BatchDeleteBundlesResponse {
+  deletedIds: string[];
+  deletedCount: number;
   storage: StorageStats;
 }
 

@@ -47,6 +47,7 @@ export type DialogueActionKey =
   | 'dlZip'
   | 'dlAll'
   | 'dlOne'
+  | 'enterDeleteMode'
   | 'askDelete'
   | 'cancelDelete'
   | 'doneDelete'

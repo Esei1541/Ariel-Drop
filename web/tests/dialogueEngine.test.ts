@@ -13,7 +13,7 @@ import {
 } from '../src/character/dialogueEngine';
 
 describe('DialogueEngine and dialogues.json pool verification', () => {
-  it('contains 1158 unique dialogue lines with valid expressions and zero forbidden punctuation', () => {
+  it('contains 1159 unique dialogue lines with valid expressions and zero forbidden punctuation', () => {
     const validExprs = new Set<ArielExpression>([
       'default',
       'smile',
@@ -48,9 +48,16 @@ describe('DialogueEngine and dialogues.json pool verification', () => {
       }
     }
 
-    expect(totalCount).toBe(1159);
-    expect(uniqueTexts.size).toBe(1158);
+    expect(totalCount).toBe(1160);
+    expect(uniqueTexts.size).toBe(1159);
     expect(yandereCount / totalCount).toBeLessThan(0.03);
+  });
+
+  it('greets the delete mode with its own line', () => {
+    expect(new DialogueEngine().pickAction('enterDeleteMode')).toEqual({
+      expr: 'default',
+      text: '비울 묶음을 골라요. 지우면 내가 다시 못 살려 내요.',
+    });
   });
 
   it('resolves KST time-of-day, day-of-week, season, solar and lunar holidays accurately', () => {

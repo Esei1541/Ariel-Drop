@@ -1,0 +1,115 @@
+//! Drives the real app from the workflow: runs each script put into the `ariel-smoke` folder of the
+//! temporary files in the page and writes its result next to it. Only compiled with `smoke`.
+
+use std::{path::PathBuf, sync::Mutex, time::Duration};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::{
+    clipboard::{self, ClipboardContent},
+    commands::register_files,
+};
+
+/// A fixed place: an update starts the new version without the environment of the old one.
+fn folder() -> PathBuf {
+    std::env::temp_dir().join("ariel-smoke")
+}
+
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let scripts = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|entry| entry.path());
+        for path in scripts.filter(|path| path.extension().is_some_and(|ext| ext == "js")) {
+            let Ok(body) = std::fs::read_to_string(&path) else { continue };
+            let _ = std::fs::remove_file(&path);
+            let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let script = format!(
+                "(async () => {{ {body} }})()
+                  .then((v) => ({{ ok: true, value: v ?? null }}), (e) => ({{ ok: false, value: String(e?.message ?? e) }}))
+                  .then((value) => window.__TAURI_INTERNALS__.invoke('smoke_report', {{ id: '{id}', value }}))"
+            );
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval(script);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn smoke_report(id: String, value: Value) {
+    let part = folder().join(format!("{id}.part"));
+    if std::fs::write(&part, value.to_string()).is_ok() {
+        let _ = std::fs::rename(part, folder().join(format!("{id}.out")));
+    }
+}
+
+/// Hands files to the page like a drop onto the window, which a script cannot do.
+#[tauri::command]
+pub fn smoke_drop(app: AppHandle, paths: Vec<PathBuf>) {
+    let files = register_files(&app, paths);
+    let _ = app.emit_to("main", "files-dropped", json!(files));
+}
+
+/// What the next paste finds. A virtual screen has no program that could fill the real clipboard.
+static CLIPBOARD: Mutex<Option<ClipboardContent>> = Mutex::new(None);
+
+pub fn take_clipboard() -> Option<ClipboardContent> {
+    CLIPBOARD.lock().unwrap().take()
+}
+
+#[derive(Deserialize)]
+pub struct Picture {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// `image` is a captured picture, `paths` are copied files and folders.
+#[tauri::command]
+pub fn smoke_clipboard(image: Option<Picture>, paths: Option<Vec<PathBuf>>) {
+    let content = match image {
+        Some(Picture { width, height, rgba }) => ClipboardContent::Image { width, height, rgba },
+        None => clipboard::regular_files(paths.unwrap_or_default()),
+    };
+    *CLIPBOARD.lock().unwrap() = Some(content);
+}
+
+/// Answer to the next question for a place to save, on systems that do not let a script press its buttons.
+static ANSWER: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+pub fn next_answer() -> Option<Option<PathBuf>> {
+    ANSWER.lock().unwrap().take()
+}
+
+/// `folder` is the chosen folder, or nothing to close the dialog.
+#[tauri::command]
+pub fn smoke_answer(folder: Option<PathBuf>) {
+    *ANSWER.lock().unwrap() = Some(folder);
+}
+
+/// Closes the window the way its close button does.
+#[tauri::command]
+pub fn smoke_close(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+}
+
+#[tauri::command]
+pub fn smoke_window(app: AppHandle) -> Value {
+    let window = app.get_webview_window("main").expect("the window exists");
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let size = window.inner_size().unwrap_or_default().to_logical::<f64>(scale);
+    let monitor = window.primary_monitor().ok().flatten();
+    let screen = monitor.map(|monitor| monitor.size().to_logical::<f64>(scale)).unwrap_or(size);
+    json!({
+        "visible": window.is_visible().unwrap_or(false),
+        "width": size.width,
+        "height": size.height,
+        "screenWidth": screen.width,
+        "screenHeight": screen.height,
+    })
+}

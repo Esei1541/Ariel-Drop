@@ -19,9 +19,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,14 +33,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.ui.theme.ArielColors
 import java.util.Locale
 
 private const val FILE_OUTLINE =
     "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" +
         "M14 2v5a1 1 0 0 0 1 1h5"
 
-/** 24x24 stroke icons with the exact path data used by the UI design. */
-enum class ArielIcon(val pathData: String) {
+private const val BOOKMARK_OUTLINE = "M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"
+
+/** 24x24 stroke icons with the exact path data used by the UI design. [filled] ones are painted inside as well. */
+enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
     SEND(
         "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937" +
             "l7.93 3.18a2 2 0 0 1 1.112 1.11zM21.854 2.147L10.914 13.086",
@@ -54,6 +59,17 @@ enum class ArielIcon(val pathData: String) {
     ARROW_RIGHT("M5 12h14M12 5l7 7-7 7"),
     CHEVRON_LEFT("M15 18l-6-6 6-6"),
     CHEVRON_RIGHT("M9 18l6-6-6-6"),
+    CHEVRON_DOWN("M6 9l6 6 6-6"),
+    SEARCH("M21 21l-4.34-4.34M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0"),
+    BOOKMARK(BOOKMARK_OUTLINE),
+    BOOKMARK_FILLED(BOOKMARK_OUTLINE, filled = true),
+    TAG(
+        "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704" +
+            "a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" +
+            "M7 7.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0",
+    ),
+    PLUS("M5 12h14M12 5v14"),
+    CIRCLE_ALERT("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 8v4M12 16h.01"),
     FOLDER(
         "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4" +
             "a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
@@ -91,12 +107,58 @@ fun ArielIconImage(
     val path = remember(icon) { PathParser().parsePathString(icon.pathData).toPath() }
     Canvas(modifier = modifier.size(size)) {
         scale(this.size.minDimension / 24f, pivot = Offset.Zero) {
+            if (icon.filled) drawPath(path = path, color = color, style = Fill)
             drawPath(
                 path = path,
                 color = color,
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
+    }
+}
+
+/** Angle of something that keeps turning, one turn every 0.9 seconds. */
+@Composable
+private fun spinAngle(): Float {
+    val transition = rememberInfiniteTransition(label = "spin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "spin_angle",
+    )
+    return angle
+}
+
+/** Design `.direct-spinner`: a pale ring with one turning gold quarter. */
+@Composable
+fun ArielSpinner(modifier: Modifier = Modifier, size: Dp = 48.dp, strokeWidth: Dp = 4.dp) {
+    val angle = spinAngle()
+    Canvas(modifier.size(size)) {
+        val stroke = strokeWidth.toPx()
+        val topLeft = Offset(stroke / 2f, stroke / 2f)
+        val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
+        drawArc(
+            color = ArielColors.GoldLine.copy(alpha = 0.24f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(stroke),
+        )
+        drawArc(
+            color = ArielColors.GoldRoyal,
+            startAngle = angle - 135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(stroke),
+        )
     }
 }
 
@@ -108,21 +170,7 @@ fun ArielRefreshIcon(
     modifier: Modifier = Modifier,
     spinning: Boolean = false,
 ) {
-    val rotation = if (spinning) {
-        val transition = rememberInfiniteTransition(label = "refresh_spin")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "refresh_angle",
-        )
-        value
-    } else {
-        0f
-    }
+    val rotation = if (spinning) spinAngle() else 0f
     ArielIconImage(
         icon = ArielIcon.ROTATE,
         color = color,

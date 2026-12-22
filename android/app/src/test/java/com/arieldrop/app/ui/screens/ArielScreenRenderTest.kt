@@ -6,11 +6,18 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -19,6 +26,9 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
@@ -31,12 +41,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -47,6 +61,7 @@ import com.arieldrop.app.GetMultipleMediaContentContract
 import com.arieldrop.app.MainActivity
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
+import com.arieldrop.app.core.model.BundleSearchCategory
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferDto
@@ -74,6 +89,8 @@ import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.state.SettingsUiState
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sqrt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -337,6 +354,167 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("header_connection_button").assertTextEquals("연결됨")
         assertCleanText()
         capture("lobby")
+    }
+
+    private fun renderLobby(
+        statusBar: Int,
+        navigationBar: Int = 0,
+        text: String = line.text,
+        errorMessage: String? = null,
+        onIntent: (ArielIntent) -> Unit = {},
+    ) {
+        composeRule.setContent {
+            ArielAppRoot(
+                state = baseState(ScreenRoute.LOBBY).copy(
+                    dialogue = DialogueLine(ArielExpression.DEFAULT, text),
+                    errorMessage = errorMessage,
+                ),
+                onIntent = onIntent,
+                loadThumbnail = { null },
+                safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, navigationBar.dp),
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    /** The direct button hangs under the download tile, right-aligned, and nothing in the stage reaches it. */
+    private fun assertDirectButtonUnderTiles() {
+        val download = bounds("download_tile")
+        val direct = bounds("lobby_direct_button")
+        assertEquals(download.bottom.value + 12f, direct.top.value, 0.5f)
+        assertEquals(download.right.value, direct.right.value, 0.5f)
+        assertTrue("$direct is wider than $download", direct.left >= download.left - 0.5.dp)
+        assertTrue("$direct", direct.bottom <= bounds("speech_bubble").top)
+        assertTrue(bounds("speech_bubble").bottom <= bounds("ariel_standing").top)
+    }
+
+    @Test
+    fun lobbyDirectButtonMatchesDesignCanvas() {
+        val intents = mutableListOf<ArielIntent>()
+        renderLobby(
+            statusBar = 36,
+            text = "그렇게 조심스럽게 다루지 않아도 돼요. 난 생각보다 튼튼해요.",
+            onIntent = { intents += it },
+        )
+
+        assertDirectButtonUnderTiles()
+        val direct = bounds("lobby_direct_button")
+        assertEquals(156f, direct.width.value, 0.5f)
+        assertEquals(54f, direct.height.value, 0.5f)
+        assertEquals(444f, bounds("ariel_standing").height.value, 0.5f)
+
+        composeRule.onNodeWithTag("lobby_direct_button").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)), intents)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h740dp-xxhdpi")
+    fun lobbyDirectButtonClearsBubbleOnShortPhone() {
+        renderLobby(statusBar = 24, text = "짧은 화면에서도 두 줄로 내려가는 대사가 버튼에 닿지 않아야 해요.")
+        assertDirectButtonUnderTiles()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h700dp-xxhdpi")
+    fun lobbyDirectButtonStaysWithinTileOnNarrowPhone() {
+        renderLobby(statusBar = 24)
+        assertDirectButtonUnderTiles()
+    }
+
+    /** Ariel and her bubble stand left of the buttons, and everything is inside the window without overlapping. */
+    private fun assertLandscapeLobby() {
+        val root = composeRule.onRoot().getBoundsInRoot()
+        val standing = bounds("ariel_standing")
+        val bubble = bounds("speech_bubble")
+        val upload = bounds("upload_tile")
+        val download = bounds("download_tile")
+        val direct = bounds("lobby_direct_button")
+        val settings = bounds("lobby_settings_button")
+        assertTrue("$standing $upload", standing.right <= upload.left)
+        assertTrue("$bubble $standing", bubble.bottom <= standing.top)
+        assertTrue("$bubble", bubble.top >= bounds("title_logo").bottom)
+        assertTrue("$bubble $upload", bubble.right <= upload.left || bubble.bottom <= upload.top)
+        assertEquals(upload.top.value, download.top.value, 0.5f)
+        assertTrue("$upload", upload.top >= bounds("storage_bar").bottom)
+        assertTrue("$direct $download", direct.top >= download.bottom)
+        assertTrue("$settings $direct", settings.top >= direct.bottom || settings.left >= direct.right)
+        assertTrue("$settings", settings.height >= 60.dp)
+        listOf(standing, bubble, upload, download, direct, settings).forEach {
+            assertTrue("$it $root", it.left >= root.left && it.right <= root.right && it.bottom <= root.bottom + 0.5.dp)
+        }
+        assertCleanText()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w915dp-h412dp-land-xxhdpi")
+    fun lobbyLandscape() {
+        val intents = mutableListOf<ArielIntent>()
+        renderLobby(
+            statusBar = 24,
+            text = "가로 화면에서 두 줄로 내려가는 길이의 대사예요. 말풍선은 아리엘 머리 위에 있어요.",
+            onIntent = { intents += it },
+        )
+        capture("lobby-landscape")
+        assertLandscapeLobby()
+        // Shares of the desktop lobby in the design: Ariel 68% of the height, buttons from 45.9% to 96.2% of the width.
+        val content = 412f - 24f
+        assertEquals(0.68f, bounds("ariel_standing").height.value / content, 0.02f)
+        assertEquals(0.459f, bounds("upload_tile").left.value / 915f, 0.005f)
+        assertEquals(0.962f, bounds("download_tile").right.value / 915f, 0.005f)
+        assertEquals(0.962f, bounds("lobby_direct_button").right.value / 915f, 0.005f)
+        assertEquals(0.302f, bounds("upload_tile").height.value / content, 0.005f)
+        assertEquals(0.316f, (bounds("upload_tile").top.value - 24f) / content, 0.005f)
+
+        composeRule.onNodeWithTag("lobby_direct_button").performClick()
+        composeRule.onNodeWithTag("lobby_settings_button").performClick()
+        assertEquals(
+            listOf<ArielIntent>(
+                ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER),
+                ArielIntent.Navigate(ScreenRoute.SETTINGS),
+            ),
+            intents,
+        )
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w780dp-h360dp-land-xxhdpi")
+    fun lobbyLandscapeOnLowPhone() {
+        val text = mutableStateOf("")
+        composeRule.setContent {
+            ArielAppRoot(
+                state = baseState(ScreenRoute.LOBBY).copy(dialogue = DialogueLine(ArielExpression.DEFAULT, text.value)),
+                onIntent = {},
+                loadThumbnail = { null },
+                safeInsets = WindowInsets(0.dp, 24.dp, 0.dp, 24.dp),
+            )
+        }
+        listOf(
+            "한 줄 길이의 대사예요.",
+            "낮은 가로 화면에서도 두 줄로 내려가는 대사가 로고나 타일에 닿지 않아야 해요.",
+            "낮은 가로 화면에서 세 줄로 내려가는 대사는 말풍선 안에서 스크롤돼요. 이때도 로고나 타일에 닿지 않고 아리엘의 크기도 그대로여야 해요. " +
+                "세 줄이 넘는지 확인하려고 문장을 하나 더 붙였어요.",
+        ).forEachIndexed { index, line ->
+            text.value = line
+            composeRule.waitForIdle()
+            capture("lobby-landscape-low-${index + 1}")
+            assertLandscapeLobby()
+        }
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h457dp-xxhdpi")
+    fun lobbyInSplitScreenUsesLandscapeLayout() {
+        renderLobby(statusBar = 0, navigationBar = 48)
+        capture("lobby-split")
+        assertTrue(bounds("speech_bubble_text").height >= 20.dp)
+        assertLandscapeLobby()
+    }
+
+    @Test
+    fun lobbyErrorNoticeFollowsDirectButton() {
+        renderLobby(statusBar = 36, errorMessage = "네트워크 오류가 발생했습니다")
+        assertDirectButtonUnderTiles()
+        assertTrue(bounds("lobby_direct_button").bottom <= bounds("error_message").top)
     }
 
     @Test
@@ -672,6 +850,80 @@ class ArielScreenRenderTest {
         assertCleanText()
     }
 
+    @Test
+    fun uploadTagsCanBeAddedAndRemoved() {
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.UPLOAD).copy(uploadTags = listOf("여행", "바다"), uploadTagInput = "산"),
+        )
+        composeRule.onNodeWithText("태그", useUnmergedTree = true).assertExists()
+        assertTrue(collectTexts().containsAll(listOf("#여행", "#바다")))
+        val input = bounds("upload_tag_input")
+        val add = bounds("upload_tag_add_button")
+        assertTrue(bounds("upload_memo_input").bottom <= input.top)
+        assertEquals(input.right.value + 8f, add.left.value, 0.5f)
+        assertEquals(input.top.value, add.top.value, 0.5f)
+        assertEquals(input.bottom.value + 8f, bounds("upload_tag_list").top.value, 0.5f)
+        capture("upload_tags")
+
+        composeRule.onNodeWithTag("upload_tag_add_button").performScrollTo().assertTextEquals("추가").performClick()
+        composeRule.onNodeWithTag("tag_remove_바다").performScrollTo().performClick()
+        composeRule.onNodeWithTag("upload_tag_input").performScrollTo().performClick()
+        composeRule.onNodeWithTag("upload_tag_input").performImeAction()
+        assertEquals(
+            listOf(ArielIntent.AddUploadTag, ArielIntent.RemoveUploadTag("바다"), ArielIntent.AddUploadTag),
+            intents,
+        )
+
+        state.value = state.value.copy(uploadTagInput = "", uploadTagError = "태그는 20개까지 추가할 수 있습니다")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("upload_tag_error", useUnmergedTree = true).assertExists()
+        assertTrue(collectTexts().contains("태그 입력"))
+
+        state.value = state.value.copy(isUploading = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("upload_tag_add_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("tag_remove_여행").assertIsNotEnabled()
+        assertCleanText()
+    }
+
+    @Test
+    fun uploadIsBlockedWhileBookmarksLeaveNoRoom() {
+        fun storage(bookmarked: Long) = StorageStatsDto(
+            usedBytes = 1_000L,
+            maxBytes = 1_000L,
+            availableBytes = 0L,
+            bundleCount = 1,
+            fileCount = 1,
+            bookmarkedBytes = bookmarked,
+            bookmarkedBundleCount = 1,
+        )
+        val (state, _) = renderChanging(
+            baseState(ScreenRoute.UPLOAD).copy(
+                storage = storage(bookmarked = 1_000L),
+                uploadFiles = listOf(UploadFileDraft("content://test/1", "a.bin", "application/octet-stream", 300L)),
+                confirmingFifoUpload = true,
+            ),
+        )
+        fun assertBlocked(message: String, amount: String) {
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("upload_bookmark_banner", useUnmergedTree = true).assertExists()
+            assertTrue("${collectTexts()}", collectTexts().containsAll(listOf(message, amount)))
+            composeRule.onNodeWithTag("upload_fifo_confirm_button").assertDoesNotExist()
+            composeRule.onNodeWithTag("upload_submit_button").assertIsDisplayed().assertIsNotEnabled()
+            assertCleanText()
+        }
+        assertBlocked("북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다", "북마크 1000 B / 1000 B")
+        capture("upload_bookmark_full")
+
+        state.value = state.value.copy(storage = storage(bookmarked = 800L))
+        assertBlocked("북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다", "북마크 800 B / 1000 B")
+
+        state.value = state.value.copy(storage = storage(bookmarked = 700L))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("upload_bookmark_banner", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("upload_fifo_confirm_button").assertIsDisplayed()
+    }
+
     // Download
 
     private fun fixtureBundles(): List<BundleDto> {
@@ -732,18 +984,23 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
         composeRule.onNodeWithTag("bundle_file_rail_alpha").assertIsDisplayed()
         composeRule.onNodeWithTag("file_ext_a1", useUnmergedTree = true).assertTextEquals("PNG")
-        composeRule.onNodeWithTag("download_refresh_button").assertIsDisplayed()
+        listOf("bulk_delete_mode_btn", "bookmark_filter_btn", "download_refresh_button").forEach {
+            composeRule.onNodeWithTag(it).assertIsDisplayed().assertIsEnabled()
+        }
+        composeRule.onNodeWithTag("bundle_search_bar").assertIsDisplayed().assertHeightIsEqualTo(44.dp)
+        composeRule.onNodeWithTag("bundle_delete_alpha").assertDoesNotExist()
+        composeRule.onNodeWithTag("delete_confirm_bar").assertDoesNotExist()
 
-        // Delete button sits aligned horizontally with the title row, and action buttons sit below the file rail.
+        // The bookmark sits on the line of the title, and the action buttons sit below the file rail.
         val titleBounds = bounds("bundle_title_alpha")
-        val deleteBounds = bounds("bundle_delete_alpha")
+        val bookmarkBounds = bounds("bundle_bookmark_alpha")
         val railBounds = bounds("bundle_file_rail_alpha")
         val actionsBounds = bounds("bundle_actions_alpha")
         val titleMidY = (titleBounds.top + titleBounds.bottom) / 2f
-        val deleteMidY = (deleteBounds.top + deleteBounds.bottom) / 2f
+        val bookmarkMidY = (bookmarkBounds.top + bookmarkBounds.bottom) / 2f
         assertTrue(
-            "Delete icon must align parallel with title: titleMid=$titleMidY, deleteMid=$deleteMidY",
-            abs((titleMidY - deleteMidY).value) <= 4f,
+            "Bookmark must align with title: titleMid=$titleMidY, bookmarkMid=$bookmarkMidY",
+            abs((titleMidY - bookmarkMidY).value) <= 4f,
         )
         assertTrue(
             "ZIP/Save All row must sit below horizontal file rail: railBottom=${railBounds.bottom}, actionsTop=${actionsBounds.top}",
@@ -811,16 +1068,273 @@ class ArielScreenRenderTest {
         assertCleanText()
     }
 
+    /** Shows whatever the returned state holds and collects the intents it causes. */
+    private fun renderChanging(initial: ArielUiState): Pair<MutableState<ArielUiState>, MutableList<ArielIntent>> {
+        val holder = mutableStateOf(initial)
+        val intents = mutableListOf<ArielIntent>()
+        composeRule.setContent {
+            ArielAppRoot(state = holder.value, onIntent = { intents += it }, loadThumbnail = { null })
+        }
+        composeRule.waitForIdle()
+        return holder to intents
+    }
+
+    /** The first bundle is bookmarked and tagged, the second one is neither. */
+    private fun taggedState() = baseState(ScreenRoute.DOWNLOAD).copy(
+        bundles = fixtureBundles().mapIndexed { index, bundle ->
+            if (index == 0) bundle.copy(bookmarked = true, tags = listOf("여행", "바다")) else bundle
+        },
+    )
+
+    /** The card reaches from the header or the search bar down to the dock, with the text in its middle. */
+    private fun assertCenteredStatus(tag: String, text: String, extraHeight: Float = 0f) {
+        val card = bounds(tag)
+        val label = composeRule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val dock = bounds("portrait_dock")
+        assertEquals("$tag reaches the dock", dock.top.value - 14f, card.bottom.value, 1f)
+        assertTrue("$tag fills the height: $card", card.height >= 400.dp)
+        assertEquals("$tag: horizontal", (card.left + card.right).value / 2, (label.left + label.right).value / 2, 1f)
+        // A picture above the text or a button below it moves the text by half of its height and gap.
+        assertEquals(
+            "$tag: vertical",
+            (card.top + card.bottom).value / 2 + extraHeight / 2,
+            (label.top + label.bottom).value / 2,
+            1f,
+        )
+    }
+
     @Test
-    fun downloadDeleteInlineConfirmationKeepsPortraitDockVisible() {
-        val bundles = fixtureBundles()
-        render(baseState(ScreenRoute.DOWNLOAD).copy(bundles = bundles, deleteTarget = bundles.first()))
+    fun downloadCardShowsBookmarkAndTags() {
+        val (_, intents) = renderChanging(taggedState())
+
+        composeRule.onNodeWithTag("bundle_tags_alpha", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_tags_beta", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(collectTexts().containsAll(listOf("#여행", "#바다")))
+        composeRule.onNodeWithTag("tag_remove_여행", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(bounds("bundle_memo_alpha").top <= bounds("bundle_tags_alpha").top)
+        assertTrue(bounds("bundle_tags_alpha").bottom <= bounds("bundle_file_rail_alpha").top)
+
+        composeRule.onNodeWithTag("bundle_bookmark_alpha").performClick()
+        composeRule.onNodeWithTag("bookmark_filter_btn").performClick()
+        composeRule.onNodeWithTag("bulk_delete_mode_btn").performClick()
+        assertEquals(
+            listOf(
+                ArielIntent.ToggleBundleBookmark("alpha"),
+                ArielIntent.ToggleBookmarkFilter,
+                ArielIntent.EnterDeleteMode,
+            ),
+            intents,
+        )
+        assertCleanText()
+        capture("download_tags")
+    }
+
+    @Test
+    fun downloadDeleteModeSelectsWholeCards() {
+        val (state, intents) = renderChanging(
+            taggedState().copy(isDeleteMode = true, selectedBundleIds = setOf("alpha")),
+        )
+
+        composeRule.onNodeWithTag("screen_title", useUnmergedTree = true).assertTextEquals("삭제하기")
+        composeRule.onNodeWithTag("back_home_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("bulk_delete_mode_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("bundle_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_alpha").assertIsOn()
+        listOf("bundle_actions_alpha", "bundle_bookmark_alpha", "file_save_a1").forEach {
+            composeRule.onNodeWithTag(it, useUnmergedTree = true).assertDoesNotExist()
+        }
+        composeRule.onNodeWithTag("bundle_bookmark_mark_alpha", useUnmergedTree = true).assertIsDisplayed()
+
+        // The mark is centered on the left side of the card, and the title is centered in the header.
+        val card = bounds("bundle_card_alpha")
+        val mark = bounds("bundle_check_alpha")
+        assertEquals(22f, mark.width.value, 0.5f)
+        assertEquals((card.top + card.bottom).value / 2, (mark.top + mark.bottom).value / 2, 1f)
+        assertEquals(mark.right.value + 12f, bounds("bundle_title_alpha").left.value, 0.5f)
+        val title = bounds("screen_title")
+        assertEquals(206f, (title.left + title.right).value / 2, 1f)
+
+        composeRule.onNodeWithTag("delete_bookmarked_count", useUnmergedTree = true)
+            .assertTextEquals("북마크 1개 포함")
+        composeRule.onNodeWithTag("delete_confirm_button")
+            .assertTextEquals("1개 삭제 확인")
+            .assertIsEnabled()
+            .assertHeightIsEqualTo(48.dp)
+        assertTrue(bounds("delete_confirm_bar").bottom <= bounds("portrait_dock").top)
+        assertTrue(bounds("bundle_list").bottom <= bounds("delete_confirm_bar").top)
+        assertCleanText()
+        capture("download_delete_mode")
+
+        composeRule.onNodeWithTag("delete_mode_cancel_btn").assertTextEquals("취소").performClick()
+        composeRule.onNodeWithTag("delete_select_all_btn").assertTextEquals("전체 선택").performClick()
+        composeRule.onNodeWithTag("delete_confirm_button").performClick()
+        // A picture selects its card instead of opening.
+        composeRule.onNodeWithTag("file_preview_a1").performClick()
+        composeRule.onNodeWithTag("lightbox_dialog").assertDoesNotExist()
+        composeRule.onNodeWithTag("bundle_list").performScrollToNode(hasTestTag("bundle_card_beta"))
+        composeRule.onNodeWithTag("bundle_card_beta").assertIsOff().performClick()
+        assertEquals(
+            listOf(
+                ArielIntent.ExitDeleteMode,
+                ArielIntent.ToggleSelectAllVisible,
+                ArielIntent.ConfirmBatchDelete,
+                ArielIntent.ToggleBundleSelection("alpha"),
+                ArielIntent.ToggleBundleSelection("beta"),
+            ),
+            intents,
+        )
+
+        state.value = state.value.copy(selectedBundleIds = setOf("alpha", "beta"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("delete_select_all_btn").assertTextEquals("선택 해제")
+
+        state.value = state.value.copy(selectedBundleIds = emptySet(), searchQuery = "없는 이름")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("delete_select_all_btn").assertTextEquals("전체 선택").assertIsNotEnabled()
+        composeRule.onNodeWithTag("delete_confirm_button").assertTextEquals("삭제 확인").assertIsNotEnabled()
+        composeRule.onNodeWithTag("delete_bookmarked_count", useUnmergedTree = true).assertDoesNotExist()
+        assertCleanText()
+    }
+
+    @Test
+    fun downloadSearchMenusLieOverTheListAndCloseOnOutsideTouch() {
+        val (state, intents) = renderChanging(taggedState())
+        composeRule.onNodeWithTag("search_category_btn").assertTextEquals("전체").assertWidthIsEqualTo(84.dp)
+        assertTrue(collectTexts().contains("검색어 입력"))
+        composeRule.onNodeWithTag("search_clear_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("search_category_btn").performClick()
+        composeRule.onNodeWithTag("bundle_search_input").performTextInput("여행")
+        assertEquals(
+            listOf(ArielIntent.SetSearchDropdownOpen(true), ArielIntent.SearchQueryChanged("여행")),
+            intents,
+        )
+
+        intents.clear()
+        state.value = state.value.copy(searchDropdownOpen = true, isDeleteMode = true)
+        composeRule.waitForIdle()
+        BundleSearchCategory.entries.forEach {
+            composeRule.onNodeWithTag("search_category_${it.name}").assertIsDisplayed().assertTextEquals(it.label)
+        }
+        assertTrue(bounds("search_category_menu").top >= bounds("bundle_search_bar").bottom)
+        assertTrue("The menu lies over the list", bounds("search_category_menu").bottom > bounds("bundle_card_alpha").top)
+        capture("download_search_category")
+        composeRule.onNodeWithTag("search_category_TAG").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TAG)), intents)
+
+        intents.clear()
+        composeRule.onNodeWithTag("bundle_card_alpha").performClick()
+        assertTrue("$intents", ArielIntent.SetSearchDropdownOpen(false) in intents)
+        assertTrue("The touch must not reach the card: $intents", intents.none { it is ArielIntent.ToggleBundleSelection })
+        assertCleanText()
+    }
+
+    @Test
+    fun downloadTagSearchSuggestsTagsWithCounts() {
+        val (_, intents) = renderChanging(
+            taggedState().copy(
+                searchCategory = BundleSearchCategory.TAG,
+                searchQuery = "#여",
+                searchSuggestOpen = true,
+            ),
+        )
+        composeRule.onNodeWithTag("search_category_btn").assertTextEquals("태그")
+        composeRule.onNodeWithTag("tag_suggestion_바다").assertDoesNotExist()
+        composeRule.onNodeWithTag("tag_suggestion_여행").assertIsDisplayed().assertTextEquals("여행", "1")
+        capture("download_tag_suggestions")
+        composeRule.onNodeWithTag("tag_suggestion_여행").performClick()
+        composeRule.onNodeWithTag("search_clear_btn").performClick()
+        assertTrue("$intents", ArielIntent.PickTagSuggestion("여행") in intents)
+        assertTrue("$intents", ArielIntent.ClearSearchQuery in intents)
+        assertCleanText()
+    }
+
+    @Test
+    fun downloadBookmarkFilterShowsOnlyBookmarkedBundles() {
+        render(taggedState().copy(bookmarkOnly = true))
+        composeRule.onNodeWithTag("bookmark_filter_btn").assertIsSelected()
+        composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_beta").assertDoesNotExist()
+        composeRule.onNodeWithTag("download_header_count_badge").assertTextEquals("4")
+        assertCleanText()
+    }
+
+    @Test
+    fun downloadStatusCardsFillTheScreenAndCenterTheirText() {
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.DOWNLOAD).copy(bundles = emptyList(), isLoadingData = true),
+        )
 
         assertPortraitDock()
-        composeRule.onNodeWithTag("delete_inline_confirm_alpha", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("delete_confirm_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("delete_cancel_button").assertIsDisplayed()
+        // 36dp spinner and 14dp gap above the text.
+        assertCenteredStatus("download_loading", "목록을 불러오는 중이에요...", extraHeight = 50f)
+        composeRule.onNodeWithTag("bundle_search_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("bulk_delete_mode_btn").assertIsNotEnabled()
+        composeRule.onNodeWithTag("bookmark_filter_btn").assertIsNotEnabled()
+        capture("download_loading")
+
+        state.value = baseState(ScreenRoute.DOWNLOAD).copy(bundles = emptyList())
+        composeRule.waitForIdle()
+        assertCenteredStatus("download_empty", "저장된 파일 묶음이 없어요")
+        composeRule.onNodeWithTag("bundle_search_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("bulk_delete_mode_btn").assertIsNotEnabled()
+        composeRule.onNodeWithTag("bookmark_filter_btn").assertIsNotEnabled()
+
+        // 44dp button and 14dp gap below the text.
+        state.value = baseState(ScreenRoute.DOWNLOAD).copy(bundles = fixtureBundles(), bookmarkOnly = true)
+        composeRule.waitForIdle()
+        assertCenteredStatus("download_bookmark_empty", "북마크된 파일 묶음이 없어요", extraHeight = -58f)
+        composeRule.onNodeWithTag("bundle_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("bookmark_show_all_btn").assertTextEquals("전체 보기").performClick()
+
+        state.value = taggedState().copy(searchQuery = "없는 이름")
+        composeRule.waitForIdle()
+        assertCenteredStatus("download_search_empty", "검색 결과가 없어요", extraHeight = -58f)
+        composeRule.onNodeWithTag("search_reset_btn").assertTextEquals("검색 초기화").performClick()
+        assertEquals(listOf(ArielIntent.ClearBookmarkFilter, ArielIntent.ResetSearch), intents)
         assertCleanText()
+        capture("download_search_empty")
+
+        // A search without results says so even when no bundle is bookmarked.
+        state.value = baseState(ScreenRoute.DOWNLOAD)
+            .copy(bundles = fixtureBundles(), bookmarkOnly = true, searchQuery = "없는 이름")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download_search_empty").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_bookmark_empty").assertDoesNotExist()
+    }
+
+    @Test
+    fun downloadRefreshKeepsTheListAndTheSearchBar() {
+        render(taggedState().copy(isLoadingData = true))
+        composeRule.onNodeWithTag("download_loading").assertDoesNotExist()
+        composeRule.onNodeWithTag("bundle_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_refresh_button").assertIsNotEnabled()
+        assertCleanText()
+    }
+
+    @Test
+    fun backClosesSearchMenuThenDeleteModeThenDownloads() {
+        val holder = mutableStateOf(taggedState().copy(isDeleteMode = true, searchDropdownOpen = true))
+        val intents = mutableListOf<ArielIntent>()
+        lateinit var activity: ComponentActivity
+        composeRule.setContent {
+            activity = LocalActivity.current as ComponentActivity
+            ArielAppRoot(state = holder.value, onIntent = { intents += it }, loadThumbnail = { null })
+        }
+        fun back() {
+            composeRule.waitForIdle()
+            composeRule.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+        }
+        back()
+        holder.value = holder.value.copy(searchDropdownOpen = false)
+        back()
+        holder.value = holder.value.copy(isDeleteMode = false)
+        back()
+        assertEquals(
+            listOf(ArielIntent.SetSearchDropdownOpen(false), ArielIntent.ExitDeleteMode, ArielIntent.GoHome),
+            intents,
+        )
     }
 
     @Test
@@ -1293,6 +1807,309 @@ class ArielScreenRenderTest {
     }
 
     @Test
+    fun directSendingViewReplacesTheCloudContentAndOnlyCancelWorks() {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        val intents = mutableListOf<ArielIntent>()
+        lateinit var activity: ComponentActivity
+        composeRule.setContent {
+            activity = LocalActivity.current as ComponentActivity
+            ArielAppRoot(
+                state = baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                    directTransfer = DirectTransferUiState(
+                        step = 2,
+                        phase = phase.value,
+                        files = listOf(UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L)),
+                        lastTargetName = "Galaxy Tab S9",
+                        isSending = true,
+                    ),
+                ),
+                onIntent = { intents += it },
+                loadThumbnail = { null },
+                loadPreview = { null },
+                safeInsets = WindowInsets(0.dp, 36.dp, 0.dp, 0.dp),
+            )
+        }
+        DirectTransferPhase.entries.filter { it != DirectTransferPhase.SUCCESS }.forEach { current ->
+            phase.value = current
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("direct_sending_text", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals("전송 중이에요...")
+            composeRule.onNodeWithTag("direct_sending_spinner", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("direct_hand_caption", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("direct_thought_dots", useUnmergedTree = true).assertIsDisplayed()
+            listOf("direct_pager", "direct_step_dots", "direct_failed_view").forEach {
+                composeRule.onNodeWithTag(it).assertDoesNotExist()
+            }
+            composeRule.onNodeWithTag("direct_back_button").assertIsNotEnabled()
+
+            intents.clear()
+            composeRule.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+            assertTrue("Back must do nothing: $intents", intents.isEmpty() && !activity.isFinishing)
+            composeRule.onNodeWithTag("direct_cancel_button").performClick()
+            assertEquals(listOf<ArielIntent>(ArielIntent.CancelDirectTransfer), intents)
+        }
+        assertCleanText()
+        capture("direct_sending")
+    }
+
+    /** Whether any visible pixel of Ariel lies inside [area], in root coordinates. */
+    private fun characterMeets(area: DpRect, mood: DirectPushMood = DirectPushMood.COMPOSE): Boolean {
+        val art = requireNotNull(
+            ArielCharacterAssets.load(context, ArielCharacterAssets.directPushMobilePath(mood)),
+        ).asAndroidBitmap()
+        val box = bounds("direct_character_image")
+        fun column(x: Dp) = ((x - box.left) / box.width * art.width).toInt().coerceIn(0, art.width)
+        fun row(y: Dp) = ((y - box.top) / box.height * art.height).toInt().coerceIn(0, art.height)
+        return (row(area.top) until row(area.bottom)).any { y ->
+            (column(area.left) until column(area.right)).any { x -> AndroidColor.alpha(art.getPixel(x, y)) > 40 }
+        }
+    }
+
+    private fun renderDirect(phase: State<DirectTransferPhase>, statusBar: Int = 0, fontScale: Float = 1f) {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                ArielAppRoot(
+                    state = baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                        directTransfer = DirectTransferUiState(
+                            step = 1,
+                            phase = phase.value,
+                            lastTargetName = "Galaxy Tab S9",
+                        ),
+                    ),
+                    onIntent = {},
+                    loadThumbnail = { null },
+                    loadPreview = { null },
+                    safeInsets = WindowInsets(0.dp, statusBar.dp, 0.dp, 0.dp),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    /** The caption and the dots stay next to Ariel, as on the 412x915 design canvas. */
+    private fun assertThoughtStaysBesideCharacter(
+        name: String,
+        statusBar: Int = 0,
+        fontScale: Float = 1f,
+    ) {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        renderDirect(phase, statusBar, fontScale)
+        val root = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val caption = bounds("direct_hand_caption")
+        val dots = dotBounds()
+        capture("direct_thought_$name")
+        assertFalse("$name: caption $caption meets Ariel", characterMeets(caption))
+        assertTrue(
+            "$name: caption $caption is far from Ariel",
+            characterMeets(caption.copy(right = caption.right + 40.dp)),
+        )
+        assertTrue("$name: caption $caption leaves $root", caption.left >= 19.5.dp && caption.bottom <= root.bottom)
+        assertTrue(
+            "$name: caption $caption meets dots $dots",
+            dots.none {
+                it.left < caption.right && it.right > caption.left && it.top < caption.bottom && it.bottom > caption.top
+            },
+        )
+        assertTrue("$name: dots $dots meet Ariel", dots.none { characterMeets(it) })
+        assertDotsFollowCharacter(name)
+
+        phase.value = DirectTransferPhase.SUCCESS
+        composeRule.waitForIdle()
+        capture("direct_thought_${name}_success")
+        assertDotsFollowCharacter("$name success")
+        // On the design canvas the last dot already brushes the sparkle, which larger screens keep.
+        if (bounds("direct_character_image").height < 250.dp) {
+            assertTrue("$name success: dots meet Ariel", dotBounds().none { characterMeets(it, DirectPushMood.SUCCESS) })
+        }
+    }
+
+    /** Circles of the thought dots, from the one at the cloud to the one at Ariel. */
+    private fun dotBounds(): List<DpRect> {
+        val origin = bounds("direct_thought_dots")
+        return listOf(Triple(2f, 0f, 17f), Triple(22f, 19f, 12f), Triple(37f, 34f, 7.5f)).map { (x, y, size) ->
+            DpRect(
+                left = origin.left + x.dp,
+                top = origin.top + y.dp,
+                right = origin.left + (x + size).dp,
+                bottom = origin.top + (y + size).dp,
+            )
+        }
+    }
+
+    private fun assertDotsFollowCharacter(name: String) {
+        val character = bounds("direct_character_image")
+        val end = dotBounds().last().right
+        assertTrue("$name: dots are away from Ariel", end - character.left in (-1).dp..84.dp)
+        assertTrue("$name: dots leave the screen", end <= composeRule.onRoot().getUnclippedBoundsInRoot().right)
+    }
+
+    @Test
+    fun directThoughtKeepsDesignPositionOnDesignCanvas() {
+        assertThoughtStaysBesideCharacter("412x915")
+        val dots = bounds("direct_thought_dots")
+        assertEquals(114f, dots.left.value, 0.5f)
+        assertEquals(633f, dots.top.value, 0.5f)
+    }
+
+    @Test
+    fun directCaptionKeepsDesignPositionOnDesignCanvas() {
+        render(baseState(ScreenRoute.DIRECT_TRANSFER))
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        assertEquals(655.1f, caption.top.value, 0.5f)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h740dp-xxhdpi")
+    fun directThoughtShortPhone() = assertThoughtStaysBesideCharacter("360x740")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnNarrowTallPhone() = assertCaptionClearsWingAtLeftEdge("360x915")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h880dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnNarrowPhone() = assertCaptionClearsWingAtLeftEdge("360x880")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w344dp-h882dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnCoverScreen() = assertCaptionClearsWingAtLeftEdge("344x882")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h800dp-xxhdpi")
+    fun directCaptionRisesAboveWingOnNarrowestPhone() = assertCaptionClearsWingAtLeftEdge("320x800")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directCaptionRisesAboveWingUnderTallStatusBar() =
+        assertCaptionClearsWingAtLeftEdge("360x915_inset", statusBar = 48)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h915dp-xxhdpi")
+    fun directDotsGiveWayToLargeCaptionOnNarrowPhone() {
+        renderDirect(mutableStateOf(DirectTransferPhase.COMPOSE), fontScale = 1.3f)
+        capture("direct_thought_360x915_font")
+        val caption = bounds("direct_hand_caption")
+        val glyphs = DpRect(caption.left, caption.top + 5.2.dp, caption.right, caption.bottom)
+        assertTrue("$glyphs ${dotBounds()}", dotBounds().none { circleMeets(it, glyphs) })
+    }
+
+    @Test
+    fun directThoughtKeepsDesignPositionWithLargeFont() {
+        renderDirect(mutableStateOf(DirectTransferPhase.COMPOSE), fontScale = 1.4f)
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        assertEquals(655.1f, caption.top.value, 0.5f)
+        assertEquals(114f, bounds("direct_thought_dots").left.value, 0.5f)
+        assertEquals(633f, bounds("direct_thought_dots").top.value, 0.5f)
+    }
+
+    private fun assertCaptionClearsWingAtLeftEdge(name: String, statusBar: Int = 0) {
+        val phase = mutableStateOf(DirectTransferPhase.COMPOSE)
+        renderDirect(phase, statusBar)
+        capture("direct_thought_$name")
+        val caption = bounds("direct_hand_caption")
+        assertEquals(20f, caption.left.value, 0.5f)
+        // The box is taller than the glyphs, which start 4dp below its top and end 51.5dp below it.
+        val glyphs = DpRect(caption.left, caption.top + 4.dp, caption.right, caption.top + 51.5.dp)
+        assertFalse("$name: glyphs $glyphs meet Ariel", characterMeets(glyphs))
+        dotBounds().forEach { dot ->
+            assertFalse("$name: dot $dot hides behind Ariel", circleMeetsCharacter(dot, DirectPushMood.COMPOSE))
+            assertFalse("$name: dot $dot meets glyphs $glyphs", circleMeets(dot, glyphs))
+        }
+
+        phase.value = DirectTransferPhase.SUCCESS
+        composeRule.waitForIdle()
+        capture("direct_thought_${name}_success")
+        dotBounds().forEach { dot ->
+            assertFalse("$name success: dot $dot hides", circleMeetsCharacter(dot, DirectPushMood.SUCCESS))
+        }
+    }
+
+    private fun circleMeets(circle: DpRect, area: DpRect): Boolean {
+        val radius = circle.width.value / 2
+        val x = circle.left.value + radius
+        val y = circle.top.value + radius
+        return hypot(
+            x - x.coerceIn(area.left.value, area.right.value),
+            y - y.coerceIn(area.top.value, area.bottom.value),
+        ) < radius
+    }
+
+    /** Checks the circle in rows, since the corners of its box are empty. */
+    private fun circleMeetsCharacter(circle: DpRect, mood: DirectPushMood): Boolean {
+        val radius = circle.width.value / 2
+        val x = circle.left.value + radius
+        val y = circle.top.value + radius
+        return (0 until 16).any { row ->
+            val top = -radius + radius * row / 8
+            val middle = top + radius / 16
+            val half = sqrt(radius * radius - middle * middle)
+            characterMeets(DpRect((x - half).dp, (y + top).dp, (x + half).dp, (y + top + radius / 8).dp), mood)
+        }
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w384dp-h832dp-xxhdpi")
+    fun directThoughtSmallPhone() = assertThoughtStaysBesideCharacter("384x832")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w430dp-h932dp-xxhdpi")
+    fun directThoughtLargePhone() = assertThoughtStaysBesideCharacter("430x932")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w448dp-h998dp-xxhdpi")
+    fun directThoughtTallPhone() = assertThoughtStaysBesideCharacter("448x998")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w640dp-h1024dp-xhdpi")
+    fun directThoughtTablet() = assertThoughtStaysBesideCharacter("640x1024", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w640dp-h1024dp-xhdpi")
+    fun directThoughtTabletLargeFont() = assertThoughtStaysBesideCharacter("640x1024_font", fontScale = 1.3f)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h1280dp-xhdpi")
+    fun directThoughtLargeTablet() = assertThoughtStaysBesideCharacter("800x1280")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h640dp-land-xhdpi")
+    fun directThoughtTabletLandscape() = assertThoughtStaysBesideCharacter("1024x640")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h640dp-land-xhdpi")
+    fun directThoughtTabletLandscapeTallStatusBar() =
+        assertThoughtStaysBesideCharacter("1024x640_inset", statusBar = 48)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w960dp-h600dp-land-xhdpi")
+    fun directThoughtSmallTabletLandscape() = assertThoughtStaysBesideCharacter("960x600", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h590dp-land-xhdpi")
+    fun directThoughtShortWindow() = assertThoughtStaysBesideCharacter("1024x590", statusBar = 36)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h620dp-land-xhdpi")
+    fun directThoughtShortTabletLandscape() = assertThoughtStaysBesideCharacter("1024x620")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h640dp-xhdpi")
+    fun directThoughtOldPhone() = assertThoughtStaysBesideCharacter("360x640", statusBar = 24)
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1024dp-h540dp-land-xhdpi")
+    fun directThoughtKeepsLeftWhenCharacterIsTiny() {
+        render(baseState(ScreenRoute.DIRECT_TRANSFER))
+        assertEquals(20f, bounds("direct_hand_caption").left.value, 0.5f)
+        assertEquals(114f, bounds("direct_thought_dots").left.value, 0.5f)
+    }
+
+    @Test
     fun directReceiveScreenRendersTopAlignedCard() {
         val transfer = DirectTransferDto(
             id = "tr-1",
@@ -1324,6 +2141,69 @@ class ArielScreenRenderTest {
         capture("direct_receive")
     }
 
+    @Test
+    fun directReceiveWithoutTransferFillsTheScreenAndCentersItsMessage() {
+        val (state, _) = renderChanging(
+            baseState(ScreenRoute.DIRECT_RECEIVE).copy(
+                directReceive = DirectReceiveUiState(transferId = "tr-1", isLoading = true),
+            ),
+        )
+        fun assertCentered(tag: String, text: String) {
+            composeRule.waitForIdle()
+            assertPortraitDock()
+            val card = bounds("direct_receive_card")
+            val message = bounds(tag)
+            assertEquals(bounds("portrait_dock").top.value - 14f, card.bottom.value, 1f)
+            assertTrue("Card fills the height: $card", card.height >= 400.dp)
+            assertEquals((card.top + card.bottom).value / 2, (message.top + message.bottom).value / 2, 1f)
+            assertEquals((card.left + card.right).value / 2, (message.left + message.right).value / 2, 1f)
+            composeRule.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+            val kicker = composeRule.onNodeWithText("INCOMING TRANSFER", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue("$kicker $card", kicker.top - card.top <= 24.dp && kicker.left - card.left <= 20.dp)
+            assertCleanText()
+        }
+        assertCentered("direct_receive_loading", "전송 정보를 불러오는 중이에요...")
+        capture("direct_receive_loading")
+
+        state.value = state.value.copy(directReceive = DirectReceiveUiState(transferId = "tr-1"))
+        assertCentered("direct_receive_error", "전송 정보를 찾을 수 없어요.")
+        capture("direct_receive_missing")
+
+        state.value = state.value.copy(
+            directReceive = DirectReceiveUiState(transferId = "tr-1", errorMessage = "대상을 찾을 수 없습니다 (404)"),
+        )
+        assertCentered("direct_receive_error", "대상을 찾을 수 없습니다 (404)")
+    }
+
+    @Test
+    fun directTargetsLoadInDashedCardAndPagerReachesTheScreenEdges() {
+        render(
+            baseState(ScreenRoute.DIRECT_TRANSFER).copy(
+                directTransfer = DirectTransferUiState(
+                    step = 2,
+                    files = listOf(UploadFileDraft("content://test/1", "vacation.jpg", "image/jpeg", 2_400_000L)),
+                    isLoadingTargets = true,
+                ),
+            ),
+        )
+        val pager = bounds("direct_pager")
+        assertEquals(0f, pager.left.value, 0.5f)
+        assertEquals(412f, pager.right.value, 0.5f)
+        val card = bounds("direct_targets_loading")
+        assertEquals(24f, card.left.value, 0.5f)
+        assertEquals(388f, card.right.value, 0.5f)
+        assertEquals(136f, card.height.value, 0.5f)
+        val label = composeRule.onNodeWithText("전송할 수 있는 기기를 불러오는 중...", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertEquals(206f, (label.left + label.right).value / 2, 1f)
+        // 34dp spinner and 10dp gap above the text.
+        assertEquals((card.top + card.bottom).value / 2 + 22f, (label.top + label.bottom).value / 2, 1f)
+        composeRule.onNodeWithTag("direct_submit_button").assertIsEnabled()
+        assertCleanText()
+        capture("direct_targets_loading")
+    }
+
     private companion object {
         val FORBIDDEN_CHARACTERS = listOf(0x00B7, 0x2022, 0x2014, 0x2013).map { it.toChar() }
 
@@ -1339,7 +2219,7 @@ class ArielScreenRenderTest {
             "enterUpload", "enterDownload", "uploadSuccess", "uploadFail", "manyFiles", "emptyUpload",
             "dlZip", "dlAll", "dlOne", "askDelete", "cancelDelete", "doneDelete",
             "pendingDevice", "devicesIdle", "approveDevice", "revokeDevice",
-            "androidPending", "androidApproved", "storageHigh", "returnHome",
+            "androidPending", "androidApproved", "storageHigh", "returnHome", "enterDeleteMode",
         )
     }
 }

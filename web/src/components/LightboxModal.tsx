@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
+import { imageSrc, isDesktop } from '../desktop/bridge';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
 import { Icon } from './Icon';
@@ -9,6 +17,8 @@ interface LightboxModalProps {
   initialIndex: number;
   onClose: () => void;
   onDownloadFile?: (file: FileDto) => void;
+  /** Shown next to the download button. */
+  renderStatus?: (file: FileDto) => ReactNode;
   onRemoveFile?: (file: FileDto) => void;
   readOnly?: boolean;
 }
@@ -22,7 +32,7 @@ function buildPreviewSources(file: FileDto): string[] {
   if (file.thumbnailUrl && !sources.includes(file.thumbnailUrl)) {
     sources.push(file.thumbnailUrl);
   }
-  return sources;
+  return sources.map(imageSrc);
 }
 
 function LightboxImage({
@@ -39,7 +49,7 @@ function LightboxImage({
   const src = sources[sourceIndex];
   const isLoaded = src !== undefined && loadedSrc === src;
   const showThumbPlaceholder =
-    !isLoaded && Boolean(file.thumbnailUrl && file.thumbnailUrl !== src);
+    !isLoaded && Boolean(file.thumbnailUrl && imageSrc(file.thumbnailUrl) !== src);
 
   if (src === undefined) {
     return (
@@ -57,7 +67,7 @@ function LightboxImage({
     >
       {showThumbPlaceholder && file.thumbnailUrl && (
         <img
-          src={file.thumbnailUrl}
+          src={imageSrc(file.thumbnailUrl)}
           alt=""
           aria-hidden="true"
           data-testid="lightbox-thumb-placeholder"
@@ -86,6 +96,7 @@ export function LightboxModal({
   initialIndex,
   onClose,
   onDownloadFile,
+  renderStatus,
   onRemoveFile,
   readOnly = false,
 }: LightboxModalProps) {
@@ -306,6 +317,7 @@ export function LightboxModal({
 
       <div className="lightbox-bottom">
         <span className="lightbox-size">{formatBytes(file.size)}</span>
+        {renderStatus?.(file)}
         {readOnly ? null : onRemoveFile ? (
           <button
             type="button"
@@ -325,7 +337,10 @@ export function LightboxModal({
             href={file.downloadUrl}
             download={file.originalName}
             data-testid="lightbox-download-link"
-            onClick={() => onDownloadFile?.(file)}
+            onClick={(event) => {
+              if (isDesktop) event.preventDefault();
+              onDownloadFile?.(file);
+            }}
           >
             <Icon name="download" size={15} />
             <span>다운로드</span>

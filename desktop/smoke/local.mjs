@@ -1,0 +1,403 @@
+// Drives the real app on Linux against the real backend. Started by scripts/test-desktop.sh.
+// usage: node desktop/smoke/local.mjs <app built with `smoke`> <out dir>
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const [APP, OUT] = process.argv.slice(2);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ariel-local-'));
+const HOME = path.join(WORK, 'home');
+const SCRIPTS = path.join(WORK, 'tmp', 'ariel-smoke');
+const OPENED = path.join(WORK, 'opened');
+const OTHER = path.join(WORK, '다른 폴더');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+async function until(what, check, seconds = 20) {
+  const end = Date.now() + seconds * 1000;
+  let last;
+  while (Date.now() < end) {
+    try {
+      const result = await check();
+      if (result) return result;
+    } catch (err) {
+      last = err;
+    }
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ''}`);
+}
+
+let lastScript = 0;
+/** Runs the body of an async function in the page of the app. */
+async function inPage(body) {
+  lastScript += 1;
+  const file = path.join(SCRIPTS, `s${lastScript}`);
+  fs.writeFileSync(`${file}.tmp`, body);
+  fs.renameSync(`${file}.tmp`, `${file}.js`);
+  await until('the page', () => fs.existsSync(`${file}.out`));
+  const { ok, value } = JSON.parse(fs.readFileSync(`${file}.out`, 'utf8'));
+  if (!ok) throw new Error(value);
+  return value;
+}
+const command = (name, args = {}) =>
+  inPage(`return window.__TAURI_INTERNALS__.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)})`);
+const state = () => command('get_state');
+const text = () => inPage('return document.body.innerText');
+const click = (selector) =>
+  inPage(`const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error('nothing to click: ' + ${JSON.stringify(selector)}); el.click();`);
+const clickText = (label) =>
+  inPage(`const el = [...document.querySelectorAll('button, a')].find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+    if (!el || el.disabled) throw new Error('no button: ' + ${JSON.stringify(label)}); el.click();`);
+const fill = (label, value) =>
+  inPage(`const el = document.querySelector('[aria-label="${label}"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Types into the field a selector names, replacing what it held. */
+const typeInto = (selector, value) =>
+  inPage(`const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error('nothing to type into: ' + ${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Titles of the bundles the download screen shows. */
+const shownTitles = () =>
+  inPage(`return [...document.querySelectorAll('[data-testid^=bundle-card-] .bundle-title')].map((el) => el.textContent)`);
+/** Presses Ctrl+V as a keyboard does: the paste event follows unless the page takes the key over. */
+const pressPaste = () =>
+  inPage(`const target = document.activeElement ?? document.body;
+    const init = { bubbles: true, cancelable: true };
+    if (target.dispatchEvent(new KeyboardEvent('keydown', { ...init, key: 'v', code: 'KeyV', ctrlKey: true }))) {
+      target.dispatchEvent(new ClipboardEvent('paste', init));
+    }`);
+const screenshot = (name) =>
+  execFileSync('import-im6.q16', ['-window', 'root', path.join(OUT, `${name}.png`)]);
+
+const failures = [];
+async function step(name, run) {
+  const start = Date.now();
+  try {
+    await run();
+    console.log(`ok   ${((Date.now() - start) / 1000).toFixed(1)}s ${name}`);
+  } catch (err) {
+    failures.push(name);
+    console.log(`FAIL ${name}\n     ${err.message}`);
+    screenshot(`failed-${failures.length}`);
+  }
+}
+
+async function startBackend() {
+  const server = path.join(HERE, '../src-tauri/core/tests/server.mjs');
+  const child = spawn(process.execPath, [server, path.join(WORK, 'server')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const line = await new Promise((resolve) => createInterface({ input: child.stdout }).once('line', resolve));
+  return { child, ...JSON.parse(line) };
+}
+
+/** Starts the app with a home of its own. Folders it opens are written down instead. */
+function startApp() {
+  const bin = path.join(WORK, 'bin');
+  for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, bin, OTHER]) {
+    fs.mkdirSync(folder, { recursive: true });
+  }
+  fs.writeFileSync(path.join(HOME, '.config/user-dirs.dirs'), 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n');
+  fs.writeFileSync(path.join(bin, 'xdg-open'), `#!/bin/sh\necho "$1" >> "${OPENED}"\n`, { mode: 0o755 });
+  const log = fs.openSync(path.join(OUT, 'app.log'), 'w');
+  const env = {
+    ...process.env,
+    HOME,
+    TMPDIR: path.join(WORK, 'tmp'),
+    PATH: `${bin}:${process.env.PATH}`,
+    XDG_CONFIG_HOME: path.join(HOME, '.config'),
+    XDG_DATA_HOME: path.join(HOME, '.local/share'),
+    WEBKIT_DISABLE_COMPOSITING_MODE: '1',
+  };
+  return spawn(APP, [], { env, stdio: ['ignore', log, log] });
+}
+
+async function startProxy(upstreamUrl) {
+  const { hostname, port } = new URL(upstreamUrl);
+  const sockets = new Set();
+  let blocked = false;
+  const server = net.createServer((client) => {
+    if (blocked) {
+      client.destroy();
+      return;
+    }
+    const upstream = net.connect(Number(port), hostname);
+    sockets.add(client);
+    sockets.add(upstream);
+    const drop = () => {
+      sockets.delete(client);
+      sockets.delete(upstream);
+      client.destroy();
+      upstream.destroy();
+    };
+    client.on('error', drop);
+    upstream.on('error', drop);
+    client.on('close', drop);
+    upstream.on('close', drop);
+    client.pipe(upstream);
+    upstream.pipe(client);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    cut() {
+      blocked = true;
+      for (const s of [...sockets]) s.destroy();
+      sockets.clear();
+    },
+    restore() {
+      blocked = false;
+    },
+    close() {
+      this.cut();
+      server.close();
+    },
+  };
+}
+
+const backend = await startBackend();
+const proxy = await startProxy(backend.external);
+const app = startApp();
+const api = async (url, init) => (await fetch(`${backend.internal}${url}`, init)).json();
+const picture = fs.readFileSync(path.join(HERE, '../src-tauri/icons/128x128.png'));
+const big = crypto.randomBytes(40 * 1024 * 1024);
+const home = () => click('[data-testid=panel-back-home-btn]');
+const openUpload = async () => {
+  await home();
+  await click('[data-testid=pc-nav-upload]');
+};
+const { identifier } = JSON.parse(fs.readFileSync(path.join(HERE, '../src-tauri/tauri.conf.json'), 'utf8'));
+/** Where the app keeps pasted pictures until the page lets go of them. */
+const PASTED = path.join(HOME, '.local/share', identifier, 'clipboard');
+/** Uploads the files on the screen and returns them as the server has them, once the screen is empty. */
+async function uploadPasted(prefix) {
+  await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+  await click('[data-testid=upload-submit-btn]');
+  const bundle = await until('the upload', async () =>
+    (await api('/api/v1/bundles')).items.find(({ files }) => files.some((file) => file.originalName.startsWith(prefix))),
+  );
+  await until('the empty screen', () =>
+    inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
+  );
+  return bundle.files;
+}
+/** Answers the next question for a place to save. Without a folder the dialog is closed. */
+const choose = (folder) => command('smoke_answer', { folder });
+const finished = (kind) =>
+  until(`the end of the download (${kind})`, async () => {
+    const last = (await state()).downloads.at(-1);
+    return last?.kind === kind && !last.running && last;
+  });
+const start = Date.now();
+
+await step('register and get approved', async () => {
+  await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'), 60);
+  await fill('서버 주소', proxy.url);
+  await clickText('기기 등록');
+  await until('the registration', async () => (await state()).status === 'PENDING');
+  const [device] = (await api('/api/v1/admin/devices')).items;
+  await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
+  await until('the approval', async () => (await state()).status === 'APPROVED');
+});
+
+await step('upload files from disk', async () => {
+  const files = { '여행 사진.png': picture, '큰 파일.bin': big };
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(WORK, name), content);
+  await home();
+  await click('[data-testid=pc-nav-upload]');
+  await command('smoke_drop', { paths: Object.keys(files).map((name) => path.join(WORK, name)) });
+  await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+  await click('[data-testid=upload-submit-btn]');
+  const bundle = await until('the upload', async () => (await api('/api/v1/bundles')).items[0]);
+  const hashes = Object.fromEntries(bundle.files.map((file) => [file.originalName, file.sha256]));
+  assert.deepEqual(hashes, { '여행 사진.png': sha256(picture), '큰 파일.bin': sha256(big) });
+});
+
+await step('save a file into another folder and tell where it is', async () => {
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle', async () => (await text()).includes('ZIP으로 다운로드'));
+  await choose(OTHER);
+  await click('[aria-label="여행 사진.png 다운로드"]');
+  const { location } = await finished('file');
+  assert.equal(sha256(fs.readFileSync(path.join(OTHER, '여행 사진.png'))), sha256(picture));
+  await until('the place on the screen', async () => (await text()).includes(location));
+  screenshot('saved');
+});
+
+await step('download nothing when the dialog is closed', async () => {
+  const before = JSON.stringify((await state()).downloads);
+  await choose(null);
+  await clickText('ZIP으로 다운로드');
+  await sleep(500);
+  assert.equal(JSON.stringify((await state()).downloads), before);
+});
+
+await step('save all files into one folder and open it', async () => {
+  await choose(OTHER);
+  await clickText('한 번에 다운로드');
+  assert.equal((await finished('all')).savedCount, 2);
+  assert.equal(sha256(fs.readFileSync(path.join(OTHER, '큰 파일.bin'))), sha256(big));
+  assert.ok(!fs.readdirSync(OTHER).some((name) => name.endsWith('.part')));
+  await clickText('폴더 열기');
+  await until('the opened folder', () => fs.readFileSync(OPENED, 'utf8').trim() === OTHER);
+});
+
+await step('save a bundle as ZIP', async () => {
+  await choose(OTHER);
+  await clickText('ZIP으로 다운로드');
+  const { name, moved } = await finished('zip');
+  assert.equal(fs.statSync(path.join(OTHER, name)).size, moved);
+});
+
+await step('paste captured pictures and upload them', async () => {
+  const [width, height] = [48, 32];
+  const pictures = [1, 2].map(() => crypto.randomBytes(width * height * 4));
+  await openUpload();
+  for (const [index, pixels] of pictures.entries()) {
+    await command('smoke_clipboard', { image: { width, height, rgba: [...pixels] } });
+    await pressPaste();
+    await until('the picture', () =>
+      inPage(`return document.querySelectorAll('[data-testid^=upload-remove-btn-][aria-label^="캡처 "]').length === ${index + 1}`),
+    );
+  }
+  assert.equal(fs.readdirSync(PASTED).length, 2);
+  screenshot('pasted');
+  const files = await uploadPasted('캡처 ');
+  assert.equal(files.length, 2);
+  assert.notEqual(files[0].originalName, files[1].originalName);
+  for (const [index, file] of files.entries()) {
+    assert.match(file.originalName, /^캡처 \d{4}-\d{2}-\d{2} \d{6}( \(2\))?\.png$/);
+    assert.equal(file.mimeType, 'image/png');
+    const response = await fetch(`${backend.internal}${file.downloadUrl}`);
+    const content = Buffer.from(await response.arrayBuffer());
+    assert.equal(sha256(content), file.sha256);
+    const found = execFileSync('convert-im6.q16', ['png:-', '-depth', '8', 'rgba:-'], { input: content });
+    assert.equal(sha256(found), sha256(pictures[index]));
+  }
+  await until('the deleted copies', () => fs.readdirSync(PASTED).length === 0);
+});
+
+await step('paste copied files and upload them', async () => {
+  const name = '복사한 파일.bin';
+  const content = crypto.randomBytes(300_000);
+  fs.writeFileSync(path.join(WORK, name), content);
+  await openUpload();
+  // The copied folder is left out.
+  await command('smoke_clipboard', { paths: [OTHER, path.join(WORK, name)] });
+  await pressPaste();
+  const files = await uploadPasted(name);
+  assert.deepEqual(files.map((file) => [file.originalName, file.sha256]), [[name, sha256(content)]]);
+  assert.equal(sha256(fs.readFileSync(path.join(WORK, name))), sha256(content));
+});
+
+await step('upload with tags, search, bookmark and delete several bundles', async () => {
+  const bundles = async () => (await api('/api/v1/bundles')).items;
+  const before = (await bundles()).map(({ id }) => id).sort();
+  for (const [title, tags] of [['스모크 하나', '스모크,바다,'], ['스모크 둘', '스모크,']]) {
+    const file = path.join(WORK, `${title}.txt`);
+    fs.writeFileSync(file, title);
+    await openUpload();
+    await command('smoke_drop', { paths: [file] });
+    await until('the file', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+    await typeInto('[data-testid=upload-title-input]', title);
+    await typeInto('[data-testid=upload-tag-input]', tags);
+    await click('[data-testid=upload-submit-btn]');
+    const bundle = await until('the tagged upload', async () =>
+      (await bundles()).find((item) => item.title === title),
+    );
+    assert.deepEqual(bundle.tags, tags.split(',').filter(Boolean));
+    await until('the empty screen', () =>
+      inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
+    );
+  }
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the new bundles', async () => (await shownTitles()).includes('스모크 둘'));
+  await typeInto('[data-testid=download-search-input]', '#바다');
+  await until('the search result', async () => (await shownTitles()).join() === '스모크 하나');
+
+  await click('[data-testid^=bundle-bookmark-btn-]');
+  await until('the bookmark', async () =>
+    (await bundles()).some((item) => item.title === '스모크 하나' && item.bookmarked),
+  );
+  await click('[data-testid=search-clear-btn]');
+  await until('the whole list', async () => (await shownTitles()).includes('스모크 둘'));
+  await click('[data-testid=bookmark-filter-btn]');
+  await until('the bookmarks', async () => (await shownTitles()).join() === '스모크 하나');
+  await click('[data-testid=bookmark-filter-btn]');
+  await typeInto('[data-testid=download-search-input]', '#스모크');
+  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+
+  await click('[data-testid=bulk-delete-mode-btn]');
+  await click('[data-testid=select-all-btn]');
+  await until('the note about the bookmark', async () => (await text()).includes('북마크 1개 포함'));
+  screenshot('delete-mode');
+  await clickText('2개 삭제 확인');
+  await until('the deletion', async () => {
+    const left = (await bundles()).map(({ id }) => id).sort();
+    return JSON.stringify(left) === JSON.stringify(before);
+  });
+  await until('the end of the delete mode', () =>
+    inPage(`return document.querySelector('[data-testid=bundle-delete-bar]') === null`),
+  );
+  // The next step expects the screen that a waiting transfer does not replace.
+  await openUpload();
+});
+
+await step('receive a direct transfer', async () => {
+  const [device] = (await api('/api/v1/admin/devices')).items;
+  const form = new FormData();
+  form.append('targetDeviceId', device.id);
+  form.append('files', new Blob(['hello']), '직접.txt');
+  await api('/api/v1/direct-transfers', { method: 'POST', body: form });
+  const [transfer] = await until('the request', async () => {
+    const { pending } = await state();
+    return pending.length === 1 && pending;
+  });
+  await command('accept_transfer', { id: transfer.id });
+  assert.equal(fs.readFileSync(path.join(HOME, 'Downloads/ArielDrop/직접.txt'), 'utf8'), 'hello');
+});
+
+await step('recover connection automatically after network outage', async () => {
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the download screen', async () => (await text()).includes('ZIP으로 다운로드'));
+  proxy.cut();
+  await click('[data-testid=panel-refresh-btn]');
+  await until('offline status', async () => {
+    const current = await state();
+    return current.online === false && (await text()).includes('미연결');
+  });
+  const form = new FormData();
+  form.append('title', '회복 확인 묶음');
+  form.append('files', new Blob(['recovered']), '회복.txt');
+  await api('/api/v1/bundles', { method: 'POST', body: form });
+  proxy.restore();
+  await until('automatic recovery and refreshed list', async () => {
+    const current = await state();
+    return current.online === true && (await text()).includes('연결됨') && (await text()).includes('회복 확인 묶음');
+  }, 15);
+  screenshot('recovered');
+});
+
+const seconds = ((Date.now() - start) / 1000).toFixed(1);
+console.log(failures.length > 0 ? `failed: ${failures.join(', ')}` : `all steps passed in ${seconds}s`);
+app.kill();
+proxy.close();
+backend.child.kill();
+await sleep(300);
+fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+process.exit(failures.length > 0 ? 1 : 0);

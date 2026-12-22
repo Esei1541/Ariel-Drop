@@ -23,14 +23,20 @@
   --green: #2f9e66;
 }
 
+.lightbox-overlay {
+  --pc-scale: 1;
+}
+
 @media (min-width: 1750px) {
-  .screen-pc {
+  .screen-pc,
+  .lightbox-overlay {
     --pc-scale: 1.08;
   }
 }
 
 @media (min-width: 2200px) {
-  .screen-pc {
+  .screen-pc,
+  .lightbox-overlay {
     --pc-scale: 1.32;
   }
 }
@@ -182,8 +188,9 @@ a.ariel-btn {
   scrollbar-width: none;
 }
 
-.lobby-side-actions {
-  bottom: max(34px, calc(env(safe-area-inset-bottom) + 14px));
+/* Never wider than the download tile above it. */
+.mobile-secondary-row .pc-rect-btn {
+  max-width: calc((100% - 12px) / 2);
 }
 
 /* Mobile screens behind the lobby: header, scrolling body and bottom bar above the portrait dock */
@@ -220,7 +227,7 @@ a.ariel-btn {
   gap: 12px;
 }
 
-.upload-progress {
+.upload-progress.frosted-panel {
   flex: 1;
   min-width: 0;
   padding: 10px 14px;
@@ -291,17 +298,64 @@ a.ariel-btn {
   display: flex;
   gap: 10px;
   align-items: center;
-  margin-top: auto;
 }
 
 .pc-actions > .ariel-btn {
   flex: 1;
 }
 
-.pc-actions > .upload-progress {
+.pc-actions > .ariel-btn.danger {
   flex: 1.4;
-  min-height: 44px;
-  justify-content: center;
+}
+
+.pc-upload-footer .upload-progress {
+  gap: 6px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.bulk-delete-btn:disabled,
+.bookmark-filter-btn:disabled,
+.delete-cancel-link:disabled,
+.select-all-link:disabled,
+.tag-remove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.delete-mode-head {
+  width: 100%;
+}
+
+/* A long tag wraps inside its chip instead of widening the card. */
+.tag-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.tag-chip > span {
+  min-width: 0;
+}
+
+.field-error {
+  margin: 6px 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rose);
+}
+
+.search-input::placeholder {
+  color: #757575;
+}
+
+/* The tabs above keep their place, and the message takes the space below them. */
+.device-list:has(> .list-center) {
+  flex: 1;
 }
 
 .screen-pc .fifo-actions {
@@ -468,33 +522,10 @@ ul.file-rail {
   padding: 14px 16px;
 }
 
-.empty-bundles {
-  text-align: center;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.screen-mobile .empty-bundles {
-  padding: 34px 18px;
-  background: rgba(255, 254, 251, 0.95);
-  border: 1.1px solid rgba(206, 162, 78, 0.34);
-  border-radius: 18px;
-  box-shadow: 0 8px 24px rgba(150, 108, 36, 0.07);
-}
-
-.screen-pc .empty-bundles {
-  padding: 40px 20px;
-}
-
 .icon-btn-frameless.delete {
   width: 34px;
   height: 34px;
   color: var(--rose);
-}
-
-.icon-btn-frameless.delete.small {
-  width: 30px;
-  height: 30px;
 }
 
 /* Devices */
@@ -547,6 +578,7 @@ ul.file-rail {
 .screen-mobile.direct {
   --cloud-inner: calc(max(430px, min(480px, 54.6dvh)) + env(safe-area-inset-top));
   --cloud: max(min(616px, 70.08dvh), calc(var(--cloud-inner) + 60px));
+  --char: min(432px, 49.15dvh, calc(100dvh - var(--cloud-inner) + 33px));
 }
 
 .screen-mobile.direct .top-cloud-layer {
@@ -560,7 +592,7 @@ ul.file-rail {
 
 /* The halo may only reach the empty strip under the step buttons. */
 .screen-mobile.direct .direct-char-img {
-  height: min(432px, 49.15dvh, calc(100dvh - var(--cloud-inner) + 33px));
+  height: var(--char);
 }
 
 .screen-mobile.direct .thought-dots {
@@ -569,6 +601,40 @@ ul.file-rail {
 
 .screen-mobile.direct .direct-hand-text {
   top: calc(var(--cloud) + 8px);
+}
+
+/* The caption and the dots follow Ariel, who stands at the right edge of every width. On shorter
+   pages only a sliver of her shows, so they keep to the left edge. */
+@media (min-height: 600px) {
+  .screen-mobile.direct {
+    --char-left: calc(100vw + 96px - var(--char));
+    /* Beside a small Ariel the dots would land on her wing, so they end at the edge of her artwork. */
+    --dots-left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 200px) * 999)) - 44.5px));
+    --beside-char: calc(var(--char-left) + var(--char) * 0.0748 - 16.3px);
+    --caption-right: min(var(--beside-char), calc(var(--dots-left) + 18px));
+    /* How far the caption misses its place beside Ariel because a narrow page ends. Her head is that
+       much closer to the dots, so they give way toward the cloud's edge. */
+    --squeeze: max(0px, 82px - var(--beside-char));
+  }
+
+  .screen-mobile.direct .thought-dots {
+    left: var(--dots-left);
+    transform: translate(calc(-1 * min(var(--squeeze) * 0.85, 44px)), calc(-1 * min(var(--squeeze) * 0.25, 10px)));
+  }
+
+  /* The success artwork has sparkles beside the wing. */
+  .screen-mobile.direct .thought-dots:not(:has(+ .direct-hand-text)) {
+    left: max(114px, calc(var(--char-left) + min(var(--char) * 0.191, max(0px, (var(--char) - 250px) * 999)) - 44.5px));
+  }
+
+  /* Ends beside Ariel whatever the width of the text is. Where the left edge of a narrow page stops
+     it over her wing, it rises above the tip. */
+  .screen-mobile.direct .direct-hand-text {
+    left: 0;
+    top: max(calc(var(--cloud) + 8px), calc(100% + 16px - var(--char) * 0.6273));
+    white-space: nowrap;
+    transform: translate(max(20px, calc(var(--caption-right) - 100%)), calc(-1 * min(var(--squeeze), 18.5px)));
+  }
 }
 
 .slide-page-center {
@@ -598,10 +664,6 @@ ul.file-rail {
 
 .direct-step-footer.center {
   justify-content: center;
-}
-
-.list-status.compact {
-  padding: 40px 0;
 }
 
 .direct-send {
@@ -726,7 +788,7 @@ ul.file-rail {
   font-size: 13px;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 768px), (min-width: 600px) and (orientation: landscape) {
   .lightbox-overlay .lightbox-top {
     padding: 24px 32px 14px;
   }

@@ -27,10 +27,12 @@ export interface BundleRecord {
   fileCount: number;
   createdAt: number;
   uploadedByDeviceId: string | null;
+  bookmarked: boolean;
 }
 
 export interface BundleWithFiles extends BundleRecord {
   files: FileRecord[];
+  tags: string[];
 }
 
 export interface DeviceRecord {
@@ -173,8 +175,15 @@ export interface BundleDto {
   fileCount: number;
   createdAt: number;
   uploadedByDeviceId: string | null;
+  bookmarked: boolean;
+  tags: string[];
   archiveUrl: string;
   files: FileDto[];
+}
+
+export interface TagCountDto {
+  tag: string;
+  count: number;
 }
 
 export interface StorageStats {
@@ -183,6 +192,8 @@ export interface StorageStats {
   availableBytes: number;
   bundleCount: number;
   fileCount: number;
+  bookmarkedBytes: number;
+  bookmarkedBundleCount: number;
 }
 
 export interface StagedFileInfo {
@@ -253,6 +264,8 @@ export function toBundleDto(bundle: BundleWithFiles): BundleDto {
     fileCount: bundle.fileCount,
     createdAt: bundle.createdAt,
     uploadedByDeviceId: bundle.uploadedByDeviceId,
+    bookmarked: bundle.bookmarked,
+    tags: [...bundle.tags],
     archiveUrl: `/api/v1/bundles/${bundle.id}/archive`,
     files: bundle.files.map(toFileDto),
   };

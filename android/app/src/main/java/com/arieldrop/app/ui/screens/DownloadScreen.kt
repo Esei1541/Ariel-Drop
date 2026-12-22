@@ -1,24 +1,46 @@
 package com.arieldrop.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.BundleDto
@@ -28,22 +50,28 @@ import com.arieldrop.app.ui.components.ArielFramelessIconButton
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielRefreshIcon
+import com.arieldrop.app.ui.components.ArielSpinner
+import com.arieldrop.app.ui.components.BundleSearchBar
+import com.arieldrop.app.ui.components.CenteredStatus
 import com.arieldrop.app.ui.components.FileRail
 import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailAction
 import com.arieldrop.app.ui.components.RailFile
+import com.arieldrop.app.ui.components.SearchBarHeight
+import com.arieldrop.app.ui.components.SearchCategoryMenu
+import com.arieldrop.app.ui.components.TagChips
+import com.arieldrop.app.ui.components.TagSuggestionMenu
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.loadCachedThumbnail
-import com.arieldrop.app.ui.state.ActiveDownload
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
-import com.arieldrop.app.ui.theme.InlineConfirmBar
+import com.arieldrop.app.ui.theme.frostedPanel
 import com.arieldrop.app.ui.theme.innerCard
 import com.arieldrop.app.ui.theme.pullUp
 import java.time.Instant
@@ -52,6 +80,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val BundleDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+
+private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
 
 internal fun formatBundleDate(epochMillis: Long): String =
     BundleDateFormat.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
@@ -83,6 +113,21 @@ fun DownloadScreen(
     loadPreview: suspend (FileDto) -> ByteArray? = { null },
 ) {
     var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Kept out here, so that a refresh does not lose the scroll position.
+    val listState = rememberLazyListState()
+    val visible = remember(state.bundles, state.searchQuery, state.searchCategory, state.bookmarkOnly) {
+        state.visibleBundles()
+    }
+    val header: (@Composable RowScope.() -> Unit)? = if (state.isDeleteMode) {
+        { DeleteModeHeader(state, hasVisible = visible.isNotEmpty(), onIntent = onIntent) }
+    } else {
+        null
+    }
+    val bottomBar: (@Composable () -> Unit)? = if (state.isDeleteMode) {
+        { DeleteConfirmBar(state, onIntent) }
+    } else {
+        null
+    }
 
     InnerScreen(
         title = "다운로드",
@@ -91,72 +136,42 @@ fun DownloadScreen(
         modifier = modifier,
         titleBadge = {
             FloatingCountBadge(
-                count = state.bundleTotal,
+                count = state.totalBundleCount,
                 tag = "download_header_count_badge",
                 size = 24.dp,
                 floating = false,
             )
         },
-        headerAction = {
-            ArielFramelessIconButton(
-                contentDescription = "새로고침",
-                onClick = { onIntent(ArielIntent.RefreshDownloads) },
-                enabled = !state.isLoadingData,
-                disabledAlpha = 1f,
-                modifier = Modifier.testTag("download_refresh_button"),
-            ) {
-                ArielRefreshIcon(ArielColors.GoldDeep, 19.dp, spinning = state.isLoadingData)
-            }
-        },
+        headerAction = { DownloadActions(state, onIntent) },
+        header = header,
+        bottomBar = bottomBar,
     ) { bodyModifier ->
-        val content = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
         when {
-            state.bundles.isNotEmpty() -> LazyColumn(
-                modifier = bodyModifier.testTag("bundle_list"),
-                contentPadding = content,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.bundles, key = { it.id }) { bundle ->
-                    BundleCard(
-                        bundle = bundle,
-                        activeDownload = state.activeDownload,
-                        isConfirmingDelete = state.deleteTarget?.id == bundle.id,
-                        isDeleting = state.isDeleting,
-                        onIntent = onIntent,
-                        onPreviewFile = { fileId -> previewTarget = bundle.id to fileId },
-                        loadThumbnail = loadThumbnail,
-                    )
+            state.bundles.isEmpty() && state.deviceStatus != DeviceStatus.APPROVED ->
+                Box(bodyModifier.padding(ListPadding)) {
+                    UnapprovedCard(onIntent, buttonTag = "download_go_connection_button")
                 }
-            }
-            state.deviceStatus != DeviceStatus.APPROVED -> Box(bodyModifier.padding(content)) {
-                UnapprovedCard(onIntent, buttonTag = "download_go_connection_button")
-            }
-            state.isLoadingData -> Box(bodyModifier.padding(content)) {
-                ArielText(
-                    text = "불러오는 중",
-                    size = 13.5f,
-                    weight = FontWeight.SemiBold,
-                    color = ArielColors.InkMuted,
-                    align = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp)
-                        .testTag("download_loading"),
-                )
-            }
-            else -> Box(bodyModifier.padding(content)) {
-                ArielText(
-                    text = "저장된 파일 묶음이 없어요",
-                    size = 15f,
-                    weight = FontWeight.Bold,
-                    align = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .innerCard()
-                        .padding(horizontal = 18.dp, vertical = 34.dp)
-                        .testTag("download_empty"),
-                )
-            }
+            // A refresh keeps the list and the search bar that are already there.
+            state.isLoadingData && state.bundles.isEmpty() -> StatusCard(
+                text = "목록을 불러오는 중이에요...",
+                tag = "download_loading",
+                modifier = bodyModifier,
+                above = { ArielSpinner(size = 36.dp, strokeWidth = 3.5.dp) },
+            )
+            state.bundles.isEmpty() -> StatusCard(
+                text = "저장된 파일 묶음이 없어요",
+                tag = "download_empty",
+                modifier = bodyModifier,
+            )
+            else -> BundleBrowser(
+                state = state,
+                visible = visible,
+                listState = listState,
+                onIntent = onIntent,
+                onPreviewFile = { bundleId, fileId -> previewTarget = bundleId to fileId },
+                loadThumbnail = loadThumbnail,
+                modifier = bodyModifier,
+            )
         }
     }
 
@@ -178,143 +193,456 @@ fun DownloadScreen(
     }
 }
 
+/** Icon buttons for the delete mode, the bookmark filter and the refresh. */
+@Composable
+private fun DownloadActions(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val hasBundles = !state.isLoadingData && state.bundles.isNotEmpty()
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        ArielFramelessIconButton(
+            contentDescription = "일괄 삭제",
+            onClick = { onIntent(ArielIntent.EnterDeleteMode) },
+            enabled = hasBundles && !state.isDeleting,
+            modifier = Modifier.testTag("bulk_delete_mode_btn"),
+        ) {
+            ArielIconImage(ArielIcon.TRASH, ArielColors.Rose, 18.dp)
+        }
+        ArielFramelessIconButton(
+            contentDescription = "북마크만 보기",
+            onClick = { onIntent(ArielIntent.ToggleBookmarkFilter) },
+            enabled = hasBundles,
+            modifier = Modifier
+                .testTag("bookmark_filter_btn")
+                .semantics { selected = state.bookmarkOnly }
+                .background(
+                    if (state.bookmarkOnly) ArielColors.GoldLine.copy(alpha = 0.18f) else Color.Transparent,
+                    CircleShape,
+                ),
+        ) {
+            BookmarkIcon(filled = state.bookmarkOnly, size = 18f)
+        }
+        ArielFramelessIconButton(
+            contentDescription = "새로고침",
+            onClick = { onIntent(ArielIntent.RefreshDownloads) },
+            enabled = !state.isLoadingData,
+            disabledAlpha = 1f,
+            modifier = Modifier.testTag("download_refresh_button"),
+        ) {
+            ArielRefreshIcon(ArielColors.GoldDeep, 19.dp, spinning = state.isLoadingData)
+        }
+    }
+}
+
+@Composable
+private fun BookmarkIcon(filled: Boolean, size: Float) {
+    ArielIconImage(
+        icon = if (filled) ArielIcon.BOOKMARK_FILLED else ArielIcon.BOOKMARK,
+        color = if (filled) ArielColors.GoldRoyal else ArielColors.InkMuted,
+        size = size.dp,
+    )
+}
+
+/** Cancel on the left, the title in the middle, select all on the right. */
+@Composable
+private fun RowScope.DeleteModeHeader(
+    state: ArielUiState,
+    hasVisible: Boolean,
+    onIntent: (ArielIntent) -> Unit,
+) {
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        HeaderTextButton(
+            text = "취소",
+            color = ArielColors.InkSub,
+            enabled = !state.isDeleting,
+            onClick = { onIntent(ArielIntent.ExitDeleteMode) },
+            modifier = Modifier.testTag("delete_mode_cancel_btn"),
+        )
+    }
+    InnerTitle("삭제하기")
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        HeaderTextButton(
+            text = if (state.allVisibleSelected()) "선택 해제" else "전체 선택",
+            color = ArielColors.GoldDeep,
+            enabled = hasVisible && !state.isDeleting,
+            onClick = { onIntent(ArielIntent.ToggleSelectAllVisible) },
+            modifier = Modifier.testTag("delete_select_all_btn"),
+        )
+    }
+}
+
+@Composable
+private fun HeaderTextButton(
+    text: String,
+    color: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ArielText(text = text, size = 13.5f, weight = FontWeight.Bold, color = color, maxLines = 1)
+    }
+}
+
+/** Card that fills the rest of the screen with one centered message. */
+@Composable
+private fun StatusCard(
+    text: String,
+    tag: String,
+    modifier: Modifier,
+    above: (@Composable () -> Unit)? = null,
+    below: (@Composable () -> Unit)? = null,
+) {
+    CenteredStatus(
+        text = text,
+        above = above,
+        below = below,
+        modifier = modifier
+            .padding(ListPadding)
+            .testTag(tag)
+            .fillMaxSize()
+            .innerCard()
+            .padding(18.dp),
+    )
+}
+
+/** Search bar above the list. Its menus lie over the list, which is why everything shares one box. */
+@Composable
+private fun BundleBrowser(
+    state: ArielUiState,
+    visible: List<BundleDto>,
+    listState: LazyListState,
+    onIntent: (ArielIntent) -> Unit,
+    onPreviewFile: (bundleId: String, fileId: String) -> Unit,
+    loadThumbnail: suspend (String) -> ByteArray?,
+    modifier: Modifier,
+) {
+    val focusManager = LocalFocusManager.current
+    val currentOnIntent by rememberUpdatedState(onIntent)
+    val menuOpen = state.searchDropdownOpen || state.searchSuggestOpen
+    Box(modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(menuOpen) {
+                    if (!menuOpen) return@pointerInput
+                    awaitEachGesture {
+                        // Consumed, so that the touch only closes the menu instead of also reaching a card.
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
+                        currentOnIntent(ArielIntent.SetSearchDropdownOpen(false))
+                        currentOnIntent(ArielIntent.SetSearchSuggestOpen(false))
+                        focusManager.clearFocus()
+                    }
+                },
+        ) {
+            Spacer(Modifier.height(SearchBarHeight + 8.dp))
+            val rest = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+            when {
+                visible.isNotEmpty() -> LazyColumn(
+                    state = listState,
+                    modifier = rest.testTag("bundle_list"),
+                    contentPadding = ListPadding,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(visible, key = { it.id }) { bundle ->
+                        BundleCard(
+                            bundle = bundle,
+                            state = state,
+                            onIntent = onIntent,
+                            onPreviewFile = { fileId -> onPreviewFile(bundle.id, fileId) },
+                            loadThumbnail = loadThumbnail,
+                        )
+                    }
+                }
+                state.searchQuery.isBlank() && state.bookmarkOnly -> StatusCard(
+                    text = "북마크된 파일 묶음이 없어요",
+                    tag = "download_bookmark_empty",
+                    modifier = rest,
+                    below = {
+                        ArielButton(
+                            text = "전체 보기",
+                            onClick = { onIntent(ArielIntent.ClearBookmarkFilter) },
+                            modifier = Modifier.testTag("bookmark_show_all_btn"),
+                        )
+                    },
+                )
+                else -> StatusCard(
+                    text = "검색 결과가 없어요",
+                    tag = "download_search_empty",
+                    modifier = rest,
+                    below = {
+                        ArielButton(
+                            text = "검색 초기화",
+                            onClick = { onIntent(ArielIntent.ResetSearch) },
+                            modifier = Modifier.testTag("search_reset_btn"),
+                        )
+                    },
+                )
+            }
+        }
+        BundleSearchBar(state, onIntent, Modifier.padding(horizontal = 16.dp))
+        val menuPlace = Modifier.padding(start = 16.dp, end = 16.dp, top = SearchBarHeight + 4.dp, bottom = 4.dp)
+        if (state.searchDropdownOpen) {
+            SearchCategoryMenu(
+                selected = state.searchCategory,
+                onPick = { onIntent(ArielIntent.SearchCategoryChanged(it)) },
+                modifier = menuPlace,
+            )
+        } else if (state.searchSuggestOpen) {
+            val suggestions = remember(state.bundles, state.searchQuery, state.bookmarkOnly) { state.tagSuggestions() }
+            if (suggestions.isNotEmpty()) {
+                TagSuggestionMenu(
+                    suggestions = suggestions,
+                    onPick = {
+                        onIntent(ArielIntent.PickTagSuggestion(it))
+                        focusManager.clearFocus()
+                    },
+                    modifier = menuPlace,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BundleCard(
     bundle: BundleDto,
-    activeDownload: ActiveDownload?,
-    isConfirmingDelete: Boolean,
-    isDeleting: Boolean,
+    state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     onPreviewFile: (String) -> Unit,
     loadThumbnail: suspend (String) -> ByteArray?,
 ) {
-    val idle = activeDownload == null
-    val isDownloadingThis = activeDownload?.bundleId == bundle.id
-    val files = remember(bundle.files) { bundle.files.sortedBy { it.sortOrder } }
-
-    Column(
+    val deleteMode = state.isDeleteMode
+    val selected = deleteMode && bundle.id in state.selectedBundleIds
+    val toggleSelection = { onIntent(ArielIntent.ToggleBundleSelection(bundle.id)) }
+    Row(
         modifier = Modifier
             .testTag("bundle_card_${bundle.id}")
             .fillMaxWidth()
-            .innerCard()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ArielText(
-                text = bundle.displayTitle(),
-                size = 16f,
-                weight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bundle_title_${bundle.id}"),
+            .then(
+                if (selected) {
+                    Modifier.innerCard(Color(0xFFFFF6F8), ArielColors.Rose.copy(alpha = 0.5f))
+                } else {
+                    Modifier.innerCard()
+                },
             )
+            .then(
+                if (deleteMode) {
+                    Modifier.toggleable(
+                        value = selected,
+                        enabled = !state.isDeleting,
+                        role = Role.Checkbox,
+                        onValueChange = { toggleSelection() },
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (deleteMode) SelectionMark(selected, Modifier.testTag("bundle_check_${bundle.id}"))
+        Column(Modifier.weight(1f)) {
+            BundleHeading(bundle, state, onIntent)
+            state.activeDownload?.takeIf { it.bundleId == bundle.id }?.let {
+                TransferProgressView(
+                    progress = it.progress,
+                    modifier = Modifier
+                        .padding(bottom = 12.dp)
+                        .testTag("download_progress"),
+                )
+            }
+            val files = remember(bundle.files) { bundle.files.sortedBy { it.sortOrder } }
+            if (files.isNotEmpty()) {
+                FileRail(
+                    files = files.map { it.toRailFile() },
+                    loadThumbnail = { card ->
+                        files.find { it.id == card.key }?.let { loadCachedThumbnail(it, loadThumbnail) }
+                    },
+                    // Pictures take part in the selection like the rest of the card.
+                    onPreview = { if (deleteMode) toggleSelection() else onPreviewFile(it.key) },
+                    action = if (deleteMode) RailAction.NONE else RailAction.DOWNLOAD,
+                    actionEnabled = state.activeDownload == null,
+                    onAction = { card ->
+                        files.find { it.id == card.key }?.let { onIntent(ArielIntent.DownloadOne(it)) }
+                    },
+                    modifier = Modifier.testTag("bundle_file_rail_${bundle.id}"),
+                )
+            }
+            if (!deleteMode) DownloadButtons(bundle, enabled = state.activeDownload == null, onIntent = onIntent)
+        }
+    }
+}
+
+/** Title with its bookmark, date and size, memo and tags. */
+@Composable
+private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArielText(
+            text = bundle.displayTitle(),
+            size = 16f,
+            weight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("bundle_title_${bundle.id}"),
+        )
+        if (!state.isDeleteMode) {
             ArielFramelessIconButton(
-                contentDescription = "묶음 삭제",
-                onClick = { onIntent(ArielIntent.AskDelete(bundle)) },
-                enabled = !isConfirmingDelete && !isDeleting && !isDownloadingThis,
+                contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
+                onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
+                enabled = bundle.id !in state.bookmarkingBundleIds,
                 disabledAlpha = 1f,
                 touchSize = 30.dp,
-                modifier = Modifier.testTag("bundle_delete_${bundle.id}"),
+                modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
             ) {
-                ArielIconImage(ArielIcon.TRASH, ArielColors.Rose, 17.dp)
+                BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+            }
+        } else if (bundle.bookmarked) {
+            Box(Modifier.testTag("bundle_bookmark_mark_${bundle.id}")) {
+                BookmarkIcon(filled = true, size = 14f)
             }
         }
-        Row(
-            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            val meta = buildList {
-                if (!bundle.title.isNullOrBlank()) add(formatBundleDate(bundle.createdAt))
-                add("${bundle.fileCount}개")
-                add(formatBytes(bundle.totalSize))
-            }
-            meta.forEach { ArielText(it, size = 11.5f, color = ArielColors.InkMuted, maxLines = 1) }
+    }
+    Row(
+        modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val meta = buildList {
+            if (!bundle.title.isNullOrBlank()) add(formatBundleDate(bundle.createdAt))
+            add("${bundle.fileCount}개")
+            add(formatBytes(bundle.totalSize))
         }
-        bundle.memo?.takeIf { it.isNotBlank() }?.let { memo ->
-            // The design pulls the memo 4dp up into the gap below the meta line.
-            ArielText(
-                text = memo,
-                size = 12.5f,
-                color = ArielColors.InkSub,
-                lineHeight = 18.125f,
-                modifier = Modifier
-                    .pullUp(4.dp)
-                    .padding(bottom = 10.dp)
-                    .testTag("bundle_memo_${bundle.id}"),
-            )
-        }
-        if (isConfirmingDelete) {
-            InlineConfirmBar(
-                message = "이 묶음을 삭제할까요?",
-                confirmText = if (isDeleting) "삭제 중" else "삭제 확인",
-                onCancel = { onIntent(ArielIntent.CancelDelete) },
-                onConfirm = { onIntent(ArielIntent.ConfirmDelete) },
-                cancelEnabled = !isDeleting,
-                confirmEnabled = !isDeleting && !isDownloadingThis,
-                cancelTag = "delete_cancel_button",
-                confirmTag = "delete_confirm_button",
-                modifier = Modifier
-                    .padding(bottom = 12.dp)
-                    .testTag("delete_inline_confirm_${bundle.id}"),
-            )
-        }
-        if (activeDownload != null && isDownloadingThis) {
-            TransferProgressView(
-                progress = activeDownload.progress,
-                modifier = Modifier
-                    .padding(bottom = 12.dp)
-                    .testTag("download_progress"),
-            )
-        }
-        if (files.isNotEmpty()) {
-            FileRail(
-                files = files.map { it.toRailFile() },
-                loadThumbnail = { card -> files.find { it.id == card.key }?.let { loadCachedThumbnail(it, loadThumbnail) } },
-                onPreview = { onPreviewFile(it.key) },
-                action = RailAction.DOWNLOAD,
-                actionEnabled = idle,
-                onAction = { card ->
-                    files.find { it.id == card.key }?.let { onIntent(ArielIntent.DownloadOne(it)) }
-                },
-                modifier = Modifier.testTag("bundle_file_rail_${bundle.id}"),
-            )
-        }
-        Row(
+        meta.forEach { ArielText(it, size = 11.5f, color = ArielColors.InkMuted, maxLines = 1) }
+    }
+    bundle.memo?.takeIf { it.isNotBlank() }?.let { memo ->
+        // The design pulls the memo 4dp up into the gap below the meta line.
+        ArielText(
+            text = memo,
+            size = 12.5f,
+            color = ArielColors.InkSub,
+            lineHeight = 18.125f,
             modifier = Modifier
-                .padding(top = 12.dp)
-                .testTag("bundle_actions_${bundle.id}")
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ArielButton(
-                text = "ZIP으로 다운로드",
-                onClick = { onIntent(ArielIntent.DownloadZip(bundle)) },
-                style = ArielButtonStyle.ROYAL,
-                enabled = idle,
-                height = 40.dp,
-                fontSize = 13f,
-                horizontalPadding = 12.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bundle_zip_${bundle.id}"),
-            )
-            ArielButton(
-                text = "한 번에 다운로드",
-                onClick = { onIntent(ArielIntent.DownloadAll(bundle)) },
-                enabled = idle,
-                height = 40.dp,
-                fontSize = 13f,
-                horizontalPadding = 12.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("bundle_save_all_${bundle.id}"),
-            )
+                .pullUp(4.dp)
+                .padding(bottom = 10.dp)
+                .testTag("bundle_memo_${bundle.id}"),
+        )
+    }
+    if (bundle.tags.isNotEmpty()) {
+        TagChips(
+            tags = bundle.tags,
+            modifier = Modifier
+                .padding(bottom = 10.dp)
+                .testTag("bundle_tags_${bundle.id}"),
+        )
+    }
+}
+
+@Composable
+private fun SelectionMark(selected: Boolean, modifier: Modifier) {
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .background(if (selected) ArielColors.Rose else ArielColors.FieldSurface, CircleShape)
+            .border(
+                1.33f.dp,
+                if (selected) ArielColors.Rose else ArielColors.GoldLine.copy(alpha = 0.5f),
+                CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) ArielIconImage(ArielIcon.CHECK, Color.White, 13.dp)
+    }
+}
+
+@Composable
+private fun DownloadButtons(bundle: BundleDto, enabled: Boolean, onIntent: (ArielIntent) -> Unit) {
+    Row(
+        modifier = Modifier
+            .padding(top = 12.dp)
+            .testTag("bundle_actions_${bundle.id}")
+            .fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ArielButton(
+            text = "ZIP으로 다운로드",
+            onClick = { onIntent(ArielIntent.DownloadZip(bundle)) },
+            style = ArielButtonStyle.ROYAL,
+            enabled = enabled,
+            height = 40.dp,
+            fontSize = 13f,
+            horizontalPadding = 12.dp,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("bundle_zip_${bundle.id}"),
+        )
+        ArielButton(
+            text = "한 번에 다운로드",
+            onClick = { onIntent(ArielIntent.DownloadAll(bundle)) },
+            enabled = enabled,
+            height = 40.dp,
+            fontSize = 13f,
+            horizontalPadding = 12.dp,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("bundle_save_all_${bundle.id}"),
+        )
+    }
+}
+
+/** Pinned above the dock in delete mode. It also counts selected bundles that the search hides. */
+@Composable
+private fun DeleteConfirmBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val count = state.selectedBundleIds.size
+    val bookmarkedCount = state.selectedBookmarkedCount()
+    Column(
+        modifier = Modifier
+            .testTag("delete_confirm_bar")
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .frostedPanel()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (bookmarkedCount > 0) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ArielIconImage(ArielIcon.BOOKMARK_FILLED, ArielColors.GoldDeep, 13.dp)
+                ArielText(
+                    text = "북마크 ${bookmarkedCount}개 포함",
+                    size = 12.5f,
+                    weight = FontWeight.Bold,
+                    color = ArielColors.GoldDeep,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("delete_bookmarked_count"),
+                )
+            }
         }
+        ArielButton(
+            text = if (count > 0) "${count}개 삭제 확인" else "삭제 확인",
+            onClick = { onIntent(ArielIntent.ConfirmBatchDelete) },
+            style = ArielButtonStyle.ROSE_STRONG,
+            enabled = state.canConfirmBatchDelete,
+            height = 48.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("delete_confirm_button"),
+        )
     }
 }

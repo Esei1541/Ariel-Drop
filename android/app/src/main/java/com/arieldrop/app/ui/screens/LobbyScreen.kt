@@ -6,11 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +21,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.innerShadow
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -40,6 +48,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -52,6 +61,8 @@ import com.arieldrop.app.ui.components.ArielStandingCharacter
 import com.arieldrop.app.ui.components.ArielTitleBar
 import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.LobbyMenuTile
+import com.arieldrop.app.ui.components.LobbyRectButton
+import com.arieldrop.app.ui.components.LobbyWideTile
 import com.arieldrop.app.ui.components.SpeechBubble
 import com.arieldrop.app.ui.components.SpeechBubbleVariant
 import com.arieldrop.app.ui.components.StorageBar
@@ -66,6 +77,14 @@ import com.arieldrop.app.ui.theme.cssTextStyle
 import kotlinx.coroutines.delay
 
 private const val LOBBY_AUTO_DIALOGUE_INTERVAL_MS = 10_000L
+
+/** Windows lower than this, as in split screen, leave no room for Ariel under the tiles. */
+private val PortraitMinHeight = 520.dp
+
+/** Width from which the logo, the bubble and the storage bar of the landscape lobby fit next to each other. */
+private val LandscapeMinWidth = 600.dp
+
+private const val STANDING_ASPECT = 700f / 1024f
 
 @Composable
 fun LobbyScreen(
@@ -84,69 +103,51 @@ fun LobbyScreen(
         }
     }
 
-    val insets = LocalSafeInsets.current
-    val bottomInset = insets.asPaddingValues().calculateBottomPadding()
-    Column(
+    BoxWithConstraints(
         modifier = modifier.windowInsetsPadding(
-            insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            LocalSafeInsets.current.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         ),
     ) {
+        when {
+            maxWidth <= maxHeight && maxHeight >= PortraitMinHeight -> LobbyPortrait(state, onIntent)
+            maxWidth >= LandscapeMinWidth -> LobbyLandscape(state, onIntent)
+            else -> LobbyShortWindow(state, onIntent)
+        }
+    }
+}
+
+@Composable
+private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val bottomInset = LocalSafeInsets.current.asPaddingValues().calculateBottomPadding()
+    Column(Modifier.fillMaxSize()) {
         ArielTitleBar(
             status = state.deviceStatus,
             onConnectionClick = { onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION)) },
         )
-        StorageBar(
-            storage = state.storage,
-            isLoading = state.isLoadingData ||
-                (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
+        LobbyStorageBar(
+            state = state,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth(),
         )
+        LobbyTiles(
+            state = state,
+            onIntent = onIntent,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+        )
         Row(
             modifier = Modifier
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp)
-                .testTag("lobby_menu_grid")
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            LobbyMenuTile(
-                title = "업로드",
-                caption = "UPLOAD",
-                royal = true,
-                onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD)) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("upload_tile"),
-            )
-            // The badge is a sibling of the clipped tile so its overhang is not cut off.
-            Box(modifier = Modifier.weight(1f)) {
-                LobbyMenuTile(
-                    title = "다운로드",
-                    caption = "DOWNLOAD",
-                    royal = false,
-                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("download_tile"),
-                )
-                FloatingCountBadge(
-                    count = state.bundleTotal,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 6.dp, y = (-8).dp),
-                )
+            Spacer(Modifier.weight(1f))
+            // Half of the row, so the button never gets wider than the download tile above it.
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                LobbyDirectButton(onIntent)
             }
         }
-
-        state.errorMessage?.let {
-            RoseNotice(
-                message = it,
-                modifier = Modifier
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                    .testTag("error_message"),
-            )
-        }
+        LobbyErrorNotice(state.errorMessage)
 
         BoxWithConstraints(
             modifier = Modifier
@@ -154,54 +155,350 @@ fun LobbyScreen(
                 .fillMaxWidth(),
         ) {
             // 444dp on the 412dp wide design canvas; short screens give way to the bubble first.
-            val bubbleSlot = (maxHeight * 0.24f).coerceIn(106.dp, 152.dp)
-            val standingHeight = minOf(maxWidth * (444f / 412f), maxHeight - bubbleSlot).coerceAtLeast(0.dp)
-            val bubbleStart = standingHeight * (700f / 1024f) * 0.16f
-            val bubbleGap = 10.dp
-
-            ArielStandingCharacter(
-                expression = state.dialogue.expr,
-                onTap = { onIntent(ArielIntent.TapCharacter) },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .height(standingHeight),
+            val bubbleSlot = (maxHeight * 0.28f).coerceIn(106.dp, 125.dp)
+            val standingHeight = minOf(maxWidth * (444f / 412f), maxHeight - bubbleSlot).coerceAtLeast(96.dp)
+            val bubbleStart = standingHeight * STANDING_ASPECT * 0.16f
+            LobbyCharacter(
+                state = state,
+                onIntent = onIntent,
+                standingHeight = standingHeight,
+                bubbleStart = bubbleStart,
+                bubbleMaxWidth = minOf(348.dp, maxWidth - bubbleStart - 15.dp),
+                bubbleMaxHeight = maxHeight - standingHeight - 20.dp,
             )
-            SpeechBubble(
-                text = state.dialogue.text,
-                variant = SpeechBubbleVariant.LOBBY,
-                maxHeight = maxHeight - standingHeight - bubbleGap * 2,
-                maxWidth = minOf(348.dp, maxWidth - bubbleStart - 15.dp),
-                onClick = { onIntent(ArielIntent.TapCharacter) },
+            LobbySettingsButton(
+                state = state,
+                onIntent = onIntent,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = bubbleStart, bottom = standingHeight + bubbleGap),
-            )
-
-            Column(
-                modifier = Modifier
-                    .testTag("lobby_side_actions")
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = maxOf(34.dp, bottomInset + 14.dp)),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            )
+        }
+    }
+}
+
+/**
+ * The desktop lobby of the design for a phone held sideways. Positions are its shares of the 1280x820 canvas; text
+ * and touch targets stop shrinking where a phone could no longer use them.
+ */
+@Composable
+private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val bottomInset = LocalSafeInsets.current.asPaddingValues().calculateBottomPadding()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = maxWidth
+        val height = maxOf(maxHeight, 300.dp)
+        val scale = height / 820.dp
+        val side = width * 0.038f
+        val columnWidth = width * 0.379f
+        val storageWidth = maxOf(width * 0.258f, 200.dp)
+        Box(
+            modifier = Modifier
+                .then(if (maxHeight < height) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .fillMaxWidth()
+                .height(height),
+        ) {
+            // Ariel fills 68% of the height, as long as two lines of text fit between her and the logo.
+            val standingBottom = height * 0.022f
+            val bubbleTop = 40.dp
+            val twoLineBubble = 69.dp
+            val bubbleGap = 8.dp
+            val standingHeight = minOf(
+                height * 0.68f,
+                height - standingBottom - bubbleGap - twoLineBubble - bubbleTop,
+                columnWidth / STANDING_ASPECT,
+            )
+            val standingWidth = standingHeight * STANDING_ASPECT
+            val standingStart = side + (columnWidth - standingWidth) / 2
+            // The tail hangs 55dp into the bubble and points at her head.
+            val bubbleStart = (standingStart + standingWidth * 0.4f - 55.dp).coerceAtLeast(side)
+            val bubbleBottom = standingBottom + standingHeight + bubbleGap
+            LobbyCharacter(
+                state = state,
+                onIntent = onIntent,
+                standingHeight = standingHeight,
+                standingStart = standingStart,
+                standingBottom = standingBottom,
+                bubbleStart = bubbleStart,
+                bubbleBottom = bubbleBottom,
+                bubbleMaxWidth = minOf(440.dp, width - side - storageWidth - 12.dp - bubbleStart),
+                bubbleMaxHeight = height - bubbleBottom - bubbleTop,
+                bubblePadding = 7.dp,
+            )
+
+            ArielTitleBar(
+                status = state.deviceStatus,
+                onConnectionClick = { onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION)) },
+                modifier = Modifier
+                    .offset(y = (-4).dp)
+                    .padding(start = (side - 16.dp).coerceAtLeast(0.dp)),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            )
+            LobbyStorageBar(
+                state = state,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = side)
+                    .width(storageWidth),
+            )
+
+            // The bubble reaches over the upload tile, so on low screens the tiles start right under it.
+            val tilesTop = maxOf(height * 0.316f, bubbleTop + twoLineBubble + 5.dp)
+            val tileHeight = height * 0.618f - tilesTop
+            val rowGap = maxOf(20.dp * scale, 8.dp)
+            val directHeight = maxOf(height * 0.0976f, 44.dp)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = tilesTop, end = side)
+                    .width(width * 0.503f)
+                    .fillMaxHeight(),
+                horizontalAlignment = Alignment.End,
             ) {
-                LobbySideButton(
-                    label = "직접 전송",
-                    icon = ArielIcon.SEND,
-                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
-                    // The plane leans to the upper right, so it is nudged back to the optical center.
-                    iconModifier = Modifier.offset(x = (-1).dp, y = 1.dp),
-                    modifier = Modifier.testTag("lobby_direct_button"),
+                LobbyTilePair(state.bundleTotal, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
+                    LobbyWideTile(
+                        title = if (download) "다운로드" else "업로드",
+                        caption = if (download) "DOWNLOAD" else "UPLOAD",
+                        royal = !download,
+                        onClick = {
+                            onIntent(ArielIntent.Navigate(if (download) ScreenRoute.DOWNLOAD else ScreenRoute.UPLOAD))
+                        },
+                        scale = scale,
+                        modifier = modifier.height(tileHeight),
+                    )
+                }
+                Spacer(Modifier.height(rowGap))
+                LobbyDirectButton(
+                    onIntent = onIntent,
+                    modifier = Modifier.widthIn(min = width * 0.183f),
+                    scale = maxOf(directHeight / 54.dp, 1f),
+                    minHeight = directHeight,
                 )
-                LobbySideButton(
-                    label = "설정",
-                    icon = ArielIcon.SETTINGS,
-                    onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
-                    showUpdateBadge = state.appUpdate.hasUpdate,
-                    modifier = Modifier.testTag("lobby_settings_button"),
-                )
+                // Low screens move the settings button down, so that it stays clear of the direct button.
+                val spaceBelowButtons = height - tilesTop - tileHeight - rowGap - directHeight
+                val settingsBottom = minOf(maxOf(34.dp, bottomInset + 14.dp), spaceBelowButtons - 69.dp)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(bottom = settingsBottom.coerceAtLeast(0.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                ) {
+                    LobbyErrorNotice(
+                        message = state.errorMessage,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 8.dp),
+                    )
+                    LobbySettingsButton(state, onIntent, Modifier.align(Alignment.Bottom))
+                }
             }
         }
+    }
+}
+
+/** Split screen windows that are too low for the portrait lobby and too narrow for the landscape one. */
+@Composable
+private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val bottomInset = LocalSafeInsets.current.asPaddingValues().calculateBottomPadding()
+    Column(Modifier.fillMaxSize()) {
+        ArielTitleBar(
+            status = state.deviceStatus,
+            onConnectionClick = { onIntent(ArielIntent.Navigate(ScreenRoute.CONNECTION)) },
+        )
+        LobbyStorageBar(
+            state = state,
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth(),
+        )
+        LobbyErrorNotice(state.errorMessage)
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            val width = maxWidth
+            val buttonsBottom = maxOf(16.dp, bottomInset + 8.dp)
+            val height = maxOf(maxHeight, buttonsBottom + 300.dp)
+            Box(
+                modifier = Modifier
+                    .then(if (maxHeight < height) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .fillMaxWidth()
+                    .height(height),
+            ) {
+                // The two tiles get enough width for their titles first.
+                val characterWidth = (width - 224.dp).coerceIn(80.dp, 142.dp)
+                val standingHeight = minOf(characterWidth / STANDING_ASPECT, height - 106.dp)
+                // The bubble is wider than Ariel's column, so it stays above the tiles.
+                val bubbleBottom = maxOf(standingHeight + 10.dp, buttonsBottom + 209.dp)
+                LobbyCharacter(
+                    state = state,
+                    onIntent = onIntent,
+                    standingHeight = standingHeight,
+                    bubbleStart = characterWidth * 0.16f,
+                    bubbleBottom = bubbleBottom,
+                    bubbleMaxWidth = minOf(348.dp, width - characterWidth * 0.16f),
+                    bubbleMaxHeight = height - bubbleBottom - 8.dp,
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(bottom = buttonsBottom)
+                        .width(width - characterWidth - 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    LobbyTiles(state, onIntent, spacing = 8.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LobbyDirectButton(onIntent)
+                        LobbySettingsButton(state, onIntent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Ariel standing at the bottom with her bubble above her. */
+@Composable
+private fun BoxScope.LobbyCharacter(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    standingHeight: Dp,
+    bubbleStart: Dp,
+    bubbleMaxWidth: Dp,
+    bubbleMaxHeight: Dp,
+    standingStart: Dp = 0.dp,
+    standingBottom: Dp = 0.dp,
+    bubbleBottom: Dp = standingHeight + 10.dp,
+    bubblePadding: Dp = 14.dp,
+) {
+    ArielStandingCharacter(
+        expression = state.dialogue.expr,
+        onTap = { onIntent(ArielIntent.TapCharacter) },
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = standingStart, bottom = standingBottom)
+            .height(standingHeight),
+    )
+    SpeechBubble(
+        text = state.dialogue.text,
+        variant = SpeechBubbleVariant.LOBBY,
+        maxHeight = bubbleMaxHeight,
+        maxWidth = bubbleMaxWidth,
+        verticalPadding = bubblePadding,
+        onClick = { onIntent(ArielIntent.TapCharacter) },
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = bubbleStart, bottom = bubbleBottom),
+    )
+}
+
+@Composable
+private fun LobbyStorageBar(state: ArielUiState, modifier: Modifier = Modifier) {
+    StorageBar(
+        storage = state.storage,
+        isLoading = state.isLoadingData ||
+            (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun LobbyTiles(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    spacing: Dp = 12.dp,
+) {
+    LobbyTilePair(state.bundleTotal, spacing, modifier) { download, tileModifier ->
+        LobbyMenuTile(
+            title = if (download) "다운로드" else "업로드",
+            caption = if (download) "DOWNLOAD" else "UPLOAD",
+            royal = !download,
+            onClick = {
+                onIntent(ArielIntent.Navigate(if (download) ScreenRoute.DOWNLOAD else ScreenRoute.UPLOAD))
+            },
+            modifier = tileModifier,
+        )
+    }
+}
+
+/** Upload and download tiles of equal width, with the bundle count on the download tile. */
+@Composable
+private fun LobbyTilePair(
+    bundleTotal: Int,
+    spacing: Dp,
+    modifier: Modifier = Modifier,
+    tile: @Composable (download: Boolean, modifier: Modifier) -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .testTag("lobby_menu_grid")
+            .fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            tile(false, Modifier.fillMaxWidth().testTag("upload_tile"))
+        }
+        // The badge is a sibling of the clipped tile so its overhang is not cut off.
+        Box(modifier = Modifier.weight(1f)) {
+            tile(true, Modifier.fillMaxWidth().testTag("download_tile"))
+            FloatingCountBadge(
+                count = bundleTotal,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 6.dp, y = (-8).dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LobbyDirectButton(
+    onIntent: (ArielIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    scale: Float = 1f,
+    minHeight: Dp = 54.dp,
+) {
+    LobbyRectButton(
+        title = "직접 전송",
+        caption = "DIRECT",
+        icon = ArielIcon.SEND,
+        onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
+        modifier = modifier.testTag("lobby_direct_button"),
+        scale = scale,
+        minHeight = minHeight,
+    )
+}
+
+@Composable
+private fun LobbySettingsButton(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LobbySideButton(
+        label = "설정",
+        icon = ArielIcon.SETTINGS,
+        onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
+        showUpdateBadge = state.appUpdate.hasUpdate,
+        modifier = modifier.testTag("lobby_settings_button"),
+    )
+}
+
+@Composable
+private fun LobbyErrorNotice(
+    message: String?,
+    modifier: Modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+) {
+    message?.let {
+        RoseNotice(message = it, modifier = modifier.testTag("error_message"))
     }
 }
 
@@ -215,7 +512,6 @@ private fun LobbySideButton(
     icon: ArielIcon,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    iconModifier: Modifier = Modifier,
     showUpdateBadge: Boolean = false,
 ) {
     Column(
@@ -247,7 +543,8 @@ private fun LobbySideButton(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                ArielIconImage(icon, Color(0xFFFFFAF0), 19.dp, iconModifier)
+                // A 19dp drawing on a 20dp canvas: an odd size would sit half a pixel off the circle's center.
+                ArielIconImage(icon, Color(0xFFFFFAF0), 20.dp, Modifier.scale(0.95f))
             }
             if (showUpdateBadge) {
                 Box(

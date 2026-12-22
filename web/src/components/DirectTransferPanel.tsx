@@ -12,8 +12,11 @@ import {
   sendDirectTransferWithProgress,
 } from '../api/client';
 import { DIRECT_PUSH_ASSETS } from '../assets/ariel';
+import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
+import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, withRo } from '../utils/format';
 import { DraftFileList, DraftFileRail } from './DraftFileList';
@@ -35,7 +38,15 @@ interface SwipeState {
   startX: number;
   startY: number;
   dx: number;
+  /** Turned into a horizontal swipe. A vertical move ends the swipe instead. */
   locked: boolean;
+  /** Distance that changes the step. Grows with the PC layout. */
+  threshold: number;
+}
+
+/** The PC layout grows by `--pc-scale` on large screens. Mobile has no scale. */
+function layoutScale(element: Element): number {
+  return Number.parseFloat(getComputedStyle(element).getPropertyValue('--pc-scale')) || 1;
 }
 
 function TopFullCloudSvg() {
@@ -129,9 +140,16 @@ function DevicePickCard({
   );
 }
 
-export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTransferPanelProps) {
+export function DirectTransferPanel({
+  onBackHome,
+  onTriggerDialogue,
+  onSendingChange,
+  online = true,
+  notice,
+  onDraftChange,
+}: DirectTransferPanelProps) {
   const isMobile = useIsMobileViewport();
-  const draft = useDraftFiles();
+  const draft = useDraftFiles(onDraftChange);
   const [step, setStep] = useState<1 | 2>(1);
   const [status, setStatus] = useState<DirectScreenStatus>('compose');
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
@@ -156,6 +174,20 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
       controllerRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!sending) return undefined;
+    const confirmLeaving = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', confirmLeaving);
+    onSendingChange?.(true);
+    return () => {
+      window.removeEventListener('beforeunload', confirmLeaving);
+      onSendingChange?.(false);
+    };
+  }, [sending, onSendingChange]);
 
   const loadTargets = useCallback(async () => {
     setTargetsLoading(true);
@@ -188,13 +220,33 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
     if (choosingDevice) void loadTargets();
   }, [choosingDevice, loadTargets]);
 
+  // Coming back online refreshes a list that is empty or failed, and the one of the compose screen.
+  const wasOnlineRef = useRef(online);
+  useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = online;
+    if (wasOnline || !online) return;
+    if (targetsError !== null || targets.length === 0 || status === 'compose') void loadTargets();
+  }, [online, targets.length, targetsError, status, loadTargets]);
+
   const selectedDevice = targets.find((device) => device.id === selectedDeviceId) ?? null;
   const fileSummary = `보낼 파일 ${draft.items.length}개 (${formatBytes(draft.totalBytes)})`;
 
-  const addFiles = (files: File[]) => {
-    if (sending || status !== 'compose' || files.length === 0) return;
+  const addFiles = (files: (File | DesktopFile)[]) => {
+    if (files.length === 0) return;
+    if (controllerRef.current || sending || status !== 'compose') {
+      const desktopFiles = files.filter(isDesktopFile);
+      if (desktopFiles.length > 0) void Promise.resolve(desktop.forgetFiles(desktopFiles)).catch(() => {});
+      return;
+    }
     draft.add(files);
   };
+
+  usePastedFiles(
+    !sending && status === 'compose',
+    addFiles,
+    () => draft.items.map((item) => item.file.name),
+  );
 
   const startSend = async () => {
     if (controllerRef.current || draft.items.length === 0 || !selectedDevice) return;
@@ -209,9 +261,16 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
       });
       if (!mountedRef.current) return;
       setStatus('success');
+      // The files stay listed, but leaving the screen does not lose them anymore.
+      onDraftChange?.(false);
       onTriggerDialogue('uploadSuccess');
     } catch (err) {
       if (!mountedRef.current) return;
+      if (err instanceof ApiClientError && err.code === 'UPLOAD_ABORTED') {
+        setStatus('compose');
+        setStep(2);
+        return;
+      }
       setFailureMessage(err instanceof ApiClientError ? err.message : DEFAULT_FAILURE_MESSAGE);
       setStatus('failed');
       onTriggerDialogue('uploadFail');
@@ -220,6 +279,8 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
       if (mountedRef.current) setSending(false);
     }
   };
+
+  const cancelSend = () => controllerRef.current?.abort();
 
   const dropHandlers = {
     onDragOver: (event: DragEvent<HTMLElement>) => {
@@ -238,8 +299,13 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
     },
   };
 
+  useDesktopDrop(
+    (next) => setDraggingDrop(next && !sending && status === 'compose'),
+    addFiles,
+  );
+
   const handleSwipeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (sending || swipeRef.current) return;
+    if (swipeRef.current) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (target.closest('[data-file-rail="true"], button:not([data-swipe]), a, input')) return;
@@ -249,6 +315,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
       startY: event.clientY,
       dx: 0,
       locked: false,
+      threshold: SWIPE_STEP_THRESHOLD_PX * layoutScale(event.currentTarget),
     };
   };
 
@@ -258,11 +325,12 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
     const dx = event.clientX - swipe.startX;
     const dy = event.clientY - swipe.startY;
     if (!swipe.locked) {
-      if (Math.abs(dy) > SWIPE_AXIS_LOCK_PX && Math.abs(dy) >= Math.abs(dx)) {
+      // The first axis to pass the limit decides between a swipe and scrolling the page.
+      if (Math.max(Math.abs(dx), Math.abs(dy)) <= SWIPE_AXIS_LOCK_PX) return;
+      if (Math.abs(dy) >= Math.abs(dx)) {
         swipeRef.current = null;
         return;
       }
-      if (Math.abs(dx) <= SWIPE_AXIS_LOCK_PX) return;
       swipe.locked = true;
       // Capturing here also keeps the click after the swipe away from the card under the pointer.
       if (typeof event.pointerId === 'number') {
@@ -281,8 +349,8 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
     swipeRef.current = null;
     setSwipeOffset(null);
     if (!swipe.locked) return;
-    if (step === 1 && swipe.dx < -SWIPE_STEP_THRESHOLD_PX) setStep(2);
-    else if (step === 2 && swipe.dx > SWIPE_STEP_THRESHOLD_PX) setStep(1);
+    if (step === 1 && swipe.dx < -swipe.threshold) setStep(2);
+    else if (step === 2 && swipe.dx > swipe.threshold) setStep(1);
   };
 
   useEffect(() => {
@@ -315,7 +383,6 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           <DraftFileList
             testIdPrefix="direct-"
             draft={draft}
-            readOnly={sending}
             onRemove={draft.remove}
             onClear={draft.clear}
           />
@@ -324,7 +391,6 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           type="button"
           className="ariel-btn pearl w-full"
           data-testid="direct-pick-files-btn"
-          disabled={sending}
           onClick={openPicker}
         >
           파일 선택
@@ -347,22 +413,29 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
   );
 
   const deviceArea =
-    targets.length > 0 ? (
+    notice ??
+    (targets.length > 0 ? (
       <div className="device-list pickable" data-testid="direct-device-list">
         {targets.map((device) => (
           <DevicePickCard
             key={device.id}
             device={device}
             selected={device.id === selectedDeviceId}
-            onPick={() => {
-              if (!sending) setSelectedDeviceId(device.id);
-            }}
+            onPick={() => setSelectedDeviceId(device.id)}
           />
         ))}
       </div>
     ) : targetsLoading ? (
-      <div role="status" className="list-status compact">
-        {isMobile ? '전송할 수 있는 기기를 불러오는 중...' : '승인된 기기를 불러오는 중'}
+      <div
+        role="status"
+        className="empty-dashed-box"
+        style={{ cursor: 'default' }}
+        data-testid="direct-devices-loading"
+      >
+        <div aria-hidden="true" className="direct-spinner device-load-spinner" />
+        <div className="empty-dashed-label">
+          {isMobile ? '전송할 수 있는 기기를 불러오는 중...' : '승인된 기기를 불러오는 중'}
+        </div>
       </div>
     ) : targetsError !== null ? (
       <div role="alert" className="notice-banner rose">
@@ -374,7 +447,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
         testId="direct-no-devices"
         text="전송할 수 있는 승인된 기기가 없어요."
       />
-    );
+    ));
 
   const deviceStep = (
     <div className="slide-page">
@@ -388,7 +461,6 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           type="button"
           className="nav-arrow-btn"
           data-testid="direct-prev-step-btn"
-          disabled={sending}
           onClick={() => setStep(1)}
         >
           <span className="arrow-circle pearl">
@@ -404,7 +476,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           onClick={() => void startSend()}
         >
           <Icon name="send" size={15} />
-          <span>{sending ? '전송 중...' : '전송'}</span>
+          <span>전송</span>
         </button>
       </div>
     </div>
@@ -469,7 +541,6 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           type="button"
           className="nav-arrow-btn"
           data-testid="direct-failed-back-devices-btn"
-          disabled={sending}
           onClick={() => {
             setStatus('compose');
             setStep(2);
@@ -487,14 +558,33 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           onClick={() => void startSend()}
         >
           <Icon name="rotateCw" size={15} />
-          <span>{sending ? '재시도 중...' : '재시도'}</span>
+          <span>재시도</span>
         </button>
       </div>
     </div>
   );
 
+  const sendingView = (
+    <div className="direct-sending" data-testid="direct-sending-view">
+      <div aria-hidden="true" className="direct-spinner" />
+      <div role="status" className="direct-sending-text">
+        전송 중이에요...
+      </div>
+      <button
+        type="button"
+        className="ariel-btn pearl"
+        data-testid="direct-cancel-btn"
+        onClick={cancelSend}
+      >
+        취소
+      </button>
+    </div>
+  );
+
   const cloudBody =
-    status === 'success' ? (
+    sending ? (
+      sendingView
+    ) : status === 'success' ? (
       successView
     ) : status === 'failed' ? (
       failedView
@@ -520,7 +610,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
       </div>
     );
 
-  const stepDots = status === 'compose' && (
+  const stepDots = status === 'compose' && !sending && (
     <div className="step-dots">
       {([1, 2] as const).map((target) => (
         <button
@@ -528,12 +618,14 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
           type="button"
           className={`step-dot ${step === target ? 'active' : ''}`}
           aria-label={target === 1 ? '1단계 파일 선택' : '2단계 기기 선택'}
-          disabled={sending}
           onClick={() => setStep(target)}
         />
       ))}
     </div>
   );
+
+  /** Ariel keeps thinking while a transfer runs, also when it retries a failed one. */
+  const mood = sending ? 'compose' : status;
 
   const handText = (
     <>
@@ -568,6 +660,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
                     type="button"
                     className="direct-back-btn"
                     data-testid="direct-back-home-btn"
+                    disabled={sending}
                     aria-label="홈으로"
                     onClick={onBackHome}
                   >
@@ -580,20 +673,20 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
               {cloudBody}
             </div>
           </div>
-          {status !== 'failed' && (
+          {mood !== 'failed' && (
             <div aria-hidden="true" className="thought-dots">
               <span className="d1" />
               <span className="d2" />
               <span className="d3" />
             </div>
           )}
-          {status === 'compose' && <div className="direct-hand-text">{handText}</div>}
+          {mood === 'compose' && <div className="direct-hand-text">{handText}</div>}
           <img
             className="direct-char-img"
-            src={DIRECT_PUSH_ASSETS.mobile[status]}
+            src={DIRECT_PUSH_ASSETS.mobile[mood]}
             alt="아리엘 직접 전송"
             data-testid="direct-char-mobile"
-            data-status={status}
+            data-status={mood}
             draggable={false}
           />
         </section>
@@ -605,13 +698,13 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
         >
           <div className="pc-direct-char-col">
             <div className="pc-direct-char-wrap">
-              {status === 'compose' && <div className="pc-direct-hand-text">{handText}</div>}
+              {mood === 'compose' && <div className="pc-direct-hand-text">{handText}</div>}
               <img
                 className="pc-direct-char-img"
-                src={DIRECT_PUSH_ASSETS.desktop[status]}
+                src={DIRECT_PUSH_ASSETS.desktop[mood]}
                 alt="아리엘 직접 전송"
                 data-testid="direct-char-pc"
-                data-status={status}
+                data-status={mood}
                 draggable={false}
               />
             </div>
@@ -631,6 +724,7 @@ export function DirectTransferPanel({ onBackHome, onTriggerDialogue }: DirectTra
                       type="button"
                       className="icon-btn-frameless"
                       data-testid="direct-pc-back-home-btn"
+                      disabled={sending}
                       aria-label="홈으로"
                       onClick={onBackHome}
                     >

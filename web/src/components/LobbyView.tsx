@@ -1,4 +1,5 @@
 import type { StorageStats } from '../types/api';
+import { isDesktop } from '../desktop/bridge';
 import { Filigree, TransferIcon } from './Decor';
 import { PrivatePill, StorageUsage } from './HeaderBar';
 import { Icon, type IconName } from './Icon';
@@ -8,6 +9,8 @@ interface LobbyViewProps {
   bundleCount: number;
   pendingCount: number;
   storage: StorageStats | null;
+  /** Desktop app: a new version can be installed. */
+  updateAvailable?: boolean;
   onNavigate: (view: Exclude<ActiveView, 'lobby'>) => void;
 }
 
@@ -31,12 +34,14 @@ function PcTileGlow({ color }: { color: string }) {
 function PcRectButton({
   testId,
   icon,
+  iconStrokeWidth,
   caption,
   title,
   onClick,
 }: {
   testId: string;
   icon: IconName;
+  iconStrokeWidth?: number;
   caption: string;
   title: string;
   onClick: () => void;
@@ -45,7 +50,7 @@ function PcRectButton({
     <button type="button" className="pc-rect-btn" data-testid={testId} onClick={onClick}>
       <Filigree stroke={RECT_FILIGREE} />
       <span className="pc-rect-icon-card">
-        <Icon name={icon} size={22} />
+        <Icon name={icon} size={22} strokeWidth={iconStrokeWidth} />
       </span>
       <span className="pc-rect-texts">
         <span className="pc-rect-caption">{caption}</span>
@@ -58,6 +63,7 @@ function PcRectButton({
 export function PcLobbyPanel({
   bundleCount,
   pendingCount,
+  updateAvailable = false,
   onNavigate,
 }: Omit<LobbyViewProps, 'storage'>) {
   return (
@@ -107,23 +113,42 @@ export function PcLobbyPanel({
             onClick={() => onNavigate('direct')}
           />
         </div>
-        <div className="pc-rect-btn-wrap">
-          <PcRectButton
-            testId="pc-nav-devices"
-            icon="smartphone"
-            caption="DEVICES"
-            title="기기 관리"
-            onClick={() => onNavigate('devices')}
-          />
-          {pendingCount > 0 && (
-            <span
-              className="badge-rose badge-float pointer-events-none"
-              data-testid="pc-pending-badge"
-            >
-              {pendingCount}
-            </span>
-          )}
-        </div>
+        {isDesktop ? (
+          <div className="pc-rect-btn-wrap">
+            <PcRectButton
+              testId="pc-nav-settings"
+              icon="settings"
+              caption="SETTINGS"
+              title="설정"
+              onClick={() => onNavigate('settings')}
+            />
+            {updateAvailable && (
+              <span
+                className="desk-update-dot"
+                aria-label="새 업데이트 있음"
+                data-testid="pc-update-dot"
+              />
+            )}
+          </div>
+        ) : (
+          <div className="pc-rect-btn-wrap">
+            <PcRectButton
+              testId="pc-nav-devices"
+              icon="smartphone"
+              caption="DEVICES"
+              title="기기 관리"
+              onClick={() => onNavigate('devices')}
+            />
+            {pendingCount > 0 && (
+              <span
+                className="badge-rose badge-float pointer-events-none"
+                data-testid="pc-pending-badge"
+              >
+                {pendingCount}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -173,6 +198,16 @@ export function MobileLobbyTop({
             {bundleCount}
           </span>
         </div>
+      </div>
+      <div className="mobile-secondary-row">
+        <PcRectButton
+          testId="mobile-nav-direct"
+          icon="send"
+          iconStrokeWidth={1.8}
+          caption="DIRECT"
+          title="직접 전송"
+          onClick={() => onNavigate('direct')}
+        />
       </div>
     </div>
   );

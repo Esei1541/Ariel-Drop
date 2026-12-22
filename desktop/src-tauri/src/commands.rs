@@ -1,0 +1,381 @@
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::SystemTime,
+};
+
+use ariel_core::{sanitize_name, ArielError, DownloadItem, DownloadTarget, Engine, Result, UploadFile};
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{ipc::Invoke, AppHandle, Manager, State, WebviewWindow, Wry};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
+
+use crate::{
+    clipboard::{self, ClipboardContent},
+    system, window,
+};
+
+/// Left behind by an update so that the new version opens its window.
+pub const UPDATED_MARK: &str = "updated";
+
+type App<'a> = State<'a, Arc<Engine>>;
+
+/// Files the user picked, dropped or pasted. Pages only learn an id, a name and a size, never a path,
+/// and can only send what is listed here.
+#[derive(Default)]
+pub struct PickedFiles {
+    last: AtomicU64,
+    files: Mutex<HashMap<String, Entry>>,
+}
+
+struct Entry {
+    file: UploadFile,
+    /// A pasted picture that the app wrote itself, to be deleted once the page lets go of it.
+    ephemeral: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFile {
+    id: String,
+    name: String,
+    mime_type: String,
+    size: u64,
+}
+
+impl PickedFiles {
+    pub fn get(&self, id: &str) -> Option<UploadFile> {
+        self.files.lock().unwrap().get(id).map(|entry| entry.file.clone())
+    }
+
+    fn list(&self, files: &mut HashMap<String, Entry>, file: UploadFile, ephemeral: bool) -> PickedFile {
+        let id = (self.last.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let listed = PickedFile {
+            id: id.clone(),
+            name: file.name.clone(),
+            mime_type: file.mime_type.clone(),
+            size: file.size,
+        };
+        files.insert(id, Entry { file, ephemeral });
+        listed
+    }
+
+    fn take(&self, ids: &[String]) -> Result<Vec<UploadFile>> {
+        ids.iter()
+            .map(|id| {
+                self.get(id)
+                    .ok_or_else(|| ArielError::local("INVALID_FILE", "선택한 파일을 읽을 수 없습니다"))
+            })
+            .collect()
+    }
+}
+
+/// Lists regular files. Folders and whatever cannot be read are left out.
+pub fn register_files(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<PickedFile> {
+    let picked = app.state::<PickedFiles>();
+    let mut files = picked.files.lock().unwrap();
+    let readable = |path: PathBuf| {
+        let size = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?.len();
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let mime_type = mime_guess::from_path(&path).first_or_octet_stream().essence_str().to_owned();
+        Some(UploadFile { path, name, mime_type, size })
+    };
+    paths.into_iter().filter_map(readable).map(|file| picked.list(&mut files, file, false)).collect()
+}
+
+/// Lists a pasted picture, numbered when another file of the same name is listed.
+fn register_ephemeral_file(app: &AppHandle, mut file: UploadFile) -> PickedFile {
+    let picked = app.state::<PickedFiles>();
+    let mut files = picked.files.lock().unwrap();
+    file.name = clipboard::free_name(&file.name, |name| files.values().any(|entry| entry.file.name == name));
+    picked.list(&mut files, file, true)
+}
+
+pub fn state(app: &AppHandle) -> Value {
+    let mut state = app.try_state::<Arc<Engine>>().map_or(Value::Null, |engine| engine.snapshot());
+    state["launchAtStartup"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    state
+}
+
+fn failed(error: impl std::fmt::Display) -> ArielError {
+    eprintln!("{error}");
+    ArielError::local("SYSTEM_ERROR", "요청을 처리하지 못했습니다")
+}
+
+#[tauri::command]
+fn get_state(app: AppHandle) -> Value {
+    state(&app)
+}
+
+#[tauri::command]
+async fn register(engine: App<'_>, server: Option<String>, name: String) -> Result<()> {
+    engine.register(server.as_deref(), &name).await
+}
+
+#[tauri::command]
+async fn save_server(engine: App<'_>, server: String) -> Result<()> {
+    engine.save_server(&server).await
+}
+
+#[tauri::command]
+async fn refresh(engine: App<'_>) -> Result<()> {
+    engine.refresh().await
+}
+
+#[tauri::command]
+async fn rename(engine: App<'_>, name: String) -> Result<()> {
+    engine.rename(&name).await
+}
+
+#[tauri::command]
+async fn request(engine: App<'_>, method: String, path: String, body: Option<Value>) -> Result<Value> {
+    engine.request(&method, &path, body).await
+}
+
+#[tauri::command]
+async fn pick_files(app: AppHandle) -> Result<Vec<PickedFile>> {
+    let dialog = app.dialog().file();
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files()).await.map_err(failed)?;
+    let paths = picked.into_iter().flatten().filter_map(|file| file.into_path().ok()).collect();
+    Ok(register_files(&app, paths))
+}
+
+fn read_clipboard() -> ClipboardContent {
+    #[cfg(feature = "smoke")]
+    if let Some(content) = crate::smoke::take_clipboard() {
+        return content;
+    }
+    clipboard::read_system_clipboard()
+}
+
+/// Lists the copied files or the captured picture of the clipboard. Nothing when it holds neither.
+#[tauri::command]
+async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
+    let paste = move || -> Result<Vec<PickedFile>> {
+        match read_clipboard() {
+            ClipboardContent::Files(paths) => Ok(register_files(&app, paths)),
+            ClipboardContent::Image { width, height, rgba } => {
+                let dir = app.path().app_local_data_dir().map_err(failed)?.join(clipboard::FOLDER);
+                let now = chrono::Local::now();
+                let file = clipboard::save_clipboard_image(&dir, width, height, &rgba, now).map_err(failed)?;
+                Ok(vec![register_ephemeral_file(&app, file)])
+            }
+            ClipboardContent::Empty => Ok(Vec::new()),
+        }
+    };
+    tauri::async_runtime::spawn_blocking(paste).await.map_err(failed)?
+}
+
+#[tauri::command]
+fn forget_files(picked: State<'_, PickedFiles>, ids: Vec<String>) {
+    let mut files = picked.files.lock().unwrap();
+    for id in ids {
+        if let Some(entry) = files.remove(&id).filter(|entry| entry.ephemeral) {
+            let _ = std::fs::remove_file(&entry.file.path);
+        }
+    }
+}
+
+#[tauri::command]
+async fn upload_bundle(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    job: String,
+    title: String,
+    memo: String,
+    tags: Option<Vec<String>>,
+    files: Vec<String>,
+) -> Result<Value> {
+    let files = picked.take(&files)?;
+    engine.upload_bundle(&job, &title, &memo, &tags.unwrap_or_default(), files).await
+}
+
+#[tauri::command]
+async fn send_direct(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    job: String,
+    target: String,
+    files: Vec<String>,
+) -> Result<Value> {
+    let files = picked.take(&files)?;
+    engine.send_direct(&job, &target, files).await
+}
+
+#[tauri::command]
+fn cancel_job(engine: App<'_>, job: String) {
+    engine.cancel(&job);
+}
+
+/// Asks where to save, for several files for one folder, and starts the download. Returns its id, or
+/// None when the user closed the dialog.
+#[tauri::command]
+async fn download(
+    window: WebviewWindow,
+    engine: App<'_>,
+    bundle: String,
+    files: Vec<DownloadItem>,
+    all: bool,
+) -> Result<Option<String>> {
+    let Some(first) = files.first() else { return Ok(None) };
+    let name = sanitize_name(&first.name);
+    let folder = engine.download_folder();
+    let dialog = window.dialog().file().set_parent(&window).set_directory(&folder);
+    let ask = move || {
+        #[cfg(feature = "smoke")]
+        if let Some(answer) = crate::smoke::next_answer() {
+            return answer.map(|chosen| if all { chosen } else { chosen.join(&name) });
+        }
+        let chosen =
+            if all { dialog.blocking_pick_folder() } else { dialog.set_file_name(name).blocking_save_file() };
+        chosen.and_then(|path| path.into_path().ok())
+    };
+    let asked = SystemTime::now();
+    let Some(path) = tauri::async_runtime::spawn_blocking(ask).await.map_err(failed)? else {
+        return Ok(None);
+    };
+    let target = if all { DownloadTarget::Folder(path) } else { DownloadTarget::file(path, asked) };
+    engine.start_download(&bundle, files, target).map(Some)
+}
+
+#[tauri::command]
+fn cancel_download(engine: App<'_>, id: String) {
+    engine.cancel_download(&id);
+}
+
+/// Opens the folder of a download with its file selected.
+#[tauri::command]
+async fn show_download(engine: App<'_>, id: String) -> Result<()> {
+    let missing = || ArielError::local("FILE_MISSING", "저장한 파일을 찾을 수 없습니다");
+    let file = engine.downloaded_file(&id).ok_or_else(missing)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if file.exists() {
+            return system::show_in_folder(&file).map_err(failed);
+        }
+        let folder = file.parent().filter(|folder| folder.is_dir()).ok_or_else(missing)?;
+        system::open_folder(folder).map_err(failed)
+    })
+    .await
+    .map_err(failed)?
+}
+
+#[tauri::command]
+async fn set_auto_receive(engine: App<'_>, enabled: bool) -> Result<()> {
+    engine.set_auto_receive(enabled).await
+}
+
+#[tauri::command]
+fn set_launch_at_startup(app: AppHandle, enabled: bool) -> Result<()> {
+    let launch = app.autolaunch();
+    let result = if enabled { launch.enable() } else { launch.disable() };
+    window::state_changed(&app);
+    result.map_err(failed)
+}
+
+/// True when the user chose a folder.
+#[tauri::command]
+async fn pick_save_folder(app: AppHandle, engine: App<'_>) -> Result<bool> {
+    let dialog = app.dialog().file();
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await.map_err(failed)?;
+    let Some(folder) = picked.and_then(|folder| folder.into_path().ok()) else { return Ok(false) };
+    engine.set_save_folder(folder);
+    engine.check_pending();
+    Ok(true)
+}
+
+#[tauri::command]
+async fn accept_transfer(engine: App<'_>, id: String) -> Result<u32> {
+    engine.accept(&id).await
+}
+
+#[tauri::command]
+async fn reject_transfer(engine: App<'_>, id: String) -> Result<()> {
+    engine.reject(&id).await
+}
+
+#[tauri::command]
+async fn check_update(engine: App<'_>) -> Result<()> {
+    engine.check_update().await
+}
+
+#[tauri::command]
+async fn download_update(engine: App<'_>) -> Result<()> {
+    engine.download_update().await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, engine: App<'_>) -> Result<()> {
+    let handle = app.clone();
+    engine
+        .install_update(move |release, bytes| {
+            // The updater only checks the signature and swaps the app. The address is never used.
+            let manifest = json!({
+                "version": release.version,
+                "platforms": {
+                    system::UPDATE_TARGET: { "url": "https://localhost/", "signature": release.signature },
+                },
+            });
+            let text = |error: tauri_plugin_updater::Error| error.to_string();
+            let updater = handle.updater_builder().target(system::UPDATE_TARGET).build().map_err(text)?;
+            let update = updater.restore_update(manifest).map_err(text)?.ok_or("not a newer version")?;
+            let mark =
+                handle.path().app_local_data_dir().map_err(|error| error.to_string())?.join(UPDATED_MARK);
+            std::fs::write(&mark, []).map_err(|error| error.to_string())?;
+            // On Windows this starts the installer and ends the app.
+            let installed = update.install(bytes).map_err(text);
+            if installed.is_err() {
+                let _ = std::fs::remove_file(mark);
+            }
+            installed
+        })
+        .await?;
+    app.restart()
+}
+
+pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        get_state,
+        register,
+        save_server,
+        refresh,
+        rename,
+        request,
+        pick_files,
+        paste_files,
+        forget_files,
+        upload_bundle,
+        send_direct,
+        cancel_job,
+        download,
+        cancel_download,
+        show_download,
+        set_auto_receive,
+        set_launch_at_startup,
+        pick_save_folder,
+        accept_transfer,
+        reject_transfer,
+        check_update,
+        download_update,
+        install_update,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_report,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_drop,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_clipboard,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_answer,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_close,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_window,
+    ]
+}

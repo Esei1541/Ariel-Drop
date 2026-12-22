@@ -1,0 +1,858 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Handler = (args: Record<string, unknown>) => unknown;
+
+/** Stands in for the desktop app around the page. It has to exist before the page code loads. */
+const app = vi.hoisted(() => {
+  const callbacks = new Map<number, (event: unknown) => void>();
+  const listeners = new Map<string, number[]>();
+  const commands: Record<string, Handler> = {};
+  const calls: [string, Record<string, unknown>][] = [];
+  let last = 0;
+  Object.assign(globalThis.window, {
+    __TAURI_EVENT_PLUGIN_INTERNALS__: {
+      unregisterListener: (event: string, id: number) =>
+        listeners.set(event, (listeners.get(event) ?? []).filter((item) => item !== id)),
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback: (callback: (event: unknown) => void) => {
+        last += 1;
+        callbacks.set(last, callback);
+        return last;
+      },
+      unregisterCallback: (id: number) => callbacks.delete(id),
+      convertFileSrc: (path: string) => `ariel://localhost/${encodeURIComponent(path)}`,
+      invoke: async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === 'plugin:event|listen') {
+          const event = args.event as string;
+          listeners.set(event, [...(listeners.get(event) ?? []), args.handler as number]);
+          return args.handler;
+        }
+        if (command.startsWith('plugin:')) return null;
+        calls.push([command, args]);
+        return commands[command]?.(args) ?? null;
+      },
+    },
+  });
+  return {
+    commands,
+    calls,
+    emit: (event: string, payload: unknown) =>
+      [...(listeners.get(event) ?? [])].forEach((id) => callbacks.get(id)?.({ event, id, payload })),
+  };
+});
+
+import { App } from '../src/App';
+import {
+  isChoosingPlace,
+  type DesktopDownload,
+  type DesktopState,
+} from '../src/desktop/bridge';
+import type { DirectTransferDto } from '../src/types/api';
+
+const IDLE = { phase: 'idle', release: null, moved: 0, total: 0, error: null } as const;
+
+function makeState(changes: Partial<DesktopState> = {}): DesktopState {
+  return {
+    appVersion: '1.0.0',
+    serverUrl: 'https://drop.example.com:10000',
+    status: 'APPROVED',
+    online: true,
+    deviceName: 'MacBook Pro',
+    osName: 'macOS 26',
+    fingerprint: 'abcd'.repeat(16),
+    autoReceive: false,
+    syncingAutoReceive: false,
+    saveFolder: 'Downloads / ArielDrop',
+    settingsError: null,
+    launchAtStartup: false,
+    pending: [],
+    pendingKnown: true,
+    receiving: null,
+    update: IDLE,
+    downloads: [],
+    ...changes,
+  };
+}
+
+function makeDownload(changes: Partial<DesktopDownload> = {}): DesktopDownload {
+  return {
+    id: 'd1',
+    bundleId: 'b1',
+    kind: 'file',
+    source: '/api/v1/files/f1/download',
+    name: '내 사진.png',
+    fileCount: 1,
+    running: true,
+    moved: 0,
+    total: 3,
+    savedCount: 0,
+    failedCount: 0,
+    location: null,
+    error: null,
+    ...changes,
+  };
+}
+
+function makeTransfer(id: string): DirectTransferDto {
+  return {
+    id,
+    senderDeviceId: null,
+    senderName: `보낸 기기 ${id}`,
+    targetDeviceId: 'me',
+    targetDeviceName: null,
+    status: 'PENDING',
+    totalSize: 3,
+    fileCount: 1,
+    createdAt: 1,
+    expiresAt: 2,
+    files: [
+      {
+        id: `file-${id}`,
+        transferId: id,
+        originalName: `${id}.txt`,
+        mimeType: 'text/plain',
+        size: 3,
+        sha256: '',
+        hasThumbnail: false,
+        width: null,
+        height: null,
+        sortOrder: 0,
+        createdAt: 1,
+        downloadUrl: '',
+        thumbnailUrl: null,
+      },
+    ],
+  };
+}
+
+const FILE = {
+  id: 'f1',
+  bundleId: 'b1',
+  originalName: '사진.png',
+  mimeType: 'image/png',
+  size: 3,
+  sha256: '',
+  hasThumbnail: true,
+  width: 1,
+  height: 1,
+  sortOrder: 0,
+  createdAt: 1,
+  downloadUrl: '/api/v1/files/f1/download',
+  thumbnailUrl: '/api/v1/files/f1/thumb',
+  previewUrl: '/api/v1/files/f1/preview',
+};
+const BUNDLE = {
+  id: 'b1',
+  title: '여행',
+  memo: null,
+  totalSize: 3,
+  fileCount: 1,
+  createdAt: 1,
+  uploadedByDeviceId: null,
+  bookmarked: false,
+  tags: ['바다'],
+  archiveUrl: '/api/v1/bundles/b1/archive',
+  files: [FILE],
+};
+const STORAGE = {
+  usedBytes: 3,
+  maxBytes: 100,
+  availableBytes: 97,
+  bundleCount: 1,
+  fileCount: 1,
+  bookmarkedBytes: 0,
+  bookmarkedBundleCount: 0,
+};
+
+const called = (command: string) =>
+  app.calls.filter(([name]) => name === command).map(([, args]) => args);
+
+async function open(state: DesktopState) {
+  // A dialog of the test before may count for a moment longer.
+  await waitFor(() => expect(isChoosingPlace()).toBe(false));
+  app.commands.get_state = () => state;
+  render(<App />);
+  await act(async () => {});
+}
+const emit = (event: string, payload: unknown) => act(async () => app.emit(event, payload));
+const click = (element: HTMLElement) =>
+  act(async () => {
+    fireEvent.click(element);
+  });
+
+beforeEach(() => {
+  window.history.replaceState({}, '', '/');
+  app.calls.length = 0;
+  for (const name of Object.keys(app.commands)) delete app.commands[name];
+  app.commands.request = ({ path }) => {
+    if (String(path).startsWith('/api/v1/bundles')) {
+      return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
+    }
+    if (String(path).startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
+    if (String(path).includes('targets')) {
+      return {
+        items: [
+          { id: 'tab', name: 'Tab', model: null, directReceiveEnabled: true, hasFcmToken: true, lastUsedAt: 1 },
+        ],
+      };
+    }
+    return STORAGE;
+  };
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('desktop app lobby', () => {
+  it('replaces device management with settings and shows the connection state', async () => {
+    await open(makeState());
+    expect(screen.getByTestId('desk-status-pill')).toHaveTextContent('연결됨');
+    expect(screen.queryByTestId('pc-nav-devices')).toBeNull();
+    expect(screen.queryByTestId('pc-update-dot')).toBeNull();
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('3 B / 100 B');
+    expect(called('request').some(({ path }) => String(path).includes('admin'))).toBe(false);
+
+    const release = { version: '1.1.0', changelog: null, size: 5 };
+    await emit('state', makeState({ online: false, update: { ...IDLE, release } }));
+    expect(screen.getByTestId('desk-status-pill')).toHaveTextContent('미연결');
+    expect(screen.getByTestId('pc-update-dot')).toBeInTheDocument();
+  });
+
+  it('asks the server for nothing until the device is approved', async () => {
+    await open(makeState({ status: 'PENDING' }));
+    expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
+    expect(called('request')).toEqual([]);
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-upload'));
+    expect(screen.getByTestId('desk-unapproved-card')).toHaveTextContent('기기 승인이 필요합니다');
+
+    await emit('state', makeState());
+    expect(screen.queryByTestId('desk-unapproved-card')).toBeNull();
+    expect(called('request').length).toBeGreaterThan(0);
+
+    await emit('state', makeState({ status: 'REVOKED' }));
+    expect(screen.getByTestId('desk-connection-panel')).toHaveTextContent('차단된 기기입니다');
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('용량 확인 중');
+  });
+});
+
+describe('desktop app connection', () => {
+  it('registers with the typed address on the first run and shows why it failed', async () => {
+    await open(makeState({ status: 'UNREGISTERED', serverUrl: '', fingerprint: null }));
+    fireEvent.change(screen.getByLabelText('서버 주소'), { target: { value: 'drop.example.com' } });
+    fireEvent.change(screen.getByLabelText('기기 이름'), { target: { value: '거실 맥' } });
+    app.commands.register = () =>
+      Promise.reject({ status: 0, code: 'INVALID_URL', message: 'https:// 주소를 입력하세요' });
+    await click(screen.getByText('기기 등록'));
+    expect(called('register')).toEqual([{ server: 'drop.example.com', name: '거실 맥' }]);
+    expect(screen.getByRole('alert')).toHaveTextContent('https:// 주소를 입력하세요');
+  });
+
+  it('follows the address when the app finds the server on another port', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('desk-status-pill'));
+    await click(screen.getByText('고급 설정 (서버 주소)'));
+    expect(screen.getByLabelText('서버 주소')).toHaveValue('https://drop.example.com:10000');
+    await emit('state', makeState({ serverUrl: 'https://drop.example.com:8443' }));
+    expect(screen.getByLabelText('서버 주소')).toHaveValue('https://drop.example.com:8443');
+  });
+});
+
+describe('desktop app files', () => {
+  it('uploads dropped files by id, cancels, and lets go of them', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    await emit('files-dropped', [
+      { id: '7', name: '사진.png', mimeType: 'image/png', size: 60 },
+      { id: '8', name: '문서.pdf', mimeType: 'application/pdf', size: 10 },
+    ]);
+    expect(screen.getByAltText('사진.png')).toHaveAttribute('src', 'ariel://localhost/local%2F7');
+
+    let fail: (error: unknown) => void = () => {};
+    app.commands.upload_bundle = () => new Promise((_, reject) => (fail = reject));
+    fireEvent.change(screen.getByTestId('upload-tag-input'), { target: { value: '바다,여름,' } });
+    await click(screen.getByTestId('upload-submit-btn'));
+    const [upload] = called('upload_bundle');
+    expect(upload).toMatchObject({
+      title: '',
+      memo: '',
+      tags: ['바다', '여름'],
+      files: ['7', '8'],
+    });
+    await emit('job-progress', { job: upload!.job, moved: 35, total: 70 });
+    expect(screen.getByTestId('upload-progress-bar')).toHaveAttribute('aria-valuenow', '50');
+    await click(screen.getByTestId('upload-cancel-btn'));
+    expect(called('cancel_job')).toEqual([{ job: upload!.job }]);
+    await act(async () => fail({ status: 0, code: 'UPLOAD_ABORTED', message: '취소했습니다' }));
+    expect(screen.getByTestId('upload-submit-btn')).toBeEnabled();
+
+    await click(screen.getByTestId('upload-clear-btn'));
+    expect(called('forget_files').flatMap(({ ids }) => ids)).toEqual(['7', '8']);
+  });
+
+  it('sends bookmarks, searches and deletions through the app with their body as a value', async () => {
+    let deleted = false;
+    app.commands.request = ({ method, path, body }) => {
+      const url = String(path);
+      if (url === '/api/v1/bundles/b1/bookmark') {
+        const { bookmarked } = body as { bookmarked: boolean };
+        return { bundle: { ...BUNDLE, bookmarked }, storage: STORAGE };
+      }
+      if (method === 'POST') {
+        deleted = true;
+        return { deletedIds: ['b1'], deletedCount: 1, storage: { ...STORAGE, bundleCount: 0 } };
+      }
+      if (url.startsWith('/api/v1/bundles')) {
+        const items = deleted ? [] : [BUNDLE];
+        return { items, total: items.length, limit: 50, offset: 0 };
+      }
+      if (url.startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
+      return { ...STORAGE, bundleCount: deleted ? 0 : 1 };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const listing = called('request').find(({ path }) => String(path).startsWith('/api/v1/bundles'));
+    expect(listing).toEqual({ method: 'GET', path: '/api/v1/bundles?limit=50&offset=0' });
+
+    await click(screen.getByTestId('bundle-bookmark-btn-b1'));
+    expect(called('request')).toContainEqual({
+      method: 'PATCH',
+      path: '/api/v1/bundles/b1/bookmark',
+      body: { bookmarked: true },
+    });
+    expect(screen.getByTestId('bundle-bookmark-btn-b1')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: '여행' } });
+    await waitFor(() => {
+      const path = String(called('request').at(-1)?.path);
+      const query = new URL(path, 'http://localhost').searchParams;
+      expect([query.get('q'), query.get('category')]).toEqual(['여행', 'all']);
+    });
+
+    await click(screen.getByTestId('bulk-delete-mode-btn'));
+    await click(screen.getByTestId('bundle-card-b1'));
+    await click(screen.getByTestId('bulk-delete-confirm-btn'));
+    expect(called('request')).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/bundles/batch-delete',
+      body: { ids: ['b1'] },
+    });
+    expect(screen.getByTestId('download-empty')).toHaveTextContent('저장된 파일 묶음이 없어요');
+  });
+
+  it('opens the system picker of the app', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-direct'));
+    app.commands.pick_files = () => [{ id: '9', name: 'a.zip', mimeType: 'application/zip', size: 5 }];
+    await click(screen.getByTestId('direct-pick-files-btn'));
+    await waitFor(() => expect(screen.getByText('a.zip')).toBeInTheDocument());
+    await click(screen.getByTestId('direct-next-step-btn'));
+    await click(screen.getByTestId('direct-send-btn'));
+    expect(called('send_direct')).toMatchObject([{ target: 'tab', files: ['9'] }]);
+  });
+
+  it('asks for the place of every download and waits for the app to start it', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    expect(screen.getByAltText('사진.png')).toHaveAttribute(
+      'src',
+      'ariel://localhost/api%2Fv1%2Ffiles%2Ff1%2Fthumb',
+    );
+    const line = screen.getByTestId('pc-speech-bubble').textContent;
+    await click(screen.getByTestId('file-download-link-f1'));
+    await click(screen.getByTestId('bundle-zip-link-b1'));
+    await click(screen.getByTestId('bundle-save-all-btn-b1'));
+    const file = { path: FILE.downloadUrl, name: '사진.png', size: 3 };
+    expect(called('download')).toEqual([
+      { bundle: 'b1', files: [file], all: false },
+      {
+        bundle: 'b1',
+        files: [{ path: BUNDLE.archiveUrl, name: '여행.zip', size: null }],
+        all: false,
+      },
+      { bundle: 'b1', files: [file], all: true },
+    ]);
+    // Closing the dialog is no download to talk about.
+    expect(screen.getByTestId('pc-speech-bubble').textContent).toBe(line);
+    app.commands.download = () =>
+      Promise.reject({ status: 0, code: 'SYSTEM_ERROR', message: '요청을 처리하지 못했습니다' });
+    await click(screen.getByTestId('bundle-save-all-btn-b1'));
+    expect(screen.getByRole('alert')).toHaveTextContent('요청을 처리하지 못했습니다');
+  });
+
+  it('shows how a download goes on its bundle, also after leaving the screen', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const card = () => within(screen.getByTestId('bundle-card-b1'));
+    await emit('state', makeState({ downloads: [makeDownload({ moved: 1.26, total: 3 })] }));
+    expect(card().getByText('내 사진.png')).toBeInTheDocument();
+    expect(card().getByText('42%')).toBeInTheDocument();
+    expect(screen.getByText('내 사진.png 다운로드를 시작했어요.')).toBeInTheDocument();
+    await click(card().getByText('취소'));
+    expect(called('cancel_download')).toEqual([{ id: 'd1' }]);
+
+    await click(screen.getByTestId('panel-back-home-btn'));
+    const location = 'Downloads / ArielDrop / 내 사진.png';
+    const saved = makeDownload({ running: false, moved: 3, savedCount: 1, location });
+    await emit('state', makeState({ downloads: [saved] }));
+    expect(screen.getByText('내 사진.png 저장했어요.')).toBeInTheDocument();
+    await click(screen.getByTestId('pc-nav-download'));
+    expect(card().getByText(location)).toBeInTheDocument();
+    await click(card().getByText('폴더 열기'));
+    expect(called('show_download')).toEqual([{ id: 'd1' }]);
+    app.commands.show_download = () =>
+      Promise.reject({ status: 0, code: 'FILE_MISSING', message: '저장한 파일을 찾을 수 없습니다' });
+    await click(card().getByText('폴더 열기'));
+    expect(card().getByRole('alert')).toHaveTextContent('저장한 파일을 찾을 수 없습니다');
+    expect(card().getByText(location)).toBeInTheDocument();
+    app.commands.show_download = () => null;
+    await click(card().getByText('폴더 열기'));
+    expect(card().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('tells apart ZIP, several files, failures and bundles that left the list', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const zip = makeDownload({ kind: 'zip', name: '여행.zip', moved: 2048, total: 0 });
+    await emit('state', makeState({ downloads: [zip] }));
+    expect(screen.getByText('2.0 KB')).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: '여행.zip 다운로드 진행률' })).not.toHaveAttribute('aria-valuenow');
+
+    const partly = makeDownload({
+      id: 'd2',
+      bundleId: 'gone',
+      kind: 'all',
+      fileCount: 3,
+      running: false,
+      savedCount: 2,
+      failedCount: 1,
+      location: 'D: / 받은 것',
+      error: '대상을 찾을 수 없습니다 (404)',
+    });
+    await emit('state', makeState({ downloads: [partly] }));
+    expect(screen.getByText('D: / 받은 것')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('파일 1개대상을 찾을 수 없습니다 (404)');
+    expect(screen.getByText('2개의 파일을 저장했어요.')).toBeInTheDocument();
+  });
+
+  it('shows the download of the picture that is open in the preview', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('file-preview-btn-f1'));
+    await click(screen.getByTestId('lightbox-download-link'));
+    expect(called('download')).toHaveLength(1);
+    const preview = () => within(screen.getByTestId('lightbox-download-link').parentElement!);
+    const zip = makeDownload({ id: 'z', kind: 'zip', name: '여행.zip', source: 'archive' });
+    await emit('state', makeState({ downloads: [zip, makeDownload()] }));
+    expect(preview().getByText('내 사진.png')).toBeInTheDocument();
+    expect(preview().queryByText('여행.zip')).not.toBeInTheDocument();
+  });
+
+  it('stays on the downloads when the window gets its focus back from the dialog', async () => {
+    const waiting = makeState({ pending: [makeTransfer('a')] });
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await emit('state', waiting);
+    let choose: (id: string | null) => void = () => {};
+    app.commands.download = () => new Promise((resolve) => (choose = resolve));
+    await click(screen.getByTestId('file-download-link-f1'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
+    await act(async () => choose('d1'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
+  });
+});
+
+describe('desktop app receiving', () => {
+  it('offers waiting transfers one after another, oldest first', async () => {
+    const [first, second] = [makeTransfer('a'), makeTransfer('b')];
+    await open(makeState({ pendingKnown: false }));
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
+    await emit('state', makeState({ pending: [first, second] }));
+    const panel = screen.getByTestId('desk-receive-panel');
+    expect(panel).toHaveTextContent('보낸 기기 a');
+
+    app.commands.accept_transfer = () => {
+      // The app drops the transfer from its list before the command returns.
+      app.emit('state', makeState({ pending: [second] }));
+      return 1;
+    };
+    await click(within(panel).getByText('수신하기'));
+    expect(called('accept_transfer')).toEqual([{ id: 'a' }]);
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('보낸 기기 b');
+
+    app.commands.reject_transfer = () => {
+      app.emit('state', makeState());
+      return null;
+    };
+    await click(screen.getByText('거절'));
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-speech-bubble')).toHaveTextContent('거절하고 서버 임시 파일도');
+  });
+
+  it('opens the transfer of a clicked notification, or says it is gone', async () => {
+    await open(makeState({ pendingKnown: false }));
+    await emit('window-opened', 'a');
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('불러오는 중이에요');
+    await emit('state', makeState({ pending: [makeTransfer('b')] }));
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('찾을 수 없어요');
+  });
+
+  it('keeps picked files on the screen and answers the notification after them', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
+    await emit('state', makeState({ pending: [makeTransfer('a')] }));
+    await emit('window-opened', null);
+    await emit('window-opened', 'a');
+    expect(screen.getByText('a.pdf')).toBeInTheDocument();
+    expect(called('forget_files')).toEqual([]);
+    await click(screen.getByTestId('upload-clear-btn'));
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('보낸 기기 a');
+  });
+
+  it('brings up a missed transfer once when the window is focused again', async () => {
+    await open(makeState());
+    await emit('state', makeState({ pending: [makeTransfer('a')] }));
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
+    await emit('window-focused', null);
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('보낸 기기 a');
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
+
+    await click(screen.getByTestId('pc-nav-upload'));
+    await emit('state', makeState({ pending: [makeTransfer('a'), makeTransfer('b')] }));
+    await emit('window-focused', null);
+    expect(screen.queryByTestId('desk-receive-panel')).not.toBeInTheDocument();
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-download'));
+    await emit('window-focused', null);
+    expect(screen.getByTestId('desk-receive-panel')).toBeInTheDocument();
+  });
+
+  it('opens the clicked transfer although the window gets the focus right after', async () => {
+    await open(makeState());
+    await emit('state', makeState({ pending: [makeTransfer('a'), makeTransfer('b')] }));
+    await act(async () => {
+      app.emit('window-opened', 'b');
+      app.emit('window-focused', null);
+    });
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('보낸 기기 b');
+  });
+
+  it('answers a clicked notification once a direct transfer was sent', async () => {
+    let finish = () => {};
+    app.commands.send_direct = () => new Promise((resolve) => (finish = () => resolve({})));
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-direct'));
+    await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
+    await click(screen.getByTestId('direct-next-step-btn'));
+    await click(screen.getByTestId('direct-send-btn'));
+    await emit('state', makeState({ pending: [makeTransfer('a')] }));
+    await emit('window-opened', 'a');
+    expect(screen.queryByTestId('desk-receive-panel')).not.toBeInTheDocument();
+    await act(async () => finish());
+    expect(screen.getByTestId('desk-receive-panel')).toHaveTextContent('보낸 기기 a');
+  });
+});
+
+/** Presses a key and tells whether the page took the press over. */
+async function keyDown(init: KeyboardEventInit, target: EventTarget = document.body) {
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+/** Pastes from a menu and tells whether the page took the paste over. */
+async function pasteEvent(target: EventTarget = window, text = '') {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { items: [], files: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+  });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+const CTRL_V = { key: 'v', ctrlKey: true };
+
+describe('desktop app clipboard', () => {
+  const picked = (id: string, name: string) => ({ id, name, mimeType: 'image/png', size: 5 });
+
+  it('adds what the app reads from the clipboard on Ctrl+V, Command+V and the paste menu', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let count = 0;
+    app.commands.paste_files = () => {
+      count += 1;
+      return [picked(`p${count}`, `캡처 ${count}.png`)];
+    };
+
+    expect(await keyDown(CTRL_V)).toBe(true);
+    expect(screen.getByAltText('캡처 1.png')).toHaveAttribute('src', 'ariel://localhost/local%2Fp1');
+    expect(await keyDown({ key: 'V', metaKey: true })).toBe(true);
+    expect(screen.getByAltText('캡처 2.png')).toBeInTheDocument();
+
+    expect(await keyDown({ ...CTRL_V, shiftKey: true })).toBe(false);
+    expect(await keyDown({ ...CTRL_V, altKey: true })).toBe(false);
+    expect(await keyDown({ key: 'v' })).toBe(false);
+    expect(await keyDown({ key: 'c', ctrlKey: true })).toBe(false);
+    expect(called('paste_files')).toHaveLength(2);
+
+    expect(await pasteEvent()).toBe(true);
+    expect(called('paste_files')).toHaveLength(3);
+    expect(screen.getByAltText('캡처 3.png')).toBeInTheDocument();
+
+    app.commands.upload_bundle = () => new Promise(() => {});
+    await click(screen.getByTestId('upload-submit-btn'));
+    expect(called('upload_bundle')).toMatchObject([{ files: ['p1', 'p2', 'p3'] }]);
+  });
+
+  it('leaves text pasted into the fields alone and asks the app only when the clipboard has no text', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    const title = screen.getByTestId('upload-title-input');
+    title.focus();
+
+    expect(await keyDown(CTRL_V, title)).toBe(false);
+    expect(await pasteEvent(title, '붙여넣은 글')).toBe(false);
+    expect(called('paste_files')).toEqual([]);
+
+    expect(await pasteEvent(title)).toBe(true);
+    expect(called('paste_files')).toHaveLength(1);
+    expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
+  });
+
+  it('asks once for a repeated key and ignores empty and failed answers quietly', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let answer: (files: unknown) => void = () => {};
+    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+
+    await keyDown(CTRL_V);
+    await keyDown(CTRL_V);
+    await keyDown(CTRL_V);
+    expect(called('paste_files')).toHaveLength(1);
+    await act(async () => answer([]));
+    expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
+
+    app.commands.paste_files = () =>
+      Promise.reject({ status: 0, code: 'CLIPBOARD', message: '클립보드를 읽지 못했습니다' });
+    await keyDown(CTRL_V);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
+
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    await keyDown(CTRL_V);
+    expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
+
+    // Korean IME delivers key 'ㅍ' with code 'KeyV' for Ctrl+V.
+    app.commands.paste_files = () => [picked('p2', '한글IME.png')];
+    expect(await keyDown({ key: 'ㅍ', code: 'KeyV', ctrlKey: true })).toBe(true);
+    expect(screen.getByAltText('한글IME.png')).toBeInTheDocument();
+  });
+
+  it('does not paste while uploading and lets go of files that arrive after leaving the screen', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    let answer: (files: unknown) => void = () => {};
+    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+    await keyDown(CTRL_V);
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await act(async () => answer([picked('late', '늦은 캡처.png')]));
+    expect(called('forget_files').flatMap(({ ids }) => ids as string[])).toContain('late');
+
+    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    await click(screen.getByTestId('pc-nav-upload'));
+    await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
+    app.commands.upload_bundle = () => new Promise(() => {});
+    await click(screen.getByTestId('upload-submit-btn'));
+    const before = called('paste_files').length;
+    expect(await keyDown(CTRL_V)).toBe(false);
+    expect(await pasteEvent()).toBe(false);
+    expect(called('paste_files')).toHaveLength(before);
+  });
+});
+
+describe('desktop app coming back online', () => {
+  const TOTAL = 130;
+  const bundle = (index: number) => ({
+    ...BUNDLE,
+    id: `b${index}`,
+    title: `묶음 ${index}`,
+    files: [{ ...FILE, id: `f${index}`, bundleId: `b${index}` }],
+  });
+  const storageRequests = () =>
+    called('request').filter(({ path }) => path === '/api/v1/storage').length;
+  const bundleRequests = () =>
+    called('request')
+      .filter(({ path }) => String(path).startsWith('/api/v1/bundles'))
+      .map(({ path }) => {
+        const query = new URL(String(path), 'http://localhost').searchParams;
+        return { limit: Number(query.get('limit')), offset: Number(query.get('offset')) };
+      });
+
+  it('reloads the storage and every page the list was unfolded to, without duplicates', async () => {
+    let shifted = false;
+    app.commands.request = ({ path }) => {
+      const url = new URL(String(path), 'http://localhost');
+      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      const limit = Number(url.searchParams.get('limit'));
+      const offset = Number(url.searchParams.get('offset'));
+      // A bundle added in between moves the later pages by one.
+      const start = shifted && offset > 0 ? offset - 1 : offset;
+      const count = Math.max(0, Math.min(limit, TOTAL - start));
+      return {
+        items: Array.from({ length: count }, (_, index) => bundle(start + index)),
+        total: TOTAL,
+        limit,
+        offset,
+      };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('download-load-more-btn'));
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(100);
+
+    await emit('state', makeState({ online: false }));
+    const storageBefore = storageRequests();
+    app.calls.length = 0;
+    expect(bundleRequests()).toEqual([]);
+
+    shifted = true;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([
+      { limit: 50, offset: 0 },
+      { limit: 50, offset: 50 },
+      { limit: 50, offset: 100 },
+    ]);
+    expect(storageRequests()).toBe(1);
+    expect(storageBefore).toBeGreaterThan(0);
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(TOTAL);
+    expect(screen.queryByTestId('download-load-more-btn')).not.toBeInTheDocument();
+
+    // Staying online asks for nothing more.
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true, deviceName: '새 이름' }));
+    expect(called('request')).toEqual([]);
+  });
+
+  it('reloads only the first page of a list that was not unfolded', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await emit('state', makeState({ online: false }));
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([{ limit: 50, offset: 0 }]);
+    expect(storageRequests()).toBe(1);
+  });
+
+  it('refreshes only the storage on another screen, and the list too after it failed', async () => {
+    let used = 3;
+    let failing = false;
+    app.commands.request = ({ path }) => {
+      if (String(path).startsWith('/api/v1/bundles')) {
+        if (failing) return Promise.reject({ status: 0, code: 'OFFLINE', message: '연결 실패' });
+        return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
+      }
+      return { ...STORAGE, usedBytes: used };
+    };
+    await open(makeState());
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('3 B / 100 B');
+
+    await emit('state', makeState({ online: false }));
+    app.calls.length = 0;
+    used = 50;
+    await emit('state', makeState({ online: true }));
+    expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('50 B / 100 B');
+    expect(bundleRequests()).toEqual([]);
+
+    failing = true;
+    await emit('state', makeState({ online: false }));
+    await click(screen.getByTestId('pc-nav-upload'));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await emit('state', makeState({ online: false }));
+    failing = false;
+    app.calls.length = 0;
+    await emit('state', makeState({ online: true }));
+    expect(bundleRequests()).toEqual([{ limit: 50, offset: 0 }]);
+  });
+
+  it('asks nothing while the device is not approved', async () => {
+    await open(makeState({ status: 'PENDING', online: false }));
+    await emit('state', makeState({ status: 'PENDING', online: true }));
+    expect(called('request')).toEqual([]);
+  });
+
+  it('keeps the load-more button usable when online recovery overlaps with loading more', async () => {
+    let finishLoadMore: (value: unknown) => void = () => {};
+    let loadMoreCalls = 0;
+    app.commands.request = ({ path }) => {
+      const url = new URL(String(path), 'http://localhost');
+      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      const limit = Number(url.searchParams.get('limit'));
+      const offset = Number(url.searchParams.get('offset'));
+      if (offset === 50 && loadMoreCalls === 0) {
+        loadMoreCalls += 1;
+        return new Promise((resolve) => {
+          finishLoadMore = resolve;
+        });
+      }
+      const count = Math.max(0, Math.min(limit, TOTAL - offset));
+      return {
+        items: Array.from({ length: count }, (_, index) => bundle(offset + index)),
+        total: TOTAL,
+        limit,
+        offset,
+      };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const loadMoreBtn = screen.getByTestId('download-load-more-btn');
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => expect(loadMoreBtn).toBeDisabled());
+
+    await emit('state', makeState({ online: false }));
+    await emit('state', makeState({ online: true }));
+    expect(screen.getByTestId('download-load-more-btn')).toBeEnabled();
+
+    // Settling the stale load-more response must not lock or overwrite the recovered list.
+    await act(async () => {
+      finishLoadMore({ items: [], total: TOTAL, limit: 50, offset: 50 });
+    });
+    expect(screen.getByTestId('download-load-more-btn')).toBeEnabled();
+    await click(screen.getByTestId('download-load-more-btn'));
+    expect(screen.getAllByTestId(/^bundle-card-/)).toHaveLength(100);
+  });
+});
+
+describe('desktop app settings', () => {
+  it('switches automatic receiving and walks through an update', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-settings'));
+    await click(screen.getByRole('switch', { name: '직접 전송 자동 수신' }));
+    await click(screen.getByRole('switch', { name: '시스템 시작 시 실행' }));
+    expect(called('set_auto_receive')).toEqual([{ enabled: true }]);
+    expect(called('set_launch_at_startup')).toEqual([{ enabled: true }]);
+
+    const release = { version: '1.1.0', changelog: '개선', size: 100 };
+    await emit('state', makeState({ update: { ...IDLE, release } }));
+    await click(screen.getByText('지금 업데이트'));
+    expect(called('download_update')).toHaveLength(1);
+    const loading = { ...IDLE, release, phase: 'downloading', moved: 42, total: 100 } as const;
+    await emit('state', makeState({ update: loading }));
+    expect(screen.getByTestId('desk-update-card')).toHaveTextContent('다운로드 중 42%');
+    await click(screen.getByText('다운로드 취소'));
+    expect(called('cancel_job')).toEqual([{ job: 'update' }]);
+    await emit('state', makeState({ update: { ...IDLE, release, phase: 'ready' } }));
+    await click(screen.getByText('설치하기'));
+    expect(called('install_update')).toHaveLength(1);
+  });
+});

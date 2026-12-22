@@ -295,6 +295,8 @@ export class StorageService {
     stagingSession: StagingSession;
     title: string | null;
     memo: string | null;
+    /** Already normalized. */
+    tags: readonly string[];
     uploadedByDeviceId: string | null;
   }): Promise<CommitBundleResult> {
     const { stagingSession } = input;
@@ -328,6 +330,9 @@ export class StorageService {
             throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
           }
         }
+
+        // Checked again inside the transaction; here it saves moving files that cannot stay.
+        this.db.assertFitsBesideBookmarks(stagingSession.totalBytes, this.config.maxStorageBytes);
 
         const bundleId = randomUUID();
         const now = Date.now();
@@ -371,10 +376,12 @@ export class StorageService {
             fileCount: fileRecords.length,
             createdAt: now,
             uploadedByDeviceId: input.uploadedByDeviceId,
+            bookmarked: false,
           };
           const committed = this.db.commitBundleAndEvictFifo({
             bundle: record,
             files: fileRecords,
+            tags: input.tags,
             maxStorageBytes: this.config.maxStorageBytes,
             requireApprovedDeviceId: input.uploadedByDeviceId,
           });
@@ -406,6 +413,28 @@ export class StorageService {
     });
   }
 
+  /** Deletes the bundles that exist, bookmarked or not, and returns their ids. */
+  async deleteBundles(bundleIds: string[]): Promise<{ deletedIds: string[]; storage: StorageStats }> {
+    return this.commitMutex.runExclusive(async () => {
+      const deletedIds = this.db.deleteBundlesByIds(bundleIds).map((item) => item.bundleId);
+      for (const id of deletedIds) {
+        await this.removeBundleDirs(id);
+      }
+      return { deletedIds, storage: this.getStorageStats() };
+    });
+  }
+
+  /** Held under the commit mutex so that a bookmark never lands between a commit's checks. */
+  async setBundleBookmark(
+    bundleId: string,
+    bookmarked: boolean,
+  ): Promise<{ bundle: BundleWithFiles; storage: StorageStats } | null> {
+    return this.commitMutex.runExclusive(async () => {
+      const bundle = this.db.setBundleBookmark(bundleId, bookmarked);
+      return bundle ? { bundle, storage: this.getStorageStats() } : null;
+    });
+  }
+
   getStorageStats(): StorageStats {
     const usedBytes = this.db.getTotalStorageBytes();
     const maxBytes = this.config.maxStorageBytes;
@@ -415,6 +444,8 @@ export class StorageService {
       availableBytes: Math.max(0, maxBytes - usedBytes),
       bundleCount: this.db.getBundleCount(),
       fileCount: this.db.getFileCount(),
+      bookmarkedBytes: this.db.getBookmarkedStorageBytes(),
+      bookmarkedBundleCount: this.db.getBookmarkedBundleCount(),
     };
   }
 

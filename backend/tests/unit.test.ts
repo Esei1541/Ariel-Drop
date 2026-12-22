@@ -238,6 +238,7 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
         fileCount: 1,
         createdAt: Date.now(),
         uploadedByDeviceId: device.id,
+        bookmarked: false,
       },
       [
         {
@@ -276,6 +277,7 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
         fileCount: 1,
         createdAt: Date.now(),
         uploadedByDeviceId: null,
+        bookmarked: false,
       },
       [
         {

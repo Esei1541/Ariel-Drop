@@ -68,6 +68,7 @@ data class RailFile(
 )
 
 enum class RailAction(val verb: String) {
+    NONE(""),
     REMOVE("제거"),
     DOWNLOAD("다운로드"),
 }
@@ -90,7 +91,7 @@ fun FileRail(
     loadThumbnail: suspend (RailFile) -> ImageBitmap?,
     onPreview: (RailFile) -> Unit,
     modifier: Modifier = Modifier,
-    action: RailAction? = null,
+    action: RailAction = RailAction.NONE,
     actionEnabled: Boolean = true,
     onAction: (RailFile) -> Unit = {},
 ) {
@@ -167,7 +168,7 @@ private fun FileCard(
     file: RailFile,
     loadThumbnail: suspend (RailFile) -> ImageBitmap?,
     onPreview: (() -> Unit)?,
-    action: RailAction?,
+    action: RailAction,
     actionEnabled: Boolean,
     onAction: () -> Unit,
 ) {
@@ -176,8 +177,10 @@ private fun FileCard(
     }
     val shape = RoundedCornerShape(16.dp)
     val sizeText = if (file.sizeBytes >= 0L) formatBytes(file.sizeBytes) else ""
-    val actionButton: (@Composable () -> Unit)? = action?.let {
-        { CardActionButton(file, it, actionEnabled, onAction) }
+    val actionButton: (@Composable () -> Unit)? = if (action == RailAction.NONE) {
+        null
+    } else {
+        { CardActionButton(file, action, actionEnabled, onAction) }
     }
     val bitmap = thumbnail
     Box(

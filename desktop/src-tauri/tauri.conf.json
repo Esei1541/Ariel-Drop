@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArielDrop",
+  "mainBinaryName": "ArielDrop",
+  "version": "../package.json",
+  "identifier": "com.arieldrop.desktop",
+  "build": {
+    "beforeBuildCommand": "pnpm --dir ../web run build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' ariel: http://ariel.localhost data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg",
+      "nsis"
+    ],
+    "category": "Utility",
+    "copyright": "PolyForm Noncommercial License 1.0.0",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Korean"
+        ],
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://localhost/"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0NTRGQzBFNkZFQkQ2REUKUldUZTF1dHZEdnhVQkpMZ2g3T1VYSWR4RHlKK21MOENSd3hhVlZBOVUwSXBMQ3p4cEg3Y3RaWk0K",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
