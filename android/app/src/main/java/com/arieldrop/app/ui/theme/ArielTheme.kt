@@ -47,6 +47,7 @@ object ArielBrushes {
     val RoyalButton: Brush = cssLinearGradient(135f, 0f to Color(0xFFDBAA47), 1f to Color(0xFF9E6D17))
     val PearlButton: Brush = cssLinearGradient(180f, 0f to Color(0xFFFFFEFB), 1f to Color(0xFFFBF0DA))
     val RoseButton: Brush = SolidColor(ArielColors.RoseSurface)
+    val RoseStrongButton: Brush = cssLinearGradient(135f, 0f to Color(0xFFD95370), 1f to ArielColors.RoseStrong)
     val RoyalTile: Brush = cssLinearGradient(
         145f,
         0f to Color(0xFFDBAA47),

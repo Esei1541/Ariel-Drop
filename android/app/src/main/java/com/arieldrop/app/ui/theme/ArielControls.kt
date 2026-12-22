@@ -22,6 +22,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ enum class ArielButtonStyle {
     ROYAL,
     PEARL,
     DANGER,
+    ROSE_STRONG,
 }
 
 @Composable
@@ -79,6 +81,11 @@ fun ArielButton(
             content = ArielColors.Rose
             border = ArielColors.RoseLine
         }
+        ArielButtonStyle.ROSE_STRONG -> {
+            background = ArielBrushes.RoseStrongButton
+            content = Color.White
+            border = null
+        }
     }
     val opacity = if (enabled) 1f else 0.45f
     val shadow = when (style) {
@@ -87,6 +94,8 @@ fun ArielButton(
         ArielButtonStyle.PEARL ->
             Modifier.cssShadow(PillShape, 4.dp, 12.dp, ArielColors.ShadowGold.copy(alpha = 0.08f * opacity))
         ArielButtonStyle.DANGER -> Modifier
+        ArielButtonStyle.ROSE_STRONG ->
+            Modifier.cssShadow(PillShape, 8.dp, 18.dp, ArielColors.RoseStrong.copy(alpha = 0.28f * opacity))
     }
     Row(
         modifier = modifier
@@ -163,6 +172,7 @@ fun ArielTextField(
     singleLine: Boolean = true,
     height: Dp = 44.dp,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -175,6 +185,7 @@ fun ArielTextField(
         singleLine = singleLine,
         maxLines = if (singleLine) 1 else 7,
         keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         interactionSource = interaction,
         cursorBrush = SolidColor(ArielColors.GoldDeep),
         textStyle = cssTextStyle(13.5f),
@@ -293,61 +304,6 @@ fun RoseNotice(message: String, modifier: Modifier = Modifier, trailing: String?
                 lineHeight = 18.75f,
                 tabular = true,
                 maxLines = 1,
-            )
-        }
-    }
-}
-
-/** Design `.inline-confirm-bar`. */
-@Composable
-fun InlineConfirmBar(
-    message: String,
-    confirmText: String,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit,
-    modifier: Modifier = Modifier,
-    cancelEnabled: Boolean = true,
-    confirmEnabled: Boolean = true,
-    cancelTag: String = "",
-    confirmTag: String = "",
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(ArielColors.RoseSurface)
-            .border(1.dp, ArielColors.RoseLine, shape)
-            .padding(start = 15.dp, end = 13.dp, top = 11.dp, bottom = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ArielText(
-            text = message,
-            size = 13f,
-            weight = FontWeight.Bold,
-            color = ArielColors.RoseText,
-            modifier = Modifier.weight(1f),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ArielButton(
-                text = "취소",
-                onClick = onCancel,
-                enabled = cancelEnabled,
-                height = 34.dp,
-                fontSize = 12.5f,
-                horizontalPadding = 15.dp,
-                modifier = Modifier.testTag(cancelTag),
-            )
-            ArielButton(
-                text = confirmText,
-                onClick = onConfirm,
-                style = ArielButtonStyle.DANGER,
-                enabled = confirmEnabled,
-                height = 34.dp,
-                fontSize = 12.5f,
-                horizontalPadding = 15.dp,
-                modifier = Modifier.testTag(confirmTag),
             )
         }
     }

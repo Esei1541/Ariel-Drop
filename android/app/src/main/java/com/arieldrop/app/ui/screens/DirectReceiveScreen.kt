@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -21,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
@@ -36,6 +39,8 @@ import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
+import com.arieldrop.app.ui.components.ArielSpinner
+import com.arieldrop.app.ui.components.CenteredStatus
 import com.arieldrop.app.ui.components.FileRail
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailFile
@@ -85,36 +90,23 @@ fun DirectReceiveScreen(
     var previewFileId by remember(transfer?.id) { mutableStateOf<String?>(null) }
 
     InnerScreen(title = "직접 전송 수신", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
-        Column(
-            modifier = bodyModifier
-                .testTag("direct_receive_screen")
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .testTag("direct_receive_card")
-                    .fillMaxWidth()
-                    .innerCard()
-                    .padding(horizontal = 18.dp, vertical = 20.dp),
-            ) {
-                SectionKicker("INCOMING TRANSFER", Modifier.padding(bottom = 10.dp))
-                if (transfer == null) {
-                    val loading = dr.isLoading
-                    ArielText(
-                        text = if (loading) {
-                            "전송 정보를 불러오는 중이에요..."
-                        } else {
-                            dr.errorMessage ?: dr.statusMessage ?: "전송 정보를 찾을 수 없어요."
-                        },
-                        size = 14f,
-                        weight = FontWeight.SemiBold,
-                        color = ArielColors.InkSub,
-                        modifier = Modifier
-                            .padding(top = 18.dp, bottom = 6.dp)
-                            .testTag(if (loading) "direct_receive_loading" else "direct_receive_error"),
-                    )
-                } else {
+        val screen = bodyModifier.testTag("direct_receive_screen")
+        val margin = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
+        val card = Modifier
+            .testTag("direct_receive_card")
+            .innerCard()
+            .padding(horizontal = 18.dp, vertical = 20.dp)
+        if (transfer == null) {
+            Box(screen.then(margin).fillMaxSize()) {
+                Box(Modifier.fillMaxSize().then(card)) {
+                    SectionKicker("INCOMING TRANSFER")
+                    MissingTransfer(dr, Modifier.align(Alignment.Center))
+                }
+            }
+        } else {
+            Column(screen.verticalScroll(rememberScrollState()).then(margin)) {
+                Column(Modifier.fillMaxWidth().then(card)) {
+                    SectionKicker("INCOMING TRANSFER", Modifier.padding(bottom = 10.dp))
                     IncomingTransfer(
                         dr = dr,
                         transfer = transfer,
@@ -143,6 +135,33 @@ fun DirectReceiveScreen(
                 onDismiss = { previewFileId = null },
             )
         }
+    }
+}
+
+/** Shown until the transfer is loaded, or in its place when there is none. */
+@Composable
+private fun MissingTransfer(dr: DirectReceiveUiState, modifier: Modifier) {
+    if (dr.isLoading) {
+        CenteredStatus(
+            text = "전송 정보를 불러오는 중이에요...",
+            above = { ArielSpinner() },
+            modifier = modifier.testTag("direct_receive_loading"),
+        )
+    } else {
+        CenteredStatus(
+            text = dr.errorMessage ?: dr.statusMessage ?: "전송 정보를 찾을 수 없어요.",
+            above = {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(Color(0x1FC83E5D), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArielIconImage(ArielIcon.CIRCLE_ALERT, ArielColors.Rose, 28.dp)
+                }
+            },
+            modifier = modifier.testTag("direct_receive_error"),
+        )
     }
 }
 

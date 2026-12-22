@@ -266,6 +266,90 @@ class ArielApiClientTest {
     }
 
     @Test
+    fun setBundleBookmarkSignsJsonPatchAndParsesResponse() = runBlocking {
+        server.enqueue(
+            json(
+                """{"bundle":{"id":"b-1","totalSize":0,"fileCount":0,"createdAt":1,"archiveUrl":"/a","bookmarked":true,""" +
+                    """"tags":["여행"]},"storage":{"usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,""" +
+                    """"fileCount":2,"bookmarkedBytes":7,"bookmarkedBundleCount":1}}""",
+            ),
+        )
+        val response = client.setBundleBookmark(baseUrl, deviceId, "b-1", bookmarked = true)
+        assertTrue(response.bundle.bookmarked)
+        assertEquals(listOf("여행"), response.bundle.tags)
+        assertEquals(7L, response.storage.bookmarkedBytes)
+        assertEquals(1, response.storage.bookmarkedBundleCount)
+
+        val recorded = take()
+        assertEquals("PATCH", recorded.method)
+        assertEquals("/api/v1/bundles/b-1/bookmark", recorded.path)
+        val rawBody = recorded.body.clone().readUtf8()
+        assertEquals("""{"bookmarked":true}""", rawBody)
+        assertSigned(recorded, RequestSigner.sha256Hex(rawBody.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun removingBookmarkSendsExplicitFalse() = runBlocking {
+        server.enqueue(json("""{"bundle":${bundleJson("b-1")},"storage":$STORAGE_JSON}"""))
+        assertFalse(client.setBundleBookmark(baseUrl, deviceId, "b-1", bookmarked = false).bundle.bookmarked)
+        assertEquals("""{"bookmarked":false}""", take().body.readUtf8())
+    }
+
+    @Test
+    fun batchDeleteBundlesSignsJsonPostAndParsesResponse() = runBlocking {
+        server.enqueue(json("""{"deletedIds":["b-1","b-2"],"deletedCount":2,"storage":$STORAGE_JSON}"""))
+        val response = client.batchDeleteBundles(baseUrl, deviceId, listOf("b-1", "b-2"))
+        assertEquals(listOf("b-1", "b-2"), response.deletedIds)
+        assertEquals(2, response.deletedCount)
+        assertEquals(10L, response.storage.usedBytes)
+
+        val recorded = take()
+        assertEquals("POST", recorded.method)
+        assertEquals("/api/v1/bundles/batch-delete", recorded.path)
+        val rawBody = recorded.body.clone().readUtf8()
+        assertEquals("""{"ids":["b-1","b-2"]}""", rawBody)
+        assertSigned(recorded, RequestSigner.sha256Hex(rawBody.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun uploadSendsTagsAsJsonArray() = runBlocking {
+        server.enqueue(uploadSuccess())
+        client.uploadBundle(
+            baseUrl, deviceId, null, null,
+            listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
+            tags = listOf("여행", "따옴표\"포함"),
+        ) {}
+        val recorded = take()
+        assertSigned(recorded, "UNSIGNED-PAYLOAD")
+        val text = recorded.body.clone().readUtf8()
+        assertTrue(text.contains("name=\"tags\""))
+        assertTrue(text.contains("\r\n\r\n[\"여행\",\"따옴표\\\"포함\"]\r\n"))
+    }
+
+    @Test
+    fun bookmarkAndTagRefusalsAreExplainedInKorean() = runBlocking {
+        val expected = mapOf(
+            (413 to "BOOKMARK_STORAGE_FULL") to "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다",
+            (400 to "TAG_TOO_LONG") to "태그는 50자까지 입력할 수 있습니다",
+            (400 to "TOO_MANY_TAGS") to "태그는 20개까지 추가할 수 있습니다",
+            (400 to "INVALID_TAGS") to "태그 형식이 올바르지 않습니다",
+        )
+        for ((refusal, message) in expected) {
+            val (status, code) = refusal
+            server.enqueue(error(status, code, "server text"))
+            val failure = apiFailure {
+                client.uploadBundle(
+                    baseUrl, deviceId, null, null,
+                    listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
+                ) {}
+            }
+            assertEquals(status, failure.statusCode)
+            assertEquals(code, failure.code)
+            assertEquals(message, failure.message)
+        }
+    }
+
+    @Test
     fun deleteWithJsonBodyHashesExactBytesAndTransmitsThem() {
         server.enqueue(MockResponse())
         val payload = """{ "reason" : "정리" }"""
@@ -410,6 +494,7 @@ class ArielApiClientTest {
         val text = take().body.readUtf8()
         assertFalse(text.contains("name=\"title\""))
         assertFalse(text.contains("name=\"memo\""))
+        assertFalse(text.contains("name=\"tags\""))
     }
 
     @Test

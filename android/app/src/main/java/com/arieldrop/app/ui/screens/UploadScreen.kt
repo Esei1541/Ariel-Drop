@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.DeviceStatus
@@ -35,6 +38,7 @@ import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
 import com.arieldrop.app.ui.components.FileRail
 import com.arieldrop.app.ui.components.RailAction
+import com.arieldrop.app.ui.components.TagChips
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
 import com.arieldrop.app.ui.components.formatBytes
@@ -77,14 +81,14 @@ fun UploadScreen(
         }
     }
 
-    val knownTotalBytes = state.uploadFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
+    val knownTotalBytes = state.selectedUploadBytes
     val maxBytes = state.storage?.maxBytes ?: 0L
-    val exceedsMax = maxBytes > 0L && knownTotalBytes > maxBytes
+    val exceedsMax = !state.isBookmarkStorageFull && maxBytes > 0L && knownTotalBytes > maxBytes
 
     InnerScreen(
         title = "업로드",
-        // The oversize notice inside the card already explains this failure.
-        state = if (exceedsMax) state.copy(errorMessage = null) else state,
+        // The notice inside the card already explains this failure.
+        state = if (exceedsMax || state.isBlockedByBookmarks) state.copy(errorMessage = null) else state,
         onIntent = onIntent,
         modifier = modifier,
         bottomBar = { UploadActionBar(state, onIntent) },
@@ -130,7 +134,7 @@ fun UploadScreen(
                             files = state.uploadFiles.toRailFiles("upload"),
                             loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
                             onPreview = { previewUri = it.key },
-                            action = if (state.isUploading) null else RailAction.REMOVE,
+                            action = if (state.isUploading) RailAction.NONE else RailAction.REMOVE,
                             onAction = { onIntent(ArielIntent.RemoveFile(it.key)) },
                             modifier = Modifier.testTag("upload_file_rail"),
                         )
@@ -165,6 +169,18 @@ fun UploadScreen(
                         modifier = Modifier
                             .padding(bottom = 4.dp)
                             .testTag("upload_memo_input"),
+                    )
+                }
+                TagField(state, onIntent)
+                if (state.isBlockedByBookmarks) {
+                    RoseNotice(
+                        message = if (state.isBookmarkStorageFull) {
+                            "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
+                        } else {
+                            "북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다"
+                        },
+                        trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
+                        modifier = Modifier.testTag("upload_bookmark_banner"),
                     )
                 }
                 if (exceedsMax) {
@@ -221,6 +237,67 @@ fun UploadScreen(
 }
 
 @Composable
+private fun FieldLabel(text: String) {
+    ArielText(
+        text = text,
+        size = 12f,
+        weight = FontWeight.SemiBold,
+        color = ArielColors.InkSub,
+        modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+    )
+}
+
+/** Tag input with its add button, and the added tags below it. */
+@Composable
+private fun TagField(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    Column {
+        FieldLabel("태그")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ArielTextField(
+                value = state.uploadTagInput,
+                onValueChange = { onIntent(ArielIntent.UploadTagInputChanged(it)) },
+                placeholder = "태그 입력",
+                enabled = !state.isUploading,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                // Without the default action the keyboard stays open for the next tag.
+                keyboardActions = KeyboardActions(onDone = { onIntent(ArielIntent.AddUploadTag) }),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("upload_tag_input"),
+            )
+            ArielButton(
+                text = "추가",
+                onClick = { onIntent(ArielIntent.AddUploadTag) },
+                enabled = !state.isUploading,
+                icon = { ArielIconImage(ArielIcon.PLUS, it, 15.dp) },
+                modifier = Modifier.testTag("upload_tag_add_button"),
+            )
+        }
+        if (state.uploadTags.isNotEmpty()) {
+            TagChips(
+                tags = state.uploadTags,
+                removeEnabled = !state.isUploading,
+                onRemove = { onIntent(ArielIntent.RemoveUploadTag(it)) },
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .testTag("upload_tag_list"),
+            )
+        }
+        state.uploadTagError?.let {
+            RoseNotice(
+                message = it,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .testTag("upload_tag_error"),
+            )
+        }
+    }
+}
+
+@Composable
 private fun LabeledField(
     label: String,
     count: Int,
@@ -229,13 +306,7 @@ private fun LabeledField(
     field: @Composable () -> Unit,
 ) {
     Column {
-        ArielText(
-            text = label,
-            size = 12f,
-            weight = FontWeight.SemiBold,
-            color = ArielColors.InkSub,
-            modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
-        )
+        FieldLabel(label)
         field()
         ArielText(
             text = "$count / $max",
@@ -282,7 +353,7 @@ private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
                 modifier = Modifier.testTag("upload_cancel_button"),
             )
         }
-        state.confirmingFifoUpload -> {
+        state.confirmingFifoUpload && !state.isBlockedByBookmarks -> {
             val shape = RoundedCornerShape(12.dp)
             Column(
                 modifier = bar
@@ -323,7 +394,7 @@ private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
                 text = "업로드",
                 onClick = { onIntent(ArielIntent.SubmitUpload) },
                 style = ArielButtonStyle.ROYAL,
-                enabled = state.uploadFiles.isNotEmpty(),
+                enabled = state.uploadFiles.isNotEmpty() && !state.isBlockedByBookmarks,
                 height = 48.dp,
                 icon = { ArielIconImage(ArielIcon.UPLOAD, it, 17.dp) },
                 modifier = Modifier
