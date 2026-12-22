@@ -1540,24 +1540,24 @@
   height: 54px;
   padding: 0 14px 0 13px;
   gap: 10px;
-  border-radius: 16px;
+  border-radius: 12px;
   font-family: var(--font-sans);
 }
 
 .mobile-secondary-row .pc-rect-btn .filigree-tl,
 .mobile-secondary-row .pc-rect-btn .filigree-br {
-  width: 10px;
-  height: 10px;
+  width: 9.5px;
+  height: 9.5px;
 }
 
 .mobile-secondary-row .pc-rect-btn .filigree-tl {
-  top: 4px;
-  left: 4px;
+  top: 5.5px;
+  left: 5.5px;
 }
 
 .mobile-secondary-row .pc-rect-btn .filigree-br {
-  bottom: 4px;
-  right: 4px;
+  bottom: 5.5px;
+  right: 5.5px;
 }
 
 .mobile-secondary-row .pc-rect-icon-card {
