@@ -229,7 +229,7 @@ fun LobbyRectButton(
     scale: Float = 1f,
     minHeight: Dp = 54.dp * scale,
 ) {
-    val shape = RoundedCornerShape(16.dp * scale)
+    val shape = RoundedCornerShape(12.dp * scale)
     val cardShape = RoundedCornerShape(9.dp * scale)
     Row(
         modifier = modifier
@@ -239,7 +239,13 @@ fun LobbyRectButton(
             .clip(shape)
             .background(RectButtonBrush)
             .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.48f), shape)
-            .drawBehind { drawFiligree(PearlLine.copy(alpha = 0.52f), inset = 4.dp, size = 10.dp) }
+            .drawBehind {
+                drawFiligree(
+                    PearlLine.copy(alpha = 0.52f),
+                    inset = 5.5.dp * scale,
+                    size = 9.5.dp * scale,
+                )
+            }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 13.dp * scale, end = 14.dp * scale),
         horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
