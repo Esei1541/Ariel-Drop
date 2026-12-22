@@ -1,15 +1,18 @@
 import { desktop, isDesktop, type DesktopError, type DesktopFile } from '../desktop/bridge';
 import type {
   ApiErrorBody,
+  BatchDeleteBundlesResponse,
   BundleListResponse,
+  BundleSearchCategory,
   CreateDirectTransferResponse,
-  DeleteBundleResponse,
   DeleteDeviceResponse,
   DeviceActionResponse,
   DeviceListResponse,
   DirectTransferStorageStats,
   DirectTransferTargetListResponse,
   StorageStats,
+  TagListResponse,
+  ToggleBookmarkResponse,
   UploadBundleResponse,
 } from '../types/api';
 
@@ -38,11 +41,18 @@ export interface UploadProgress {
   percent: number;
 }
 
+/** Most bundles the server deletes in one request. */
+const BATCH_DELETE_LIMIT = 200;
+
 const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   BUNDLE_EXCEEDS_MAX_STORAGE: '전체 저장 용량 상한을 초과해 업로드할 수 없습니다.',
+  BOOKMARK_STORAGE_FULL: '북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다.',
   EMPTY_BUNDLE: '최소 한 개 이상의 파일을 선택해 주세요.',
   TITLE_TOO_LONG: '제목은 200자 이하로 입력해 주세요.',
   MEMO_TOO_LONG: '메모는 4000자 이하로 입력해 주세요.',
+  TAG_TOO_LONG: '태그는 50자 이하로 입력해 주세요.',
+  TOO_MANY_TAGS: '태그는 최대 20개까지 추가할 수 있습니다.',
+  INVALID_TAGS: '태그 형식이 올바르지 않습니다.',
   BUNDLE_NOT_FOUND: '묶음을 찾을 수 없습니다.',
   FILE_NOT_FOUND: '파일을 찾을 수 없습니다.',
   DEVICE_NOT_FOUND: '기기를 찾을 수 없습니다.',
@@ -87,8 +97,30 @@ function desktopProgress(onProgress?: (progress: UploadProgress) => void) {
     });
 }
 
+/** The desktop app takes the body as a value and writes the JSON itself. */
+function parseJsonBody(body: RequestInit['body']): unknown {
+  if (typeof body !== 'string') return undefined;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonRequest(method: 'POST' | 'PATCH', body: unknown): RequestInit {
+  return {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
-  if (isDesktop) return fromDesktop(desktop.request<T>(init?.method ?? 'GET', input));
+  if (isDesktop) {
+    return fromDesktop(
+      desktop.request<T>(init?.method ?? 'GET', input, parseJsonBody(init?.body)),
+    );
+  }
   const response = await fetch(input, init);
   const text = await response.text();
   let parsed: unknown = null;
@@ -120,20 +152,58 @@ export function fetchStorageStats(signal?: AbortSignal): Promise<StorageStats> {
 }
 
 export function fetchBundles(
-  params: { limit?: number; offset?: number } = {},
+  options: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+    category?: BundleSearchCategory;
+    bookmarked?: boolean;
+  } = {},
   signal?: AbortSignal,
 ): Promise<BundleListResponse> {
   const search = new URLSearchParams();
-  if (params.limit !== undefined) search.set('limit', String(params.limit));
-  if (params.offset !== undefined) search.set('offset', String(params.offset));
+  if (options.limit !== undefined) search.set('limit', String(options.limit));
+  if (options.offset !== undefined) search.set('offset', String(options.offset));
+  if (options.q) search.set('q', options.q);
+  if (options.category !== undefined) search.set('category', options.category);
+  if (options.bookmarked !== undefined) search.set('bookmarked', String(options.bookmarked));
   const query = search.toString();
   return requestJson<BundleListResponse>(`/api/v1/bundles${query ? `?${query}` : ''}`, { signal });
 }
 
-export function deleteBundle(bundleId: string): Promise<DeleteBundleResponse> {
-  return requestJson<DeleteBundleResponse>(`/api/v1/bundles/${encodeURIComponent(bundleId)}`, {
-    method: 'DELETE',
-  });
+export function fetchTags(
+  options: { bookmarked?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<TagListResponse> {
+  return requestJson<TagListResponse>(
+    `/api/v1/tags${options.bookmarked ? '?bookmarked=true' : ''}`,
+    { signal },
+  );
+}
+
+export function toggleBundleBookmark(
+  bundleId: string,
+  bookmarked: boolean,
+): Promise<ToggleBookmarkResponse> {
+  return requestJson<ToggleBookmarkResponse>(
+    `/api/v1/bundles/${encodeURIComponent(bundleId)}/bookmark`,
+    jsonRequest('PATCH', { bookmarked }),
+  );
+}
+
+/** Deletes the bundles, in several requests when there are more than the server takes at once. */
+export async function batchDeleteBundles(ids: string[]): Promise<BatchDeleteBundlesResponse> {
+  const deletedIds: string[] = [];
+  for (let start = 0; ; start += BATCH_DELETE_LIMIT) {
+    const res = await requestJson<BatchDeleteBundlesResponse>(
+      '/api/v1/bundles/batch-delete',
+      jsonRequest('POST', { ids: ids.slice(start, start + BATCH_DELETE_LIMIT) }),
+    );
+    deletedIds.push(...res.deletedIds);
+    if (start + BATCH_DELETE_LIMIT >= ids.length) {
+      return { deletedIds, deletedCount: deletedIds.length, storage: res.storage };
+    }
+  }
 }
 
 export function fetchDevices(signal?: AbortSignal): Promise<DeviceListResponse> {
@@ -318,6 +388,7 @@ export function uploadBundleWithProgress(input: {
   files: (File | DesktopFile)[];
   title?: string;
   memo?: string;
+  tags?: string[];
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
 }): Promise<UploadBundleResponse> {
@@ -333,7 +404,12 @@ export function uploadBundleWithProgress(input: {
       resolve(
         fromDesktop(
           desktop.uploadBundle<UploadBundleResponse>(
-            { title: input.title ?? '', memo: input.memo ?? '', files: input.files },
+            {
+              title: input.title ?? '',
+              memo: input.memo ?? '',
+              tags: input.tags,
+              files: input.files,
+            },
             { onProgress: desktopProgress(input.onProgress), signal: input.signal },
           ),
           '서버와 연결이 끊어졌거나 용량 제한으로 업로드가 거부되었습니다.',
@@ -350,6 +426,9 @@ export function uploadBundleWithProgress(input: {
     }
     if (trimmedMemo.length > 0) {
       formData.append('memo', trimmedMemo);
+    }
+    if (input.tags && input.tags.length > 0) {
+      formData.append('tags', JSON.stringify(input.tags));
     }
     for (const file of input.files as File[]) {
       formData.append('files', file, file.name);

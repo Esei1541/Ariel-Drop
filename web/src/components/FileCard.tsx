@@ -12,6 +12,8 @@ interface FileCardProps {
   thumbnailUrl: string | null;
   /** Opens the image preview. Omitted for files that cannot be previewed. */
   onPreview?: () => void;
+  /** Shows the picture although it cannot be opened now. */
+  previewLocked?: boolean;
   action?: ReactNode;
 }
 
@@ -23,6 +25,7 @@ export function FileCard({
   mimeType,
   thumbnailUrl,
   onPreview,
+  previewLocked = false,
   action,
 }: FileCardProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -37,7 +40,7 @@ export function FileCard({
     />
   );
 
-  if (onPreview && thumbnailUrl && thumbnailUrl !== failedUrl) {
+  if ((onPreview || previewLocked) && thumbnailUrl && thumbnailUrl !== failedUrl) {
     return (
       <li className="file-block photo" data-testid={`${testIdPrefix}file-block-${id}`}>
         <img

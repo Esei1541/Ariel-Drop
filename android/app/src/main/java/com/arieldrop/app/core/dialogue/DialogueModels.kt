@@ -55,6 +55,7 @@ data class DialogueActionsDto(
     val androidApproved: List<DialogueLine>,
     val storageHigh: List<DialogueLine>,
     val returnHome: List<DialogueLine>,
+    val enterDeleteMode: List<DialogueLine> = emptyList(),
 ) {
     /**
      * 앱 동작에 대응하는 대사 목록. revokeDevice, approveDevice, devicesIdle, pendingDevice는
@@ -70,6 +71,7 @@ data class DialogueActionsDto(
         DialogueAction.DL_ZIP -> dlZip
         DialogueAction.DL_ALL -> dlAll
         DialogueAction.DL_ONE -> dlOne
+        DialogueAction.ENTER_DELETE_MODE -> enterDeleteMode
         DialogueAction.ASK_DELETE -> askDelete
         DialogueAction.CANCEL_DELETE -> cancelDelete
         DialogueAction.DONE_DELETE -> doneDelete
@@ -84,6 +86,7 @@ data class DialogueActionsDto(
         emptyUpload, dlZip, dlAll, dlOne, askDelete,
         cancelDelete, doneDelete, pendingDevice, devicesIdle, approveDevice,
         revokeDevice, androidPending, androidApproved, storageHigh, returnHome,
+        enterDeleteMode,
     ).flatten()
 }
 

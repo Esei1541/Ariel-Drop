@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
 import type { DesktopDownload } from '../desktop/bridge';
-import type { BundleDto, PublicDeviceDto, StorageStats } from '../types/api';
+import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from '../types/api';
+import type { BundleQuery } from '../utils/bundleQuery';
 
 /** Screens only the desktop app has. */
 export type DesktopView = 'settings' | 'connection' | 'receive';
@@ -37,13 +38,23 @@ export interface DownloadPanelProps extends PanelCommonProps {
   /** Downloads of the desktop app. A browser shows its own. */
   downloads?: DesktopDownload[];
   bundles: BundleDto[];
+  /** Bundles the search found, of which `bundles` may be only the first pages. */
   totalBundles: number;
+  /** All bundles of the server, whatever is searched. `totalBundles` when left out. */
+  totalBundleCount?: number;
   loading: boolean;
   loadingMore: boolean;
   errorMessage: string | null;
   onRefresh: () => Promise<void>;
   onLoadMore: () => Promise<void>;
-  onBundleDeleted: (bundleId: string, nextStorage: StorageStats) => void;
+  /** Has the server search. Without it the panel searches the bundles it was given. */
+  onQueryChange?: (query: BundleQuery) => void;
+  /** The search `bundles` answers, while a newer one may still be on its way. */
+  resultQuery?: BundleQuery;
+  /** Tags of the server for the suggestions. Without them the ones of `bundles` are counted. */
+  tagCounts?: TagCountDto[] | null;
+  onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
+  onBundlesDeleted: (bundleIds: string[], nextStorage: StorageStats) => void;
 }
 
 export interface DevicesPanelProps extends PanelCommonProps {

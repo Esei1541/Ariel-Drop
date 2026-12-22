@@ -10,11 +10,19 @@ interface PanelFrameProps
   onBackHome: () => void;
   onRefresh?: () => void;
   refreshing?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
+  /** Takes the place of the whole title row. */
+  headerReplacement?: ReactNode;
+  /** Buttons before the refresh button. */
+  headerActions?: ReactNode;
+  /** Row between the title row and the scrolling body. */
+  beforeScroll?: ReactNode;
   /** Bar fixed below the scrolling body on mobile. */
   mobileFooter?: ReactNode;
-  /** Layer drawn over the body on PC. */
-  overlay?: ReactNode;
+  /** Bar fixed below the scrolling body on PC. */
+  pcFooter?: ReactNode;
+  /** Takes the place of the scrolling body on PC. */
+  customBody?: ReactNode;
   tight?: boolean;
 }
 
@@ -27,8 +35,12 @@ export function PanelFrame({
   onRefresh,
   refreshing = false,
   children,
+  headerReplacement,
+  headerActions,
+  beforeScroll,
   mobileFooter,
-  overlay,
+  pcFooter,
+  customBody,
   tight = false,
   ...dropHandlers
 }: PanelFrameProps) {
@@ -64,18 +76,31 @@ export function PanelFrame({
       <Icon name="rotateCw" size={19} className={refreshing ? 'animate-spin' : ''} />
     </button>
   );
+  const actions = headerActions ? (
+    <div className="header-actions">
+      {headerActions}
+      {refreshButton}
+    </div>
+  ) : (
+    refreshButton
+  );
 
   if (isMobile) {
     return (
       <section className="mobile-panel" data-testid={testId} {...dropHandlers}>
         <header className="inner-header">
-          {backButton}
-          <div className="flex flex-1 items-center gap-2">
-            <h1 className="inner-title">{title}</h1>
-            {badgeView}
-          </div>
-          {refreshButton}
+          {headerReplacement ?? (
+            <>
+              {backButton}
+              <div className="flex flex-1 items-center gap-2">
+                <h1 className="inner-title">{title}</h1>
+                {badgeView}
+              </div>
+              {actions}
+            </>
+          )}
         </header>
+        {beforeScroll}
         <div className="inner-scroll">{children}</div>
         {mobileFooter}
       </section>
@@ -85,17 +110,24 @@ export function PanelFrame({
   return (
     <section className="pc-panel-card" data-testid={testId} {...dropHandlers}>
       <header className="pc-panel-head">
-        <div className="pc-panel-title-row">
-          {backButton}
-          <h1 className="pc-panel-title">{title}</h1>
-          {badgeView}
-        </div>
-        {refreshButton}
+        {headerReplacement ?? (
+          <>
+            <div className="pc-panel-title-row">
+              {backButton}
+              <h1 className="pc-panel-title">{title}</h1>
+              {badgeView}
+            </div>
+            {actions}
+          </>
+        )}
       </header>
-      <div className="pc-panel-body">
-        <div className={`pc-panel-scroll ${tight ? 'tight' : ''}`}>{children}</div>
-        {overlay}
-      </div>
+      {beforeScroll}
+      {customBody ?? (
+        <div className="pc-panel-body">
+          <div className={`pc-panel-scroll ${tight ? 'tight' : ''}`}>{children}</div>
+        </div>
+      )}
+      {pcFooter}
     </section>
   );
 }

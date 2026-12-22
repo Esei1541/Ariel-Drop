@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -216,7 +217,7 @@ fun LobbyWideTile(
 
 /**
  * Small pearl button under the lobby tiles: an icon card next to a caption and a title.
- * It is 152x53dp times [scale], or [minHeight] high if given.
+ * It is 156x54dp times [scale], or [minHeight] high if given, and only grows for a larger system font.
  */
 @Composable
 fun LobbyRectButton(
@@ -226,19 +227,19 @@ fun LobbyRectButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
-    minHeight: Dp = 53.dp * scale,
+    minHeight: Dp = 54.dp * scale,
 ) {
-    val shape = RoundedCornerShape(15.dp * scale)
-    val cardShape = RoundedCornerShape(10.dp * scale)
+    val shape = RoundedCornerShape(16.dp * scale)
+    val cardShape = RoundedCornerShape(9.dp * scale)
     Row(
         modifier = modifier
-            .widthIn(min = 152.dp * scale)
+            .widthIn(min = 156.dp * scale)
             .heightIn(min = minHeight)
             .cssShadow(shape, 8.dp, 22.dp, ArielColors.ShadowGold.copy(alpha = 0.1f))
             .clip(shape)
             .background(RectButtonBrush)
             .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.48f), shape)
-            .drawBehind { drawFiligree(PearlLine.copy(alpha = 0.52f), inset = 5.dp, size = 11.dp) }
+            .drawBehind { drawFiligree(PearlLine.copy(alpha = 0.52f), inset = 4.dp, size = 10.dp) }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 13.dp * scale, end = 14.dp * scale),
         horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
@@ -246,12 +247,19 @@ fun LobbyRectButton(
     ) {
         Box(
             modifier = Modifier
-                .size(33.dp * scale)
+                .size(31.dp * scale)
                 .background(ArielColors.GoldLine.copy(alpha = 0.14f), cardShape)
                 .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.34f), cardShape),
             contentAlignment = Alignment.Center,
         ) {
-            ArielIconImage(icon, ArielColors.GoldDeep, 17.dp * scale)
+            // The paper plane is heavier toward its upper right corner, so its center is moved the other way.
+            ArielIconImage(
+                icon = icon,
+                color = ArielColors.GoldDeep,
+                size = 16.dp * scale,
+                modifier = Modifier.offset(x = (-0.5).dp * scale, y = 0.5.dp * scale),
+                strokeWidth = 1.8f,
+            )
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ArielText(

@@ -308,26 +308,54 @@ a.ariel-btn {
   flex: 1.4;
 }
 
-.pc-panel-scroll .upload-progress {
+.pc-upload-footer .upload-progress {
   gap: 6px;
-  margin-bottom: 10px;
 }
 
-/* Gives way to the progress where space is short, so that the buttons stay in their place. */
-.pc-panel-scroll > .pc-memo {
-  flex: 0 1 auto;
-  min-height: 56px;
+.header-actions {
   display: flex;
-  flex-direction: column;
-}
-
-.pc-memo .field-label {
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
 
-.pc-panel-scroll .pc-memo .ariel-textarea {
-  flex: 0 1 auto;
-  min-height: 0;
+.bulk-delete-btn:disabled,
+.bookmark-filter-btn:disabled,
+.delete-cancel-link:disabled,
+.select-all-link:disabled,
+.tag-remove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.delete-mode-head {
+  width: 100%;
+}
+
+/* A long tag wraps inside its chip instead of widening the card. */
+.tag-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.tag-chip > span {
+  min-width: 0;
+}
+
+.field-error {
+  margin: 6px 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rose);
+}
+
+.search-input::placeholder {
+  color: #757575;
+}
+
+/* The tabs above keep their place, and the message takes the space below them. */
+.device-list:has(> .list-center) {
+  flex: 1;
 }
 
 .screen-pc .fifo-actions {
@@ -494,33 +522,10 @@ ul.file-rail {
   padding: 14px 16px;
 }
 
-.empty-bundles {
-  text-align: center;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.screen-mobile .empty-bundles {
-  padding: 34px 18px;
-  background: rgba(255, 254, 251, 0.95);
-  border: 1.1px solid rgba(206, 162, 78, 0.34);
-  border-radius: 18px;
-  box-shadow: 0 8px 24px rgba(150, 108, 36, 0.07);
-}
-
-.screen-pc .empty-bundles {
-  padding: 40px 20px;
-}
-
 .icon-btn-frameless.delete {
   width: 34px;
   height: 34px;
   color: var(--rose);
-}
-
-.icon-btn-frameless.delete.small {
-  width: 30px;
-  height: 30px;
 }
 
 /* Devices */
@@ -659,10 +664,6 @@ ul.file-rail {
 
 .direct-step-footer.center {
   justify-content: center;
-}
-
-.list-status.compact {
-  padding: 40px 0;
 }
 
 .direct-send {

@@ -62,6 +62,15 @@ const fill = (label, value) =>
   inPage(`const el = document.querySelector('[aria-label="${label}"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Types into the field a selector names, replacing what it held. */
+const typeInto = (selector, value) =>
+  inPage(`const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error('nothing to type into: ' + ${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Titles of the bundles the download screen shows. */
+const shownTitles = () =>
+  inPage(`return [...document.querySelectorAll('[data-testid^=bundle-card-] .bundle-title')].map((el) => el.textContent)`);
 /** Presses Ctrl+V as a keyboard does: the paste event follows unless the page takes the key over. */
 const pressPaste = () =>
   inPage(`const target = document.activeElement ?? document.body;
@@ -291,6 +300,61 @@ await step('paste copied files and upload them', async () => {
   const files = await uploadPasted(name);
   assert.deepEqual(files.map((file) => [file.originalName, file.sha256]), [[name, sha256(content)]]);
   assert.equal(sha256(fs.readFileSync(path.join(WORK, name))), sha256(content));
+});
+
+await step('upload with tags, search, bookmark and delete several bundles', async () => {
+  const bundles = async () => (await api('/api/v1/bundles')).items;
+  const before = (await bundles()).map(({ id }) => id).sort();
+  for (const [title, tags] of [['스모크 하나', '스모크,바다,'], ['스모크 둘', '스모크,']]) {
+    const file = path.join(WORK, `${title}.txt`);
+    fs.writeFileSync(file, title);
+    await openUpload();
+    await command('smoke_drop', { paths: [file] });
+    await until('the file', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+    await typeInto('[data-testid=upload-title-input]', title);
+    await typeInto('[data-testid=upload-tag-input]', tags);
+    await click('[data-testid=upload-submit-btn]');
+    const bundle = await until('the tagged upload', async () =>
+      (await bundles()).find((item) => item.title === title),
+    );
+    assert.deepEqual(bundle.tags, tags.split(',').filter(Boolean));
+    await until('the empty screen', () =>
+      inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
+    );
+  }
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the new bundles', async () => (await shownTitles()).includes('스모크 둘'));
+  await typeInto('[data-testid=download-search-input]', '#바다');
+  await until('the search result', async () => (await shownTitles()).join() === '스모크 하나');
+
+  await click('[data-testid^=bundle-bookmark-btn-]');
+  await until('the bookmark', async () =>
+    (await bundles()).some((item) => item.title === '스모크 하나' && item.bookmarked),
+  );
+  await click('[data-testid=search-clear-btn]');
+  await until('the whole list', async () => (await shownTitles()).includes('스모크 둘'));
+  await click('[data-testid=bookmark-filter-btn]');
+  await until('the bookmarks', async () => (await shownTitles()).join() === '스모크 하나');
+  await click('[data-testid=bookmark-filter-btn]');
+  await typeInto('[data-testid=download-search-input]', '#스모크');
+  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+
+  await click('[data-testid=bulk-delete-mode-btn]');
+  await click('[data-testid=select-all-btn]');
+  await until('the note about the bookmark', async () => (await text()).includes('북마크 1개 포함'));
+  screenshot('delete-mode');
+  await clickText('2개 삭제 확인');
+  await until('the deletion', async () => {
+    const left = (await bundles()).map(({ id }) => id).sort();
+    return JSON.stringify(left) === JSON.stringify(before);
+  });
+  await until('the end of the delete mode', () =>
+    inPage(`return document.querySelector('[data-testid=bundle-delete-bar]') === null`),
+  );
+  // The next step expects the screen that a waiting transfer does not replace.
+  await openUpload();
 });
 
 await step('receive a direct transfer', async () => {

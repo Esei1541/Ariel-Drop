@@ -9,6 +9,8 @@ import com.arieldrop.app.core.model.AckDirectTransferRequest
 import com.arieldrop.app.core.model.ApiErrorEnvelope
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielApiException
+import com.arieldrop.app.core.model.BatchDeleteBundlesRequest
+import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
@@ -28,7 +30,9 @@ import com.arieldrop.app.core.model.RegisterDeviceRequest
 import com.arieldrop.app.core.model.RegisterDeviceResponse
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.SetBundleBookmarkRequest
 import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UpdateDeviceNameRequest
 import com.arieldrop.app.core.model.UploadBundleResponse
@@ -48,6 +52,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +89,15 @@ private const val COPY_CHUNK_SIZE = 64 * 1024
 private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
+
+/** 태그와 북마크 때문에 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
+internal fun tagAndBookmarkErrorMessage(code: String): String? = when (code) {
+    "BOOKMARK_STORAGE_FULL" -> "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
+    "TAG_TOO_LONG" -> "태그는 50자까지 입력할 수 있습니다"
+    "TOO_MANY_TAGS" -> "태그는 20개까지 추가할 수 있습니다"
+    "INVALID_TAGS" -> "태그 형식이 올바르지 않습니다"
+    else -> null
+}
 
 internal class DestinationIOException(cause: IOException) : IOException(cause.message, cause)
 
@@ -581,6 +596,7 @@ class OkHttpArielBackendClient(
         memo: String?,
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
+        tags: List<String>,
         onProgress: (TransferProgress) -> Unit,
     ): UploadBundleResponse {
         val normalizedTitle = title?.trim().orEmpty()
@@ -602,6 +618,9 @@ class OkHttpArielBackendClient(
             .apply {
                 if (normalizedTitle.isNotEmpty()) addFormDataPart("title", normalizedTitle)
                 if (normalizedMemo.isNotEmpty()) addFormDataPart("memo", normalizedMemo)
+                if (tags.isNotEmpty()) {
+                    addFormDataPart("tags", apiJson.encodeToString(ListSerializer(String.serializer()), tags))
+                }
                 for (draft in files) {
                     addFormDataPart(
                         "files",
@@ -628,6 +647,37 @@ class OkHttpArielBackendClient(
             allowUnsignedMultipart = true,
         ).post(multipart).build()
         return requestJson(transferClient, request, UploadBundleResponse.serializer())
+    }
+
+    override suspend fun setBundleBookmark(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+        bookmarked: Boolean,
+    ): ToggleBookmarkResponse {
+        val payload = apiJson.encodeToString(
+            SetBundleBookmarkRequest.serializer(),
+            SetBundleBookmarkRequest(bookmarked = bookmarked),
+        )
+        val request = signedRequest(apiUrl(serverUrl, "bundles", bundleId, "bookmark").build(), deviceId)
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, ToggleBookmarkResponse.serializer())
+    }
+
+    override suspend fun batchDeleteBundles(
+        serverUrl: String,
+        deviceId: String,
+        bundleIds: List<String>,
+    ): BatchDeleteBundlesResponse {
+        val payload = apiJson.encodeToString(
+            BatchDeleteBundlesRequest.serializer(),
+            BatchDeleteBundlesRequest(ids = bundleIds),
+        )
+        val request = signedRequest(apiUrl(serverUrl, "bundles", "batch-delete").build(), deviceId)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, BatchDeleteBundlesResponse.serializer())
     }
 
     override suspend fun deleteBundle(
@@ -1037,7 +1087,8 @@ class OkHttpArielBackendClient(
         return ArielApiException(
             statusCode = code,
             code = error?.code ?: "HTTP_$code",
-            message = error?.message ?: "서버 요청에 실패했습니다 (HTTP $code)",
+            message = error?.let { tagAndBookmarkErrorMessage(it.code) ?: it.message }
+                ?: "서버 요청에 실패했습니다 (HTTP $code)",
         )
     }
 

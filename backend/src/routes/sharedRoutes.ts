@@ -19,6 +19,7 @@ import {
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
+import { normalizeTags, parseTagsField } from '../tags.js';
 import { type StagingSession, toBundleDto } from '../types.js';
 
 export interface SharedRoutesDeps {
@@ -30,9 +31,25 @@ export interface SharedRoutesDeps {
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
 
+const bookmarkedQuerySchema = z
+  .enum(['true', 'false', '1', '0'])
+  .optional()
+  .transform((value) => value === 'true' || value === '1');
+
 const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+  q: z.string().trim().optional(),
+  category: z.enum(['all', 'title', 'file', 'tag']).default('all'),
+  bookmarked: bookmarkedQuerySchema,
+});
+
+const tagsQuerySchema = z.object({ bookmarked: bookmarkedQuerySchema });
+
+const bookmarkBodySchema = z.object({ bookmarked: z.boolean() }).strict();
+
+const batchDeleteBodySchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(200),
 });
 
 const desktopTargetSchema = z.enum(DESKTOP_TARGETS);
@@ -179,6 +196,7 @@ export async function registerSharedRoutes(
 
       let title: string | null = null;
       let memo: string | null = null;
+      let rawTags: string[] = [];
 
       for await (const part of request.parts()) {
         if (part.type === 'field') {
@@ -187,6 +205,11 @@ export async function registerSharedRoutes(
             title = parseTextField('title', value, TITLE_MAX_LENGTH, part.valueTruncated);
           } else if (part.fieldname === 'memo') {
             memo = parseTextField('memo', value, MEMO_MAX_LENGTH, part.valueTruncated);
+          } else if (part.fieldname === 'tags') {
+            const fieldTags = parseTagsField(value, part.valueTruncated);
+            // Refuses bad tags right away instead of after all the files that follow.
+            normalizeTags(fieldTags);
+            rawTags = rawTags.concat(fieldTags);
           }
         } else {
           const staging = stagingSession.stageFileStream({
@@ -228,6 +251,7 @@ export async function registerSharedRoutes(
         stagingSession,
         title,
         memo,
+        tags: normalizeTags(rawTags),
         uploadedByDeviceId: request.authenticatedDevice?.id ?? null,
       });
 
@@ -255,9 +279,27 @@ export async function registerSharedRoutes(
   });
 
   app.get('/api/v1/bundles', async (request) => {
-    const { limit, offset } = listQuerySchema.parse(request.query);
-    const result = db.listBundles({ limit, offset });
+    const { limit, offset, q, category, bookmarked } = listQuerySchema.parse(request.query);
+    const result = db.listBundles({ limit, offset, q, category, bookmarkedOnly: bookmarked });
     return { items: result.items.map(toBundleDto), total: result.total, limit, offset };
+  });
+
+  app.get('/api/v1/tags', async (request) => {
+    const { bookmarked } = tagsQuerySchema.parse(request.query);
+    return { tags: db.listTagCounts({ bookmarkedOnly: bookmarked }) };
+  });
+
+  app.post('/api/v1/bundles/batch-delete', async (request) => {
+    const { ids } = batchDeleteBodySchema.parse(request.body);
+    const { deletedIds, storage: stats } = await storage.deleteBundles([...new Set(ids)]);
+    return { deletedIds, deletedCount: deletedIds.length, storage: stats };
+  });
+
+  app.patch<IdParams>('/api/v1/bundles/:id/bookmark', async (request) => {
+    const { bookmarked } = bookmarkBodySchema.parse(request.body);
+    const result = await storage.setBundleBookmark(request.params.id, bookmarked);
+    if (!result) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    return { bundle: toBundleDto(result.bundle), storage: result.storage };
   });
 
   app.get<IdParams>('/api/v1/bundles/:id', async (request) => {

@@ -9,6 +9,7 @@ import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.UploadSourceReader
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
+import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
@@ -27,6 +28,7 @@ import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
+import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
@@ -553,7 +555,9 @@ class DirectTransferViewModelTest {
         override suspend fun getStorageStats(serverUrl: String, deviceId: String) = StorageStatsDto(0L, 1000L, 1000L, 0, 0)
         override suspend fun listBundles(serverUrl: String, deviceId: String, limit: Int, offset: Int) = BundleListResponse(emptyList(), 0, limit, offset)
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto = error("unused")
-        override suspend fun uploadBundle(serverUrl: String, deviceId: String, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
+        override suspend fun uploadBundle(serverUrl: String, deviceId: String, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, tags: List<String>, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
+        override suspend fun setBundleBookmark(serverUrl: String, deviceId: String, bundleId: String, bookmarked: Boolean): ToggleBookmarkResponse = error("unused")
+        override suspend fun batchDeleteBundles(serverUrl: String, deviceId: String, bundleIds: List<String>): BatchDeleteBundlesResponse = error("unused")
         override suspend fun deleteBundle(serverUrl: String, deviceId: String, bundleId: String): DeleteBundleResponse = error("unused")
         override suspend fun downloadFile(serverUrl: String, deviceId: String, fileId: String, fallbackFileName: String, fallbackMimeType: String, expectedSize: Long, destination: DownloadDestination, onProgress: (TransferProgress) -> Unit): SavedFileResult = error("unused")
         override suspend fun downloadArchive(serverUrl: String, deviceId: String, bundle: BundleDto, destination: DownloadDestination, onProgress: (TransferProgress) -> Unit): SavedFileResult = error("unused")

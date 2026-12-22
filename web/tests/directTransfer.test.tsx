@@ -76,6 +76,8 @@ describe('LobbyView direct transfer overhaul', () => {
           availableBytes: 29 * 1024 * 1024 * 1024,
           bundleCount: 3,
           fileCount: 7,
+          bookmarkedBytes: 0,
+          bookmarkedBundleCount: 0,
         }}
         onNavigate={onNavigate}
       />,
@@ -89,6 +91,8 @@ describe('LobbyView direct transfer overhaul', () => {
 
     const direct = screen.getByTestId('mobile-nav-direct');
     expect(direct).toHaveTextContent(/^DIRECT직접 전송$/);
+    expect(direct.parentElement).toHaveClass('mobile-secondary-row');
+    expect(direct.querySelector('.pc-rect-icon-card svg')).toHaveAttribute('stroke-width', '1.8');
     expect(
       screen.getByTestId('mobile-nav-download').compareDocumentPosition(direct) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -428,6 +432,26 @@ describe('DirectTransferPanel flow', () => {
     await waitFor(() => {
       expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(3);
     });
+  });
+
+  it('shows a dashed card with a spinner while the devices are loading', async () => {
+    let answer: (list: { items: [] }) => void = () => {};
+    vi.mocked(apiClient.fetchDirectTransferTargets).mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    render(<DirectTransferPanel onBackHome={vi.fn()} onTriggerDialogue={vi.fn()} />);
+    const loading = screen.getByTestId('direct-devices-loading');
+    expect(loading).toHaveClass('empty-dashed-box');
+    expect(loading.querySelector('.direct-spinner')).toHaveClass('device-load-spinner');
+    expect(loading.querySelector('.empty-dashed-label')).toHaveTextContent(
+      '승인된 기기를 불러오는 중',
+    );
+
+    await act(async () => answer({ items: [] }));
+    expect(screen.queryByTestId('direct-devices-loading')).toBeNull();
+    expect(
+      screen.getByTestId('direct-no-devices').querySelector('.empty-dashed-label'),
+    ).toHaveTextContent('전송할 수 있는 승인된 기기가 없어요.');
   });
 
   it('refreshes the device list on every entry to the device step', async () => {

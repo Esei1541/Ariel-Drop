@@ -15,7 +15,7 @@ export function EmptyFileBox({ icon = 'fileImage', text, testId, onPick }: Empty
       <span className="empty-dashed-icon">
         <Icon name={icon} size={20} />
       </span>
-      <span className={`empty-dashed-text ${onPick ? 'pick' : ''}`}>{text}</span>
+      <span className={onPick ? 'empty-dashed-text pick' : 'empty-dashed-label'}>{text}</span>
     </>
   );
   if (!onPick) {

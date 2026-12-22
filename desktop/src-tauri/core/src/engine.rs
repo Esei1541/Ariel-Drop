@@ -562,22 +562,28 @@ impl Engine {
 
     /// Forwards one of the requests the web screens make. Anything else is refused, so a page can
     /// never sign an arbitrary request with the device key.
-    pub async fn request(&self, method: &str, path: &str) -> Result<Value> {
+    pub async fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let route = path.split('?').next().unwrap_or_default();
         let method = match (method, route) {
             (
                 "GET",
                 "/api/v1/storage"
                 | "/api/v1/bundles"
+                | "/api/v1/tags"
                 | "/api/v1/direct-transfers/targets"
                 | "/api/v1/direct-transfers/storage",
             ) => Method::GET,
+            ("PATCH", route) if matches!(segments(route).as_slice(), ["bundles", _, "bookmark"]) => {
+                Method::PATCH
+            }
+            ("POST", "/api/v1/bundles/batch-delete") => Method::POST,
             ("DELETE", route) if matches!(segments(route).as_slice(), ["bundles", _]) => Method::DELETE,
             _ => return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
         };
+        let body = body.filter(|_| matches!(method, Method::PATCH | Method::POST));
         self.call(|s| {
-            let method = method.clone();
-            async move { s.json(method, path, None).await }
+            let (method, body) = (method.clone(), body.clone());
+            async move { s.json(method, path, body).await }
         })
         .await
     }
@@ -625,11 +631,15 @@ impl Engine {
         job: &str,
         title: &str,
         memo: &str,
+        tags: &[String],
         files: Vec<UploadFile>,
     ) -> Result<Value> {
         let fields = [("title", title.trim()), ("memo", memo.trim())];
-        let fields =
+        let mut fields: Vec<_> =
             fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.to_owned())).collect();
+        if !tags.is_empty() {
+            fields.push(("tags", json!(tags).to_string()));
+        }
         self.upload(job, "/api/v1/bundles", fields, files).await
     }
 

@@ -155,7 +155,7 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
                 .fillMaxWidth(),
         ) {
             // 444dp on the 412dp wide design canvas; short screens give way to the bubble first.
-            val bubbleSlot = (maxHeight * 0.28f).coerceIn(106.dp, 126.dp)
+            val bubbleSlot = (maxHeight * 0.28f).coerceIn(106.dp, 125.dp)
             val standingHeight = minOf(maxWidth * (444f / 412f), maxHeight - bubbleSlot).coerceAtLeast(96.dp)
             val bubbleStart = standingHeight * STANDING_ASPECT * 0.16f
             LobbyCharacter(
@@ -270,7 +270,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                 LobbyDirectButton(
                     onIntent = onIntent,
                     modifier = Modifier.widthIn(min = width * 0.183f),
-                    scale = maxOf(directHeight / 53.dp, 1f),
+                    scale = maxOf(directHeight / 54.dp, 1f),
                     minHeight = directHeight,
                 )
                 // Low screens move the settings button down, so that it stays clear of the direct button.
@@ -464,7 +464,7 @@ private fun LobbyDirectButton(
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
-    minHeight: Dp = 53.dp,
+    minHeight: Dp = 54.dp,
 ) {
     LobbyRectButton(
         title = "직접 전송",

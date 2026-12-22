@@ -14,8 +14,10 @@ import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.UploadSourceReader
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
+import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.BundleSearchCategory
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
@@ -27,6 +29,8 @@ import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
+import com.arieldrop.app.core.model.TagSuggestion
+import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
@@ -708,28 +712,206 @@ class ArielViewModelTest {
     }
 
     @Test
-    fun startingDownloadClearsInlineDeleteConfirmForSameBundle() = vmTest {
-        val target = bundle("alpha")
-        backend.bundles = listOf(target)
+    fun tagsAreNormalizedAndAddedOnlyOnce() = vmTest {
         val vm = approvedVm()
+        fun add(text: String) {
+            vm.onIntent(ArielIntent.UploadTagInputChanged(text))
+            vm.onIntent(ArielIntent.AddUploadTag)
+        }
+        add("  ##여름   휴가 ")
+        add("Work")
+        add("#WORK")
+        add("C#")
+        add("  # ")
+
+        assertEquals(listOf("여름 휴가", "Work", "C#"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+        assertNull(vm.state.value.uploadTagError)
+
+        vm.onIntent(ArielIntent.RemoveUploadTag("Work"))
+        assertEquals(listOf("여름 휴가", "C#"), vm.state.value.uploadTags)
+    }
+
+    @Test
+    fun commaAddsTheTagBeforeItAndKeepsTheRest() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행"))
+        assertTrue(vm.state.value.uploadTags.isEmpty())
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행,"))
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged("바다, , #산,사"))
+        assertEquals(listOf("여행", "바다", "산"), vm.state.value.uploadTags)
+        assertEquals("사", vm.state.value.uploadTagInput)
+    }
+
+    @Test
+    fun tagLimitsKeepTheRefusedTextWithItsReason() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.UploadTagInputChanged("a".repeat(51)))
+        vm.onIntent(ArielIntent.AddUploadTag)
+        assertTrue(vm.state.value.uploadTags.isEmpty())
+        assertEquals("a".repeat(51), vm.state.value.uploadTagInput)
+        assertEquals("태그는 50자까지 입력할 수 있습니다", vm.state.value.uploadTagError)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged("a".repeat(50)))
+        assertNull(vm.state.value.uploadTagError)
+        vm.onIntent(ArielIntent.AddUploadTag)
+        assertEquals(1, vm.state.value.uploadTags.size)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged((1..19).joinToString("") { "t$it," }))
+        assertEquals(20, vm.state.value.uploadTags.size)
+        vm.onIntent(ArielIntent.UploadTagInputChanged("하나 더"))
+        vm.onIntent(ArielIntent.AddUploadTag)
+        assertEquals(20, vm.state.value.uploadTags.size)
+        assertEquals("하나 더", vm.state.value.uploadTagInput)
+        assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
+    }
+
+    @Test
+    fun uploadSendsTagsAndClearsThem() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행,바다,"))
         val gate = CompletableDeferred<Unit>()
-        backend.archiveGate = gate
-
-        vm.onIntent(ArielIntent.AskDelete(target))
-        assertEquals(target, vm.state.value.deleteTarget)
-
-        vm.onIntent(ArielIntent.DownloadZip(target))
+        backend.uploadGate = gate
+        vm.onIntent(ArielIntent.SubmitUpload)
         runCurrent()
+        assertEquals(listOf("여행", "바다"), backend.lastUploadTags)
 
-        assertNull(vm.state.value.deleteTarget)
-        assertEquals("alpha", vm.state.value.activeDownload?.bundleId)
-
-        vm.onIntent(ArielIntent.ConfirmDelete)
-        runCurrent()
-        assertTrue(backend.deletedIds.isEmpty())
+        // The tags of a running upload are fixed.
+        vm.onIntent(ArielIntent.RemoveUploadTag("여행"))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("산,"))
+        assertEquals(listOf("여행", "바다"), vm.state.value.uploadTags)
 
         gate.complete(Unit)
         advanceUntilIdle()
+        assertTrue(vm.state.value.uploadTags.isEmpty())
+        assertEquals("", vm.state.value.uploadTagInput)
+    }
+
+    @Test
+    fun uploadTakesTheTagsStillInTheField() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행,"))
+        vm.onIntent(ArielIntent.UploadTagInputChanged(" #여름   바다 "))
+        val gate = CompletableDeferred<Unit>()
+        backend.uploadGate = gate
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+
+        assertEquals(1, backend.uploadCalls)
+        assertEquals(listOf("여행", "여름 바다"), backend.lastUploadTags)
+        assertEquals(listOf("여행", "여름 바다"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.uploadTags.isEmpty())
+    }
+
+    @Test
+    fun fifoUploadTakesTheTagsStillInTheField() = vmTest {
+        backend.storage = stats(used = 600, max = 1_000, bundles = 1)
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", 500L))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행"))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        assertTrue(vm.state.value.confirmingFifoUpload)
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+
+        // Typed while the confirmation is shown.
+        vm.onIntent(ArielIntent.UploadTagInputChanged("바다"))
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+        assertEquals(1, backend.uploadCalls)
+        assertEquals(listOf("여행", "바다"), backend.lastUploadTags)
+    }
+
+    @Test
+    fun refusedTagInTheFieldStopsTheUpload() = vmTest {
+        backend.storage = stats(used = 600, max = 1_000, bundles = 1)
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", 500L))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("a".repeat(51)))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertFalse(vm.state.value.isUploading)
+        assertEquals("a".repeat(51), vm.state.value.uploadTagInput)
+        assertEquals("태그는 50자까지 입력할 수 있습니다", vm.state.value.uploadTagError)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged((1..20).joinToString("") { "t$it," }))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        assertTrue(vm.state.value.confirmingFifoUpload)
+        vm.onIntent(ArielIntent.UploadTagInputChanged("하나 더"))
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertEquals("하나 더", vm.state.value.uploadTagInput)
+        assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
+        assertEquals(0, backend.uploadCalls)
+    }
+
+    @Test
+    fun failedUploadKeepsTags() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행,"))
+        backend.uploadError = ArielApiException(413, "BOOKMARK_STORAGE_FULL", "full")
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+        assertEquals("북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다", vm.state.value.errorMessage)
+        assertDialogue(vm, DialogueAction.UPLOAD_FAIL)
+    }
+
+    @Test
+    fun bookmarksThatFillTheStorageBlockUploadWithoutFifoConfirmation() = vmTest {
+        backend.storage = stats(used = 1_000, max = 1_000, bundles = 1).copy(bookmarkedBytes = 1_000)
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+
+        assertTrue(vm.state.value.isBookmarkStorageFull)
+        assertFalse(vm.state.value.isBlockedByBookmarkCapacity)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertEquals(0, backend.uploadCalls)
+    }
+
+    @Test
+    fun uploadThatDoesNotFitBesideBookmarksIsBlockedWithoutFifoConfirmation() = vmTest {
+        backend.storage = stats(used = 900, max = 1_000, bundles = 2).copy(bookmarkedBytes = 600)
+        val vm = approvedVm()
+        fun pick(size: Long) {
+            vm.onIntent(ArielIntent.ClearUploadFiles)
+            vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", size))))
+        }
+
+        pick(401)
+        assertFalse(vm.state.value.isBookmarkStorageFull)
+        assertTrue(vm.state.value.isBlockedByBookmarkCapacity)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertEquals(0, backend.uploadCalls)
+
+        // A bundle larger than the whole storage is refused for its own size.
+        pick(1_001)
+        assertFalse(vm.state.value.isBlockedByBookmarkCapacity)
+
+        // Exactly the space beside the bookmarks is reachable by automatic deletion.
+        pick(400)
+        assertFalse(vm.state.value.isBlockedByBookmarkCapacity)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        assertTrue(vm.state.value.confirmingFifoUpload)
     }
 
     @Test
@@ -1037,63 +1219,339 @@ class ArielViewModelTest {
         assertNull(withTimeoutOrNull(1) { vm.effects.first() })
     }
 
-    // Delete
+    // Search and bookmarks
 
-    @Test
-    fun deleteCanBeCancelled() = vmTest {
-        backend.bundles = listOf(bundle("b1"))
-        val vm = approvedVm()
-        val target = vm.state.value.bundles.single()
+    private fun searchBundles() = listOf(
+        bundle("alpha").copy(
+            title = "Alpha 여행",
+            memo = "바다 사진",
+            tags = listOf("여행", "Photo"),
+            files = listOf(file("f1", "Report.PDF")),
+            bookmarked = true,
+        ),
+        bundle("beta").copy(title = "Beta", tags = listOf("여행"), files = listOf(file("f2", "photo-1.png"))),
+        bundle("gamma").copy(title = null, tags = listOf("업무", "C#"), bookmarked = true),
+    )
 
-        vm.onIntent(ArielIntent.AskDelete(target))
-        assertDialogue(vm, DialogueAction.ASK_DELETE)
-        assertEquals(target, vm.state.value.deleteTarget)
+    private fun ArielViewModel.visibleIds() = state.value.visibleBundles().map { it.id }
 
-        vm.onIntent(ArielIntent.CancelDelete)
-        advanceUntilIdle()
-        assertDialogue(vm, DialogueAction.CANCEL_DELETE)
-        assertNull(vm.state.value.deleteTarget)
-        assertTrue(backend.deletedIds.isEmpty())
+    private fun ArielViewModel.search(query: String, category: BundleSearchCategory) {
+        onIntent(ArielIntent.SearchCategoryChanged(category))
+        onIntent(ArielIntent.SearchQueryChanged(query))
     }
 
     @Test
-    fun deleteRunsOnlyAfterConfirmation() = vmTest {
+    fun searchMatchesOnlyTheChosenCategory() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        assertEquals(listOf("alpha", "beta", "gamma"), vm.visibleIds())
+
+        val expected = listOf(
+            Triple("  ALPHA ", BundleSearchCategory.TITLE, listOf("alpha")),
+            Triple("바다", BundleSearchCategory.TITLE, emptyList()),
+            Triple("report.pdf", BundleSearchCategory.FILE, listOf("alpha")),
+            Triple("photo", BundleSearchCategory.FILE, listOf("beta")),
+            Triple("photo", BundleSearchCategory.TAG, listOf("alpha")),
+            Triple("#여행", BundleSearchCategory.TAG, listOf("alpha", "beta")),
+            Triple("#", BundleSearchCategory.TAG, listOf("gamma")),
+            Triple("바다", BundleSearchCategory.ALL, listOf("alpha")),
+            Triple("photo", BundleSearchCategory.ALL, listOf("alpha", "beta")),
+            Triple("업무", BundleSearchCategory.ALL, listOf("gamma")),
+            Triple("없는 말", BundleSearchCategory.ALL, emptyList()),
+            Triple("   ", BundleSearchCategory.TAG, listOf("alpha", "beta", "gamma")),
+        )
+        expected.forEach { (query, category, ids) ->
+            vm.search(query, category)
+            assertEquals("$category '$query'", ids, vm.visibleIds())
+        }
+
+        vm.onIntent(ArielIntent.ResetSearch)
+        assertEquals("", vm.state.value.searchQuery)
+        assertEquals(BundleSearchCategory.ALL, vm.state.value.searchCategory)
+        assertEquals(3, vm.visibleIds().size)
+    }
+
+    @Test
+    fun bookmarkFilterNarrowsSearchAndTagSuggestions() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.search("", BundleSearchCategory.TAG)
+        assertEquals(
+            listOf(TagSuggestion("여행", 2), TagSuggestion("C#", 1), TagSuggestion("Photo", 1), TagSuggestion("업무", 1)),
+            vm.state.value.tagSuggestions(),
+        )
+
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        assertEquals(listOf("alpha", "gamma"), vm.visibleIds())
+        vm.onIntent(ArielIntent.SearchQueryChanged("#여"))
+        assertEquals(listOf("alpha"), vm.visibleIds())
+        assertEquals(listOf(TagSuggestion("여행", 1)), vm.state.value.tagSuggestions())
+
+        vm.onIntent(ArielIntent.ClearBookmarkFilter)
+        assertEquals(listOf("alpha", "beta"), vm.visibleIds())
+    }
+
+    @Test
+    fun loneHashSuggestsEveryTagButStillSearchesForIt() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        listOf("#", " ## ").forEach { typed ->
+            vm.search(typed, BundleSearchCategory.TAG)
+            assertEquals("'$typed'", listOf("여행", "C#", "Photo", "업무"), vm.state.value.tagSuggestions().map { it.tag })
+        }
+        vm.search("#", BundleSearchCategory.TAG)
+        assertEquals(listOf("gamma"), vm.visibleIds())
+
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        assertEquals(listOf("C#", "Photo", "업무", "여행"), vm.state.value.tagSuggestions().map { it.tag })
+    }
+
+    @Test
+    fun tagSuggestionsCountSpellingsThatDifferOnlyInCaseTogether() = vmTest {
+        backend.bundles = listOf(
+            bundle("b1").copy(tags = listOf("travel", "Zoo")),
+            bundle("b2").copy(tags = listOf("Travel", "apple")),
+        )
+        val vm = approvedVm()
+        vm.search("", BundleSearchCategory.TAG)
+        assertEquals(
+            listOf(TagSuggestion("Travel", 2), TagSuggestion("apple", 1), TagSuggestion("Zoo", 1)),
+            vm.state.value.tagSuggestions(),
+        )
+    }
+
+    @Test
+    fun searchMenusOpenOneAtATime() = vmTest {
+        val vm = approvedVm()
+        // Suggestions belong to the tag category only.
+        vm.onIntent(ArielIntent.SetSearchSuggestOpen(true))
+        assertFalse(vm.state.value.searchSuggestOpen)
+
+        vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
+        vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TAG))
+        assertFalse(vm.state.value.searchDropdownOpen)
+        vm.onIntent(ArielIntent.SearchQueryChanged("여"))
+        assertTrue(vm.state.value.searchSuggestOpen)
+        vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
+        assertFalse(vm.state.value.searchSuggestOpen)
+        vm.onIntent(ArielIntent.SetSearchSuggestOpen(true))
+        assertFalse(vm.state.value.searchDropdownOpen)
+
+        vm.onIntent(ArielIntent.PickTagSuggestion("여행"))
+        assertEquals("여행", vm.state.value.searchQuery)
+        assertFalse(vm.state.value.searchSuggestOpen)
+        vm.onIntent(ArielIntent.ClearSearchQuery)
+        assertEquals("", vm.state.value.searchQuery)
+        assertEquals(BundleSearchCategory.TAG, vm.state.value.searchCategory)
+    }
+
+    @Test
+    fun togglingBookmarkUpdatesBundleStorageAndSpeaksBriefly() = vmTest {
         backend.bundles = listOf(bundle("b1"), bundle("b2"))
         val vm = approvedVm()
-
-        vm.onIntent(ArielIntent.ConfirmDelete)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
         advanceUntilIdle()
-        assertTrue(backend.deletedIds.isEmpty())
+        val gate = CompletableDeferred<Unit>()
+        backend.bookmarkGate = gate
 
-        vm.onIntent(ArielIntent.AskDelete(vm.state.value.bundles.first()))
-        vm.onIntent(ArielIntent.ConfirmDelete)
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("b2"))
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("b2"))
+        runCurrent()
+        assertEquals(setOf("b2"), vm.state.value.bookmarkingBundleIds)
+        gate.complete(Unit)
         runCurrent()
 
-        assertEquals(listOf("b1"), backend.deletedIds)
+        assertEquals(listOf("b2" to true), backend.bookmarkRequests)
+        assertEquals(listOf(false, true), vm.state.value.bundles.map { it.bookmarked })
+        assertEquals(10L, vm.state.value.storage?.bookmarkedBytes)
+        assertTrue(vm.state.value.bookmarkingBundleIds.isEmpty())
+        assertEquals("자동 정리에서 제외해 뒀어요.", vm.state.value.dialogue.text)
+        advanceUntilIdle()
+        assertDialogue(vm, DialogueAction.ENTER_DOWNLOAD)
+
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("b2"))
+        runCurrent()
+        assertEquals("b2" to false, backend.bookmarkRequests.last())
+        assertEquals("북마크를 해제했어요.", vm.state.value.dialogue.text)
+        assertTrue(vm.state.value.bundles.none { it.bookmarked })
+    }
+
+    @Test
+    fun failedBookmarkKeepsTheOldState() = vmTest {
+        backend.bundles = listOf(bundle("b1"))
+        val vm = approvedVm()
+        backend.bookmarkError = IOException("offline")
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("b1"))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.bundles.single().bookmarked)
+        assertTrue(vm.state.value.bookmarkingBundleIds.isEmpty())
+        assertEquals("네트워크 오류가 발생했습니다", vm.state.value.errorMessage)
+    }
+
+    // Delete mode
+
+    @Test
+    fun enteringDeleteModeReplacesATemporaryLineAndKeepsFilters() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.search("여행", BundleSearchCategory.TAG)
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("alpha"))
+        runCurrent()
+        assertEquals("북마크를 해제했어요.", vm.state.value.dialogue.text)
+
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        assertDialogue(vm, DialogueAction.ENTER_DELETE_MODE)
+        // The timer of the temporary line must not bring the older line back.
+        advanceUntilIdle()
+        assertDialogue(vm, DialogueAction.ENTER_DELETE_MODE)
+        assertTrue(vm.state.value.isDeleteMode)
+        assertTrue(vm.state.value.bookmarkOnly)
+        assertEquals("여행", vm.state.value.searchQuery)
+        assertTrue(vm.state.value.selectedBundleIds.isEmpty())
+        assertFalse(vm.state.value.searchSuggestOpen)
+
+        vm.onIntent(ArielIntent.ToggleBundleSelection("gamma"))
+        vm.onIntent(ArielIntent.ExitDeleteMode)
+        assertDialogue(vm, DialogueAction.CANCEL_DELETE)
+        assertFalse(vm.state.value.isDeleteMode)
+        assertTrue(vm.state.value.selectedBundleIds.isEmpty())
+        assertTrue(backend.deleteRequests.isEmpty())
+    }
+
+    @Test
+    fun selectionSurvivesSearchAndSelectAllTouchesOnlyVisibleBundles() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.ToggleBundleSelection("gamma"))
+        assertTrue("Selecting needs the delete mode", vm.state.value.selectedBundleIds.isEmpty())
+
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ToggleBundleSelection("gamma"))
+        vm.search("여행", BundleSearchCategory.TAG)
+        assertEquals(setOf("gamma"), vm.state.value.selectedBundleIds)
+        assertFalse(vm.state.value.allVisibleSelected())
+
+        vm.onIntent(ArielIntent.ToggleSelectAllVisible)
+        assertEquals(setOf("alpha", "beta", "gamma"), vm.state.value.selectedBundleIds)
+        assertTrue(vm.state.value.allVisibleSelected())
+        assertEquals(2, vm.state.value.selectedBookmarkedCount())
+
+        vm.onIntent(ArielIntent.ToggleSelectAllVisible)
+        assertEquals(setOf("gamma"), vm.state.value.selectedBundleIds)
+
+        vm.onIntent(ArielIntent.SearchQueryChanged("없는 태그"))
+        assertFalse(vm.state.value.allVisibleSelected())
+        vm.onIntent(ArielIntent.ToggleSelectAllVisible)
+        assertEquals(setOf("gamma"), vm.state.value.selectedBundleIds)
+    }
+
+    @Test
+    fun batchDeleteRemovesSelectedBundlesAndLeavesDeleteMode() = vmTest {
+        backend.bundles = listOf(bundle("b1"), bundle("b2"), bundle("b3"))
+        val vm = approvedVm()
+
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
+        advanceUntilIdle()
+        assertTrue("Nothing is selected yet", backend.deleteRequests.isEmpty())
+
+        vm.onIntent(ArielIntent.ToggleBundleSelection("b1"))
+        vm.onIntent(ArielIntent.ToggleBundleSelection("b3"))
+        val gate = CompletableDeferred<Unit>()
+        backend.deleteGate = gate
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
+        runCurrent()
+        assertTrue(vm.state.value.isDeleting)
+        vm.onIntent(ArielIntent.ToggleBundleSelection("b2"))
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("b1", "b3")), backend.deleteRequests)
         assertEquals(listOf("b2"), vm.state.value.bundles.map { it.id })
         assertEquals(1, vm.state.value.bundleTotal)
-        assertNull(vm.state.value.deleteTarget)
+        assertEquals(50L, vm.state.value.storage?.usedBytes)
         assertFalse(vm.state.value.isDeleting)
-        assertNull(vm.state.value.noticeMessage)
-        assertEquals("묶음을 삭제했어요.", vm.state.value.dialogue.text)
-
-        advanceUntilIdle()
+        assertFalse(vm.state.value.isDeleteMode)
+        assertTrue(vm.state.value.selectedBundleIds.isEmpty())
         assertDialogue(vm, DialogueAction.DONE_DELETE)
     }
 
     @Test
-    fun deleteFailureKeepsBundle() = vmTest {
-        backend.bundles = listOf(bundle("b1"))
+    fun batchDeleteSplitsSelectionsAboveTheServerLimit() = vmTest {
+        backend.bundles = (1..450).map { bundle("b$it") }
         val vm = approvedVm()
-        backend.deleteError = IOException("offline")
-
-        vm.onIntent(ArielIntent.AskDelete(vm.state.value.bundles.single()))
-        vm.onIntent(ArielIntent.ConfirmDelete)
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ToggleSelectAllVisible)
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
         advanceUntilIdle()
 
-        assertEquals(listOf("b1"), vm.state.value.bundles.map { it.id })
+        assertEquals(listOf(200, 200, 50), backend.deleteRequests.map { it.size })
+        assertTrue(vm.state.value.bundles.isEmpty())
+        assertFalse(vm.state.value.isDeleteMode)
+    }
+
+    @Test
+    fun failedBatchDeleteKeepsBundlesAndSelection() = vmTest {
+        backend.bundles = listOf(bundle("b1"), bundle("b2"))
+        val vm = approvedVm()
+        backend.deleteError = IOException("offline")
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ToggleBundleSelection("b1"))
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
+        advanceUntilIdle()
+
+        assertEquals(listOf("b1", "b2"), vm.state.value.bundles.map { it.id })
         assertEquals("네트워크 오류가 발생했습니다", vm.state.value.errorMessage)
         assertFalse(vm.state.value.isDeleting)
+        assertTrue(vm.state.value.isDeleteMode)
+        assertEquals(setOf("b1"), vm.state.value.selectedBundleIds)
+    }
+
+    @Test
+    fun bundleBeingDownloadedIsNotDeleted() = vmTest {
+        backend.bundles = listOf(bundle("b1"))
+        val vm = approvedVm()
+        val gate = CompletableDeferred<Unit>()
+        backend.archiveGate = gate
+        vm.onIntent(ArielIntent.DownloadZip(vm.state.value.bundles.single()))
+        runCurrent()
+
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ToggleBundleSelection("b1"))
+        assertFalse(vm.state.value.canConfirmBatchDelete)
+        vm.onIntent(ArielIntent.ConfirmBatchDelete)
+        runCurrent()
+        assertTrue(backend.deleteRequests.isEmpty())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.canConfirmBatchDelete)
+    }
+
+    @Test
+    fun goingHomeLeavesDeleteModeAndForgetsTheSearch() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.search("여행", BundleSearchCategory.TAG)
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ToggleBundleSelection("alpha"))
+        vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
+
+        vm.onIntent(ArielIntent.GoHome)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.isDeleteMode)
+        assertTrue(vm.state.value.selectedBundleIds.isEmpty())
+        assertFalse(vm.state.value.searchDropdownOpen)
+        assertEquals("", vm.state.value.searchQuery)
+        assertEquals(BundleSearchCategory.ALL, vm.state.value.searchCategory)
+        assertFalse(vm.state.value.bookmarkOnly)
+        assertDialogue(vm, DialogueAction.RETURN_HOME)
     }
 
     // Lobby dialogue
@@ -1649,6 +2107,7 @@ class ArielViewModelTest {
         var uploadEvicted: List<String> = emptyList()
         var lastUploadTitle: String? = null
         var lastUploadMemo: String? = null
+        var lastUploadTags: List<String> = emptyList()
 
         val downloadedFileIds = mutableListOf<String>()
         var downloadError: Exception? = null
@@ -1658,8 +2117,13 @@ class ArielViewModelTest {
         var archiveGate: CompletableDeferred<Unit>? = null
         var saveAllReport = SaveAllReport(0, 0, emptyList(), emptyList())
 
-        val deletedIds = mutableListOf<String>()
+        val deleteRequests = mutableListOf<List<String>>()
         var deleteError: Exception? = null
+        var deleteGate: CompletableDeferred<Unit>? = null
+
+        val bookmarkRequests = mutableListOf<Pair<String, Boolean>>()
+        var bookmarkError: Exception? = null
+        var bookmarkGate: CompletableDeferred<Unit>? = null
 
         private fun device(status: DeviceStatus, name: String = "Pixel Test") = PublicDeviceDto(
             id = "device-1",
@@ -1741,9 +2205,11 @@ class ArielViewModelTest {
             memo: String?,
             files: List<UploadFileDraft>,
             sourceReader: UploadSourceReader,
+            tags: List<String>,
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse {
             uploadCalls++
+            lastUploadTags = tags
             lastUploadTitle = title
             lastUploadMemo = memo
             onProgress(TransferProgress("업로드 중간", 512, 1024))
@@ -1756,11 +2222,41 @@ class ArielViewModelTest {
             serverUrl: String,
             deviceId: String,
             bundleId: String,
-        ): DeleteBundleResponse {
+        ): DeleteBundleResponse = error("unused")
+
+        override suspend fun setBundleBookmark(
+            serverUrl: String,
+            deviceId: String,
+            bundleId: String,
+            bookmarked: Boolean,
+        ): ToggleBookmarkResponse {
+            bookmarkRequests += bundleId to bookmarked
+            bookmarkGate?.await()
+            bookmarkError?.let { throw it }
+            bundles = bundles.map { if (it.id == bundleId) it.copy(bookmarked = bookmarked) else it }
+            val marked = bundles.filter { it.bookmarked }
+            return ToggleBookmarkResponse(
+                bundle = bundles.first { it.id == bundleId },
+                storage = stats(used = 100, max = 1_000, bundles = bundles.size)
+                    .copy(bookmarkedBytes = marked.sumOf { it.totalSize }, bookmarkedBundleCount = marked.size),
+            )
+        }
+
+        override suspend fun batchDeleteBundles(
+            serverUrl: String,
+            deviceId: String,
+            bundleIds: List<String>,
+        ): BatchDeleteBundlesResponse {
+            deleteRequests += bundleIds
+            deleteGate?.await()
             deleteError?.let { throw it }
-            deletedIds += bundleId
-            bundles = bundles.filterNot { it.id == bundleId }
-            return DeleteBundleResponse(true, bundleId, stats(used = 50, max = 1_000, bundles = bundles.size))
+            val deleted = bundles.map { it.id }.filter { it in bundleIds }
+            bundles = bundles.filterNot { it.id in bundleIds }
+            return BatchDeleteBundlesResponse(
+                deletedIds = deleted,
+                deletedCount = deleted.size,
+                storage = stats(used = 50, max = 1_000, bundles = bundles.size),
+            )
         }
 
         override suspend fun downloadFile(

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ForbiddenError } from '../errors.js';
+import { ForbiddenError, PayloadTooLargeError } from '../errors.js';
 import type {
   BundleRecord,
   BundleWithFiles,
@@ -12,6 +12,7 @@ import type {
   DirectTransferStatus,
   DirectTransferWithFiles,
   FileRecord,
+  TagCountDto,
 } from '../types.js';
 
 interface BundleRow {
@@ -22,6 +23,7 @@ interface BundleRow {
   file_count: number;
   created_at: number;
   uploaded_by_device_id: string | null;
+  bookmarked: number;
 }
 
 interface FileRow {
@@ -82,6 +84,15 @@ interface DirectTransferFileRow {
   height: number | null;
   sort_order: number;
   created_at: number;
+}
+
+export type BundleSearchCategory = 'all' | 'title' | 'file' | 'tag';
+
+export interface BundleFilter {
+  /** Text to look for. Empty or missing means no search. */
+  q?: string;
+  category?: BundleSearchCategory;
+  bookmarkedOnly?: boolean;
 }
 
 type DeletedBundleKeys = {
@@ -149,7 +160,8 @@ const SCHEMA = `
     total_size INTEGER NOT NULL CHECK (total_size >= 0),
     file_count INTEGER NOT NULL CHECK (file_count > 0),
     created_at INTEGER NOT NULL,
-    uploaded_by_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL
+    uploaded_by_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
+    bookmarked INTEGER NOT NULL DEFAULT 0
   );
   -- rowid cannot be named in an index expression; SQLite appends it to every
   -- index entry, so this index still serves ORDER BY created_at DESC, rowid DESC.
@@ -170,7 +182,59 @@ const SCHEMA = `
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_files_bundle_id ON files(bundle_id, sort_order ASC);
+
+  CREATE TABLE IF NOT EXISTS bundle_tags (
+    bundle_id TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (bundle_id, tag),
+    FOREIGN KEY (bundle_id) REFERENCES bundles(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_bundle_tags_tag ON bundle_tags(tag);
 `;
+
+/** Folds case for every script, and joins the split letters that macOS uses in file names. */
+function foldText(text: string): string {
+  return text.normalize('NFC').toLowerCase();
+}
+
+/** Builds the WHERE clause shared by a page of bundles and its total. */
+function buildBundleFilter(filter: BundleFilter): { where: string; params: string[] } {
+  const conditions: string[] = [];
+  const params: string[] = [];
+  if (filter.bookmarkedOnly) conditions.push('b.bookmarked = 1');
+
+  const text = foldText(filter.q?.trim() ?? '');
+  if (text.length > 0) {
+    const category = filter.category ?? 'all';
+    const matches: string[] = [];
+    if (category === 'title' || category === 'all') {
+      matches.push('text_contains(b.title, ?)');
+      params.push(text);
+    }
+    if (category === 'all') {
+      matches.push('text_contains(b.memo, ?)');
+      params.push(text);
+    }
+    if (category === 'file' || category === 'all') {
+      matches.push(
+        'EXISTS (SELECT 1 FROM files f WHERE f.bundle_id = b.id AND text_contains(f.original_name, ?))',
+      );
+      params.push(text);
+    }
+    if (category === 'tag' || category === 'all') {
+      const tagQuery = text.replace(/^#+\s*/, '');
+      matches.push(
+        'EXISTS (SELECT 1 FROM bundle_tags t WHERE t.bundle_id = b.id AND text_contains(t.tag, ?))',
+      );
+      // Tags are stored without a leading #. Fall back to literal text when only `#` was typed.
+      params.push(tagQuery.length > 0 ? tagQuery : text);
+    }
+    conditions.push(`(${matches.join(' OR ')})`);
+  }
+
+  return { where: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '', params };
+}
 
 function mapBundle(row: BundleRow): BundleRecord {
   return {
@@ -181,6 +245,7 @@ function mapBundle(row: BundleRow): BundleRecord {
     fileCount: row.file_count,
     createdAt: row.created_at,
     uploadedByDeviceId: row.uploaded_by_device_id,
+    bookmarked: row.bookmarked === 1,
   };
 }
 
@@ -264,9 +329,15 @@ export class ArielDatabase {
       this.db.exec('PRAGMA foreign_keys = ON;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
       this.db.exec('PRAGMA busy_timeout = 5000;');
+      // LIKE only ignores the case of ASCII letters and treats % and _ as wildcards.
+      this.db.function('text_contains', { deterministic: true }, (text, folded) =>
+        typeof text === 'string' && foldText(text).includes(String(folded)) ? 1 : 0,
+      );
+      this.db.function('fold_text', { deterministic: true }, (text) => foldText(String(text)));
       this.withTransaction(() => {
         this.db.exec(SCHEMA);
         this.migrateDevicesTableUnsafe();
+        this.migrateBundlesTableUnsafe();
       });
     } catch (error) {
       this.db.close();
@@ -295,6 +366,16 @@ export class ArielDatabase {
     }
   }
 
+  /** Idempotently adds the bookmark column to pre-existing bundles tables. */
+  private migrateBundlesTableUnsafe(): void {
+    const columns = this.db.prepare('PRAGMA table_info(bundles)').all() as unknown as Array<{
+      name: string;
+    }>;
+    if (!columns.some((column) => column.name === 'bookmarked')) {
+      this.db.exec('ALTER TABLE bundles ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
   withTransaction<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -311,17 +392,35 @@ export class ArielDatabase {
     }
   }
 
-  createBundleWithFiles(bundle: BundleRecord, files: FileRecord[]): BundleWithFiles {
-    return this.withTransaction(() => this.insertBundleUnsafe(bundle, files));
+  createBundleWithFiles(
+    bundle: BundleRecord,
+    files: FileRecord[],
+    tags: readonly string[] = [],
+  ): BundleWithFiles {
+    return this.withTransaction(() => this.insertBundleUnsafe(bundle, files, tags));
+  }
+
+  /** Bookmarked bundles are never evicted, so a new bundle has to fit beside all of them. */
+  assertFitsBesideBookmarks(requiredBytes: number, maxStorageBytes: number): void {
+    const bookmarkedBytes = this.getBookmarkedStorageBytes();
+    if (bookmarkedBytes + requiredBytes > maxStorageBytes) {
+      throw new PayloadTooLargeError(
+        'BOOKMARK_STORAGE_FULL',
+        'Bookmarked bundles fill storage capacity; unbookmark or delete bundles to free space',
+        { maxBytes: maxStorageBytes, bookmarkedBytes, requiredBytes },
+      );
+    }
   }
 
   /**
    * Atomically verifies device approval (if uploaded by a device), inserts the
-   * new bundle + files, and evicts oldest bundles FIFO if total size exceeds maxStorageBytes.
+   * new bundle + files + tags, and evicts the oldest bundles without a bookmark FIFO if total
+   * size exceeds maxStorageBytes. Throws before any change when bookmarks leave too little room.
    */
   commitBundleAndEvictFifo(input: {
     bundle: BundleRecord;
     files: FileRecord[];
+    tags: readonly string[];
     maxStorageBytes: number;
     requireApprovedDeviceId: string | null;
   }): { bundle: BundleWithFiles; evicted: DeletedBundleKeys[] } {
@@ -333,7 +432,9 @@ export class ArielDatabase {
         }
       }
 
-      const bundle = this.insertBundleUnsafe(input.bundle, input.files);
+      this.assertFitsBesideBookmarks(input.bundle.totalSize, input.maxStorageBytes);
+
+      const bundle = this.insertBundleUnsafe(input.bundle, input.files, input.tags);
       const evicted: DeletedBundleKeys[] = [];
 
       const currentTotal = this.getTotalStorageBytes();
@@ -354,12 +455,16 @@ export class ArielDatabase {
   }
 
   /** Must be called inside an open transaction. */
-  private insertBundleUnsafe(bundle: BundleRecord, files: FileRecord[]): BundleWithFiles {
+  private insertBundleUnsafe(
+    bundle: BundleRecord,
+    files: FileRecord[],
+    tags: readonly string[],
+  ): BundleWithFiles {
     this.db
       .prepare(
         `INSERT INTO bundles
-           (id, title, memo, total_size, file_count, created_at, uploaded_by_device_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (id, title, memo, total_size, file_count, created_at, uploaded_by_device_id, bookmarked)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         bundle.id,
@@ -369,6 +474,7 @@ export class ArielDatabase {
         bundle.fileCount,
         bundle.createdAt,
         bundle.uploadedByDeviceId,
+        bundle.bookmarked ? 1 : 0,
       );
 
     const insertFile = this.db.prepare(
@@ -394,13 +500,19 @@ export class ArielDatabase {
       );
     }
 
+    const insertTag = this.db.prepare(
+      'INSERT INTO bundle_tags (bundle_id, tag, sort_order) VALUES (?, ?, ?)',
+    );
+    tags.forEach((tag, index) => insertTag.run(bundle.id, tag, index));
+
     return {
       ...bundle,
+      tags: [...tags],
       files: files.map((f) => ({ ...f })).sort((a, b) => a.sortOrder - b.sortOrder),
     };
   }
 
-  listBundles(options: { limit?: number; offset?: number } = {}): {
+  listBundles(options: { limit?: number; offset?: number } & BundleFilter = {}): {
     items: BundleWithFiles[];
     total: number;
   } {
@@ -409,15 +521,18 @@ export class ArielDatabase {
     const rawOffset = Math.trunc(options.offset ?? 0);
     const offset = Number.isSafeInteger(rawOffset) ? Math.max(0, rawOffset) : 0;
 
+    const { where, params } = buildBundleFilter(options);
+
     const rows = this.db
       .prepare(
-        `SELECT * FROM bundles
-         ORDER BY created_at DESC, rowid DESC
+        `SELECT b.* FROM bundles b
+         ${where}
+         ORDER BY b.created_at DESC, b.rowid DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(limit, offset) as unknown as BundleRow[];
+      .all(...params, limit, offset) as unknown as BundleRow[];
 
-    const items: BundleWithFiles[] = rows.map((row) => ({ ...mapBundle(row), files: [] }));
+    const items: BundleWithFiles[] = rows.map((row) => ({ ...mapBundle(row), files: [], tags: [] }));
     if (items.length > 0) {
       const byId = new Map(items.map((item) => [item.id, item]));
       const placeholders = items.map(() => '?').join(', ');
@@ -431,9 +546,22 @@ export class ArielDatabase {
       for (const row of fileRows) {
         byId.get(row.bundle_id)?.files.push(mapFile(row));
       }
+      const tagRows = this.db
+        .prepare(
+          `SELECT bundle_id, tag FROM bundle_tags
+           WHERE bundle_id IN (${placeholders})
+           ORDER BY sort_order ASC, rowid ASC`,
+        )
+        .all(...items.map((item) => item.id)) as unknown as Array<{ bundle_id: string; tag: string }>;
+      for (const row of tagRows) {
+        byId.get(row.bundle_id)?.tags.push(row.tag);
+      }
     }
 
-    return { items, total: this.getBundleCount() };
+    const count = this.db
+      .prepare(`SELECT COUNT(*) AS value FROM bundles b ${where}`)
+      .get(...params) as unknown as { value: number };
+    return { items, total: count.value };
   }
 
   getBundleById(id: string): BundleWithFiles | null {
@@ -444,7 +572,33 @@ export class ArielDatabase {
     const fileRows = this.db
       .prepare('SELECT * FROM files WHERE bundle_id = ? ORDER BY sort_order ASC, rowid ASC')
       .all(id) as unknown as FileRow[];
-    return { ...mapBundle(row), files: fileRows.map(mapFile) };
+    const tagRows = this.db
+      .prepare('SELECT tag FROM bundle_tags WHERE bundle_id = ? ORDER BY sort_order ASC, rowid ASC')
+      .all(id) as unknown as Array<{ tag: string }>;
+    return { ...mapBundle(row), files: fileRows.map(mapFile), tags: tagRows.map((t) => t.tag) };
+  }
+
+  setBundleBookmark(id: string, bookmarked: boolean): BundleWithFiles | null {
+    this.db.prepare('UPDATE bundles SET bookmarked = ? WHERE id = ?').run(bookmarked ? 1 : 0, id);
+    return this.getBundleById(id);
+  }
+
+  /**
+   * Counts the bundles of every tag, the most used first. Spellings that differ only in case count
+   * as one tag, shown the way that sorts first.
+   */
+  listTagCounts(options: { bookmarkedOnly?: boolean } = {}): TagCountDto[] {
+    const rows = this.db
+      .prepare(
+        `SELECT MIN(t.tag) AS tag, COUNT(DISTINCT t.bundle_id) AS count
+         FROM bundle_tags t
+         JOIN bundles b ON b.id = t.bundle_id
+         ${options.bookmarkedOnly ? 'WHERE b.bookmarked = 1' : ''}
+         GROUP BY fold_text(t.tag)
+         ORDER BY count DESC, fold_text(t.tag) ASC`,
+      )
+      .all() as unknown as TagCountDto[];
+    return rows.map((row) => ({ tag: row.tag, count: row.count }));
   }
 
   getFileById(id: string): FileRecord | null {
@@ -482,6 +636,20 @@ export class ArielDatabase {
     return row.value;
   }
 
+  getBookmarkedStorageBytes(): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(SUM(total_size), 0) AS value FROM bundles WHERE bookmarked = 1')
+      .get() as unknown as { value: number };
+    return row.value;
+  }
+
+  getBookmarkedBundleCount(): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS value FROM bundles WHERE bookmarked = 1')
+      .get() as unknown as { value: number };
+    return row.value;
+  }
+
   getBundleCount(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS value FROM bundles').get() as unknown as {
       value: number;
@@ -496,11 +664,12 @@ export class ArielDatabase {
     return row.value;
   }
 
+  /** Candidates for automatic deletion. Bookmarked bundles are never among them. */
   listOldestBundlesExcept(excludeBundleId: string): Array<{ id: string; totalSize: number }> {
     const rows = this.db
       .prepare(
         `SELECT id, total_size FROM bundles
-         WHERE id <> ?
+         WHERE id <> ? AND bookmarked = 0
          ORDER BY created_at ASC, rowid ASC`,
       )
       .all(excludeBundleId) as unknown as Array<Pick<BundleRow, 'id' | 'total_size'>>;

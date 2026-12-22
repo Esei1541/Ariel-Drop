@@ -62,6 +62,8 @@ data class StorageStatsDto(
     val availableBytes: Long,
     val bundleCount: Int,
     val fileCount: Int,
+    val bookmarkedBytes: Long = 0L,
+    val bookmarkedBundleCount: Int = 0,
 ) {
     val usageRatio: Float
         get() = if (maxBytes <= 0L) 0f else (usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -96,6 +98,21 @@ data class BundleDto(
     val uploadedByDeviceId: String? = null,
     val archiveUrl: String,
     val files: List<FileDto> = emptyList(),
+    val bookmarked: Boolean = false,
+    val tags: List<String> = emptyList(),
+)
+
+enum class BundleSearchCategory(val label: String, val placeholder: String) {
+    ALL("전체", "검색어 입력"),
+    TITLE("제목", "게시물 이름 검색"),
+    FILE("파일명", "파일명 검색"),
+    TAG("태그", "태그 검색"),
+}
+
+/** A tag and the number of bundles that carry it. */
+data class TagSuggestion(
+    val tag: String,
+    val count: Int,
 )
 
 @Serializable
@@ -117,6 +134,29 @@ data class UploadBundleResponse(
 data class DeleteBundleResponse(
     val deleted: Boolean,
     val id: String,
+    val storage: StorageStatsDto,
+)
+
+@Serializable
+data class SetBundleBookmarkRequest(
+    val bookmarked: Boolean,
+)
+
+@Serializable
+data class ToggleBookmarkResponse(
+    val bundle: BundleDto,
+    val storage: StorageStatsDto,
+)
+
+@Serializable
+data class BatchDeleteBundlesRequest(
+    val ids: List<String>,
+)
+
+@Serializable
+data class BatchDeleteBundlesResponse(
+    val deletedIds: List<String>,
+    val deletedCount: Int,
     val storage: StorageStatsDto,
 )
 
@@ -376,6 +416,7 @@ enum class DialogueAction {
     DL_ZIP,
     DL_ALL,
     DL_ONE,
+    ENTER_DELETE_MODE,
     ASK_DELETE,
     CANCEL_DELETE,
     DONE_DELETE,

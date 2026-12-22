@@ -4496,6 +4496,12 @@
         "text": "아까 저장한 위치를 벌써 까먹은 건가요?"
       }
     ],
+    "enterDeleteMode": [
+      {
+        "expr": "default",
+        "text": "비울 묶음을 골라요. 지우면 내가 다시 못 살려 내요."
+      }
+    ],
     "askDelete": [
       {
         "expr": "default",
