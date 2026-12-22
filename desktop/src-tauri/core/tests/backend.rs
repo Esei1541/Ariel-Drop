@@ -433,7 +433,8 @@ async fn registers_renames_and_follows_the_approval() {
     let device = backend.get("/api/v1/admin/devices").await["items"][0].clone();
     assert_eq!((&device["name"], &device["model"]), (&json!("내 맥북"), &json!("macOS 26")));
     assert_eq!(device["fingerprint"], app.engine.snapshot()["fingerprint"]);
-    assert_eq!(app.engine.request("GET", "/api/v1/storage").await.unwrap_err().code, "DEVICE_PENDING");
+    let refused = app.engine.request("GET", "/api/v1/storage", None).await.unwrap_err();
+    assert_eq!(refused.code, "DEVICE_PENDING");
 
     backend.admin("approve").await;
     app.until("approval", |app| app.status() == "APPROVED").await;
@@ -467,9 +468,9 @@ async fn shares_files_both_ways() {
         file(backend.dir.path(), "여행 \"사진\" 1.png", &big),
         file(backend.dir.path(), "빈 파일.txt", b""),
     ];
-    let result = app.engine.upload_bundle("job", " 주말 여행 ", "", files).await.unwrap();
+    let result = app.engine.upload_bundle("job", " 주말 여행 ", "", &[], files).await.unwrap();
     assert_eq!(result["bundle"]["title"], "주말 여행");
-    let bundles = app.engine.request("GET", "/api/v1/bundles?limit=50&offset=0").await.unwrap();
+    let bundles = app.engine.request("GET", "/api/v1/bundles?limit=50&offset=0", None).await.unwrap();
     let bundle = &bundles["items"][0];
     assert_eq!(bundle["files"][0]["originalName"], "여행 \"사진\" 1.png");
     assert_eq!(bundle["files"][1]["size"], 0);
@@ -505,14 +506,23 @@ async fn shares_files_both_ways() {
     assert_eq!(names, expected.map(|name| (name.to_owned(), true)));
 
     let path = format!("/api/v1/bundles/{}", bundle["id"].as_str().unwrap());
-    assert_eq!(app.engine.request("DELETE", &path).await.unwrap()["deleted"], true);
+    assert_eq!(app.engine.request("DELETE", &path, None).await.unwrap()["deleted"], true);
     for (method, path) in [
         ("GET", "/api/v1/admin/devices"),
         ("DELETE", "/api/v1/devices/me"),
         ("GET", "/api/v1/storage/../admin/devices"),
         ("DELETE", "/api/v1/bundles/..%2fadmin"),
+        ("POST", "/api/v1/bundles"),
+        ("POST", "/api/v1/tags"),
+        ("POST", "/api/v1/bundles/batch-delete/x"),
+        ("GET", "/api/v1/bundles/batch-delete"),
+        ("PATCH", "/api/v1/bundles/x"),
+        ("PATCH", "/api/v1/devices/me"),
+        ("PATCH", "/api/v1/bundles/../bookmark"),
+        ("PUT", "/api/v1/bundles/x/bookmark"),
     ] {
-        assert_eq!(app.engine.request(method, path).await.unwrap_err().code, "FORBIDDEN", "{path}");
+        let refused = app.engine.request(method, path, Some(json!({}))).await.unwrap_err();
+        assert_eq!(refused.code, "FORBIDDEN", "{method} {path}");
     }
     assert!(app.engine.image("/api/v1/bundles/x/archive").await.is_err());
     let item = DownloadItem { path: "/api/v1/storage".into(), name: "x".into(), size: None };
@@ -521,12 +531,52 @@ async fn shares_files_both_ways() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tags_bookmarks_and_deletes_several_bundles() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let mut ids = Vec::new();
+    for (title, tags) in [("바다", vec!["#여행", "Sea, Sand"]), ("산", vec!["여행"]), ("빈 태그", vec![])]
+    {
+        let tags: Vec<String> = tags.into_iter().map(str::to_owned).collect();
+        let source = file(backend.dir.path(), "a.txt", b"first");
+        let result = app.engine.upload_bundle("job", title, "", &tags, vec![source]).await.unwrap();
+        ids.push(result["bundle"]["id"].as_str().unwrap().to_owned());
+    }
+    let page = app.engine.request("GET", "/api/v1/bundles", None).await.unwrap();
+    // The newest comes first. A comma inside a tag does not split it.
+    assert_eq!(page["items"][2]["tags"], json!(["여행", "Sea, Sand"]));
+    assert_eq!(page["items"][0]["tags"], json!([]));
+    // A body has no place in a GET and is left out.
+    let counts = app.engine.request("GET", "/api/v1/tags", Some(json!({}))).await.unwrap();
+    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 2 }, { "tag": "Sea, Sand", "count": 1 }]));
+    let search = "/api/v1/bundles?category=tag&q=%23%EC%97%AC%ED%96%89";
+    assert_eq!(app.engine.request("GET", search, None).await.unwrap()["total"], 2);
+
+    let bookmark = format!("/api/v1/bundles/{}/bookmark", ids[1]);
+    let body = Some(json!({ "bookmarked": true }));
+    let marked = app.engine.request("PATCH", &bookmark, body.clone()).await.unwrap();
+    assert_eq!(marked["bundle"]["bookmarked"], true);
+    assert_eq!(marked["storage"]["bookmarkedBytes"], 5);
+    let counts = app.engine.request("GET", "/api/v1/tags?bookmarked=true", None).await.unwrap();
+    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 1 }]));
+    let missing = app.engine.request("PATCH", "/api/v1/bundles/x/bookmark", body).await.unwrap_err();
+    assert_eq!(missing.code, "BUNDLE_NOT_FOUND");
+    assert_eq!(app.engine.request("PATCH", &bookmark, None).await.unwrap_err().status, 400);
+
+    let body = json!({ "ids": [ids[0], "gone", ids[1]] });
+    let deleted = app.engine.request("POST", "/api/v1/bundles/batch-delete", Some(body)).await.unwrap();
+    assert_eq!((&deleted["deletedIds"], &deleted["deletedCount"]), (&json!([ids[0], ids[1]]), &json!(2)));
+    assert_eq!(backend.get("/api/v1/bundles").await["items"][0]["id"], ids[2].as_str());
+    assert_eq!(backend.get("/api/v1/storage").await["bundleCount"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn downloads_leave_nothing_behind_when_they_stop() {
     let backend = Backend::start().await;
     let app = App::approved(&backend).await;
     let content = vec![7u8; 900_000];
     let files = ["a.bin", "b.bin"].map(|name| file(backend.dir.path(), name, &content)).to_vec();
-    let bundle = app.engine.upload_bundle("job", "", "", files).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", "", "", &[], files).await.unwrap()["bundle"].clone();
     let url = |index: usize| bundle["files"][index]["downloadUrl"].as_str().unwrap().to_owned();
     let (first, second) = (url(0), url(1));
     let second_id: &'static str = bundle["files"][1]["id"].as_str().unwrap().to_owned().leak();
@@ -616,12 +666,12 @@ async fn drops_an_upload_that_changes_or_is_canceled() {
             }
         })),
     );
-    let error = app.engine.upload_bundle("shrinks", "", "", vec![source]).await.unwrap_err();
+    let error = app.engine.upload_bundle("shrinks", "", "", &[], vec![source]).await.unwrap_err();
     assert_eq!(error.code, "INVALID_FILE");
 
     let source = file(backend.dir.path(), "영상.mp4", &vec![1u8; 30_000_000]);
     let engine = app.engine.clone();
-    let upload = tokio::spawn(async move { engine.upload_bundle("stop", "", "", vec![source]).await });
+    let upload = tokio::spawn(async move { engine.upload_bundle("stop", "", "", &[], vec![source]).await });
     tokio::time::sleep(Duration::from_millis(20)).await;
     app.engine.cancel("stop");
     assert_eq!(upload.await.unwrap().unwrap_err().code, "UPLOAD_ABORTED");
@@ -736,7 +786,7 @@ async fn reports_a_missing_folder_and_catches_up_after_an_outage() {
     app.engine.set_save_folder(backend.dir.path().join("home/Downloads/ArielDrop"));
 
     backend.fail("/api/v1/", Fault::HangUp);
-    assert!(app.engine.request("GET", "/api/v1/storage").await.unwrap_err().is_network());
+    assert!(app.engine.request("GET", "/api/v1/storage", None).await.unwrap_err().is_network());
     assert_eq!(app.engine.snapshot()["online"], false);
     // Changed while offline: kept here and told to the server once it answers again.
     assert!(app.set_auto_receive(true).await.is_err());
@@ -801,16 +851,16 @@ async fn moves_to_another_port_but_never_sends_files_twice() {
     // The server keeps the upload, only its answer is lost.
     backend.fail("POST /api/v1/bundles", Fault::LoseAnswer);
     let source = file(backend.dir.path(), "a.txt", b"once");
-    assert!(app.engine.upload_bundle("job", "", "", vec![source]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 1);
     let empty = file(backend.dir.path(), "empty.txt", b"");
-    assert!(app.engine.upload_bundle("job", "", "", vec![empty]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", "", "", &[], vec![empty]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 2);
 
     backend.fail("/api/v1/", Fault::HangUp);
-    assert_eq!(app.engine.request("GET", "/api/v1/bundles").await.unwrap()["total"], 2);
+    assert_eq!(app.engine.request("GET", "/api/v1/bundles", None).await.unwrap()["total"], 2);
     let server = app.engine.snapshot()["serverUrl"].as_str().unwrap().to_owned();
     assert!(server.ends_with(&format!(":{other}")), "{server}");
     assert_eq!(app.status(), "APPROVED");
@@ -857,7 +907,7 @@ async fn comes_back_by_itself_after_one_lost_request() {
 
     // The event stream stays open, so only the lost request tells that something was wrong.
     backend.fail("/api/v1/storage", Fault::HangUp);
-    assert!(app.engine.request("GET", "/api/v1/storage").await.unwrap_err().is_network());
+    assert!(app.engine.request("GET", "/api/v1/storage", None).await.unwrap_err().is_network());
     backend.recover();
     assert!(!app.is_online());
     app.until_within(10, "the connection", App::is_online).await;
@@ -891,7 +941,7 @@ async fn a_silent_download_ends_soon_and_leaves_the_event_stream_alone() {
     let app = App::approved(&backend).await;
     app.until_connected().await;
     let source = file(backend.dir.path(), "a.bin", &vec![7u8; 900_000]);
-    let bundle = app.engine.upload_bundle("job", "", "", vec![source]).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap()["bundle"].clone();
     let url = bundle["files"][0]["downloadUrl"].as_str().unwrap();
 
     backend.fail("/download", Fault::Stall);

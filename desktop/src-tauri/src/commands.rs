@@ -134,8 +134,8 @@ async fn rename(engine: App<'_>, name: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn request(engine: App<'_>, method: String, path: String) -> Result<Value> {
-    engine.request(&method, &path).await
+async fn request(engine: App<'_>, method: String, path: String, body: Option<Value>) -> Result<Value> {
+    engine.request(&method, &path, body).await
 }
 
 #[tauri::command]
@@ -190,10 +190,11 @@ async fn upload_bundle(
     job: String,
     title: String,
     memo: String,
+    tags: Option<Vec<String>>,
     files: Vec<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.upload_bundle(&job, &title, &memo, files).await
+    engine.upload_bundle(&job, &title, &memo, &tags.unwrap_or_default(), files).await
 }
 
 #[tauri::command]
