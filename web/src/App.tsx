@@ -4,6 +4,7 @@ import {
   fetchBundles,
   fetchDevices,
   fetchStorageStats,
+  fetchTags,
 } from './api/client';
 import {
   DialogueEngine,
@@ -31,9 +32,18 @@ import { SettingsPanel } from './desktop/SettingsPanel';
 import { useDesktopState } from './desktop/useDesktop';
 import { useDownloadLines } from './desktop/useDownloadLines';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
-import type { BundleDto, PublicDeviceDto, StorageStats } from './types/api';
+import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from './types/api';
+import {
+  bundleQueryParams,
+  EMPTY_BUNDLE_QUERY,
+  isFilteredQuery,
+  isSameBundleList,
+  type BundleQuery,
+} from './utils/bundleQuery';
 
 const PAGE_LIMIT = 50;
+/** Pause in typing after which the search is sent. */
+const SEARCH_DEBOUNCE_MS = 150;
 const STATUS_DIALOGUE_DURATION_MS = 4000;
 const LOBBY_AUTO_DIALOGUE_MS = 10000;
 
@@ -97,7 +107,19 @@ export function App() {
   storageRef.current = storage;
   const initialStorageHighCheckedRef = useRef(false);
   const [bundles, setBundles] = useState<BundleDto[]>([]);
+  /** Bundles the current search found, loaded or not. */
   const [totalBundles, setTotalBundles] = useState(0);
+  /** All bundles of the server, whatever is searched. */
+  const [unfilteredTotal, setUnfilteredTotal] = useState(0);
+  /** What the download screen looks for right now. */
+  const bundleQueryRef = useRef<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  /** What `bundles` is the answer to. */
+  const [loadedQuery, setLoadedQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const loadedQueryRef = useRef(loadedQuery);
+  loadedQueryRef.current = loadedQuery;
+  const searchTimerRef = useRef<number | null>(null);
+  const [tagCounts, setTagCounts] = useState<TagCountDto[] | null>(null);
+  const tagsGenerationRef = useRef(0);
   const [bundlesLoading, setBundlesLoading] = useState(true);
   const [bundlesLoadingMore, setBundlesLoadingMore] = useState(false);
   const [bundlesError, setBundlesError] = useState<string | null>(null);
@@ -225,13 +247,18 @@ export function App() {
     };
   }, [activeView, dialogueTimerEpoch]);
 
+  const applyStorage = useCallback((next: StorageStats) => {
+    storageRef.current = next;
+    setStorage(next);
+    setUnfilteredTotal(next.bundleCount);
+  }, []);
+
   const refreshStorage = useCallback(
     async (options: { allowStorageHighLine?: boolean } = {}) => {
       if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
       try {
         const next = await fetchStorageStats();
-        storageRef.current = next;
-        setStorage(next);
+        applyStorage(next);
         if (options.allowStorageHighLine && !initialStorageHighCheckedRef.current) {
           initialStorageHighCheckedRef.current = true;
           const isHigh = next.maxBytes > 0 && next.usedBytes / next.maxBytes >= STORAGE_HIGH_RATIO;
@@ -243,18 +270,30 @@ export function App() {
         // Keep previous stats if transient poll fails.
       }
     },
-    [triggerDialogue],
+    [applyStorage, triggerDialogue],
   );
 
+  const clearSearchTimer = useCallback(() => {
+    if (searchTimerRef.current === null) return;
+    window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = null;
+  }, []);
+
+  useEffect(() => clearSearchTimer, [clearSearchTimer]);
+
   /**
-   * Loads the list from its start, one page at a time, until `targetCount` bundles are in.
-   * Only the newest call may change the list, whichever finishes last.
+   * Loads the list of the current search from its start, one page at a time, until `targetCount`
+   * bundles are in. Only the newest call may change the list, whichever finishes last.
+   * A quiet load keeps the screen usable instead of showing that the list is loading.
    */
-  const loadBundlePages = useCallback(async (targetCount: number) => {
+  const loadBundlePages = useCallback(async (targetCount: number, quiet = false) => {
     if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
+    // This load already answers what a pause in typing was waited for.
+    clearSearchTimer();
     bundlesGenerationRef.current += 1;
     const generation = bundlesGenerationRef.current;
-    setBundlesLoading(true);
+    const query = bundleQueryRef.current;
+    if (!quiet) setBundlesLoading(true);
     setBundlesLoadingMore(false);
     setBundlesError(null);
     try {
@@ -262,7 +301,7 @@ export function App() {
       const seen = new Set<string>();
       let total = 0;
       for (let offset = 0; ; offset += PAGE_LIMIT) {
-        const res = await fetchBundles({ limit: PAGE_LIMIT, offset });
+        const res = await fetchBundles({ limit: PAGE_LIMIT, offset, ...bundleQueryParams(query) });
         if (generation !== bundlesGenerationRef.current) return;
         total = res.total;
         for (const item of res.items) {
@@ -276,21 +315,68 @@ export function App() {
       }
       setBundles(loaded);
       setTotalBundles(total);
+      setLoadedQuery(query);
+      if (!isFilteredQuery(query)) setUnfilteredTotal(total);
     } catch (err) {
       if (generation !== bundlesGenerationRef.current) return;
       setBundlesError(err instanceof Error ? err.message : '목록을 불러오지 못했습니다.');
     } finally {
       if (generation === bundlesGenerationRef.current) setBundlesLoading(false);
     }
-  }, []);
+  }, [clearSearchTimer]);
 
   const refreshBundles = useCallback(() => loadBundlePages(PAGE_LIMIT), [loadBundlePages]);
 
   /** Reloads the list with as many bundles as `더 보기` had unfolded. */
   const refreshUnfoldedBundles = useCallback(
-    () => loadBundlePages(Math.max(PAGE_LIMIT, bundlesRef.current.length)),
+    (quiet = false) => loadBundlePages(Math.max(PAGE_LIMIT, bundlesRef.current.length), quiet),
     [loadBundlePages],
   );
+
+  /** Loads the tags for the suggestions, only those of bookmarked bundles while these are shown. */
+  const refreshTags = useCallback(async () => {
+    if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
+    tagsGenerationRef.current += 1;
+    const generation = tagsGenerationRef.current;
+    try {
+      const res = await fetchTags({ bookmarked: bundleQueryRef.current.bookmarkOnly });
+      if (generation === tagsGenerationRef.current) setTagCounts(res.tags);
+    } catch {
+      // The suggestions are a help only. The bundles on the screen name their own tags.
+    }
+  }, []);
+
+  const changeBundleQuery = useCallback(
+    (next: BundleQuery) => {
+      const previous = bundleQueryRef.current;
+      bundleQueryRef.current = next;
+      const filterChanged = next.bookmarkOnly !== previous.bookmarkOnly;
+      const categoryChanged = next.category !== previous.category;
+      if (filterChanged) setTagCounts(null);
+      if (filterChanged || categoryChanged) void refreshTags();
+      if (isSameBundleList(previous, next)) return;
+      clearSearchTimer();
+      if (filterChanged || categoryChanged || next.q.trim() === '') {
+        void loadBundlePages(PAGE_LIMIT, true);
+        return;
+      }
+      searchTimerRef.current = window.setTimeout(() => {
+        searchTimerRef.current = null;
+        void loadBundlePages(PAGE_LIMIT, true);
+      }, SEARCH_DEBOUNCE_MS);
+    },
+    [clearSearchTimer, loadBundlePages, refreshTags],
+  );
+
+  /** Forgets the search on leaving its screen. True when the list at hand still belongs to it. */
+  const resetBundleQuery = useCallback(() => {
+    const filtered =
+      isFilteredQuery(bundleQueryRef.current) || isFilteredQuery(loadedQueryRef.current);
+    clearSearchTimer();
+    bundleQueryRef.current = EMPTY_BUNDLE_QUERY;
+    if (filtered) setTagCounts(null);
+    return filtered;
+  }, [clearSearchTimer]);
 
   const loadMoreBundles = useCallback(async () => {
     if (bundlesLoadingMore) return;
@@ -298,7 +384,12 @@ export function App() {
     setBundlesLoadingMore(true);
     setBundlesError(null);
     try {
-      const res = await fetchBundles({ limit: PAGE_LIMIT, offset: bundles.length });
+      // The next page belongs to the list on the screen, not to a search still being typed.
+      const res = await fetchBundles({
+        limit: PAGE_LIMIT,
+        offset: bundles.length,
+        ...bundleQueryParams(loadedQueryRef.current),
+      });
       if (generation !== bundlesGenerationRef.current) return;
       setBundles((prev) => {
         const existingIds = new Set(prev.map((item) => item.id));
@@ -339,18 +430,21 @@ export function App() {
       setStorage(null);
       setBundles([]);
       setTotalBundles(0);
+      setUnfilteredTotal(0);
+      setTagCounts(null);
       setBundlesLoading(false);
       return;
     }
     void refreshStorage({ allowStorageHighLine: true });
     void refreshBundles();
+    if (activeViewRef.current === 'download') void refreshTags();
     void refreshDevices().then((loaded) => {
       if (loaded && activeViewRef.current === 'devices') {
         const hasPending = loaded.some((d) => d.status === 'PENDING');
         triggerDialogue(hasPending ? 'pendingDevice' : 'devicesIdle');
       }
     });
-  }, [canLoad, refreshBundles, refreshDevices, refreshStorage, triggerDialogue]);
+  }, [canLoad, refreshBundles, refreshDevices, refreshStorage, refreshTags, triggerDialogue]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -370,8 +464,10 @@ export function App() {
         return;
       }
       historyIndexRef.current = historyIndex();
+      if (view !== activeViewRef.current && resetBundleQuery()) void refreshBundles();
       activeViewRef.current = view;
       setActiveView(view);
+      if (view === 'download') void refreshTags();
       if (view === 'lobby') triggerDialogue('returnHome');
       else if (view === 'upload') {
         const currentStorage = storageRef.current;
@@ -393,21 +489,22 @@ export function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [devices, triggerDialogue]);
+  }, [devices, refreshBundles, refreshTags, resetBundleQuery, triggerDialogue]);
 
   const pendingCount = useMemo(
     () => devices.filter((device) => device.status === 'PENDING').length,
     [devices],
   );
 
-  const badgeBundleCount = storage?.bundleCount ?? totalBundles;
-
   const navigateTo = useCallback(
     (nextView: ActiveView) => {
       if (nextView === activeView || directSendingRef.current) return;
       clearStatusRevert();
+      const listWasFiltered = resetBundleQuery();
       activeViewRef.current = nextView;
       setActiveView(nextView);
+      // The lobby and the download screen reload the list anyway.
+      if (listWasFiltered && nextView !== 'lobby' && nextView !== 'download') void refreshBundles();
       const nextPath = pathnameForView(nextView);
       if (window.location.pathname !== nextPath) {
         historyIndexRef.current += 1;
@@ -433,6 +530,7 @@ export function App() {
         triggerDialogue('enterDownload');
         void refreshBundles();
         void refreshStorage();
+        void refreshTags();
       } else if (nextView === 'direct') {
         triggerDialogue('enterUpload');
         void refreshDevices();
@@ -452,6 +550,8 @@ export function App() {
       refreshBundles,
       refreshDevices,
       refreshStorage,
+      refreshTags,
+      resetBundleQuery,
       storage,
       triggerDialogue,
     ],
@@ -459,7 +559,7 @@ export function App() {
 
   const handleUploadComplete = useCallback(
     (result: { bundle: BundleDto; evictedBundleIds: string[]; storage: StorageStats }) => {
-      setStorage(result.storage);
+      applyStorage(result.storage);
       setBundles((prev) => {
         const evicted = new Set(result.evictedBundleIds);
         const filtered = prev.filter((item) => !evicted.has(item.id) && item.id !== result.bundle.id);
@@ -467,14 +567,47 @@ export function App() {
       });
       setTotalBundles(result.storage.bundleCount);
     },
-    [],
+    [applyStorage],
   );
 
-  const handleBundleDeleted = useCallback((bundleId: string, nextStorage: StorageStats) => {
-    setStorage(nextStorage);
-    setBundles((prev) => prev.filter((item) => item.id !== bundleId));
-    setTotalBundles(nextStorage.bundleCount);
-  }, []);
+  /** Takes bundles off the list at once and lets the server fill the gap they leave. */
+  const dropBundles = useCallback(
+    (bundleIds: string[]) => {
+      const gone = new Set(bundleIds);
+      const listed = bundlesRef.current.filter((item) => gone.has(item.id)).length;
+      setBundles((prev) => prev.filter((item) => !gone.has(item.id)));
+      setTotalBundles((prev) => Math.max(0, prev - listed));
+      void refreshUnfoldedBundles(true);
+      void refreshTags();
+    },
+    [refreshTags, refreshUnfoldedBundles],
+  );
+
+  const handleBundlesDeleted = useCallback(
+    (bundleIds: string[], nextStorage: StorageStats) => {
+      applyStorage(nextStorage);
+      dropBundles(bundleIds);
+    },
+    [applyStorage, dropBundles],
+  );
+
+  const handleBundleUpdated = useCallback(
+    (updated: BundleDto, nextStorage: StorageStats) => {
+      applyStorage(nextStorage);
+      if (bundleQueryRef.current.bookmarkOnly && !updated.bookmarked) {
+        dropBundles([updated.id]);
+        return;
+      }
+      setBundles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    },
+    [applyStorage, dropBundles],
+  );
+
+  const refreshDownloads = useCallback(async () => {
+    void refreshStorage();
+    void refreshTags();
+    await refreshBundles();
+  }, [refreshBundles, refreshStorage, refreshTags]);
 
   const handleDeviceUpdated = useCallback((updated: PublicDeviceDto) => {
     setDevices((prev) => prev.map((device) => (device.id === updated.id ? updated : device)));
@@ -517,7 +650,8 @@ export function App() {
     if (activeViewRef.current === 'download' || bundlesErrorRef.current !== null) {
       void refreshUnfoldedBundles();
     }
-  }, [canLoad, online, refreshStorage, refreshUnfoldedBundles]);
+    if (activeViewRef.current === 'download') void refreshTags();
+  }, [canLoad, online, refreshStorage, refreshTags, refreshUnfoldedBundles]);
 
   useEffect(() => {
     if (!isDesktop) return undefined;
@@ -637,7 +771,7 @@ export function App() {
                     onOpenDevices={() => navigateTo('devices')}
                   />
                   <MobileLobbyTop
-                    bundleCount={badgeBundleCount}
+                    bundleCount={unfilteredTotal}
                     storage={storage}
                     onNavigate={navigateTo}
                   />
@@ -645,7 +779,7 @@ export function App() {
                 </>
               ) : (
                 <PcLobbyPanel
-                  bundleCount={badgeBundleCount}
+                  bundleCount={unfilteredTotal}
                   pendingCount={pendingCount}
                   updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                   onNavigate={navigateTo}
@@ -705,6 +839,7 @@ export function App() {
               <DownloadPanel
                 bundles={bundles}
                 totalBundles={totalBundles}
+                totalBundleCount={unfilteredTotal}
                 loading={bundlesLoading}
                 loadingMore={bundlesLoadingMore}
                 errorMessage={bundlesError}
@@ -712,9 +847,13 @@ export function App() {
                 onTriggerDialogue={triggerDialogue}
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
-                onRefresh={refreshBundles}
+                onRefresh={refreshDownloads}
                 onLoadMore={loadMoreBundles}
-                onBundleDeleted={handleBundleDeleted}
+                onQueryChange={changeBundleQuery}
+                resultQuery={loadedQuery}
+                tagCounts={tagCounts}
+                onBundleUpdated={handleBundleUpdated}
+                onBundlesDeleted={handleBundlesDeleted}
                 notice={unapproved || undefined}
                 downloads={desktopState?.downloads}
               />

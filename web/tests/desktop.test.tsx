@@ -151,10 +151,20 @@ const BUNDLE = {
   fileCount: 1,
   createdAt: 1,
   uploadedByDeviceId: null,
+  bookmarked: false,
+  tags: ['바다'],
   archiveUrl: '/api/v1/bundles/b1/archive',
   files: [FILE],
 };
-const STORAGE = { usedBytes: 3, maxBytes: 100, availableBytes: 97, bundleCount: 1, fileCount: 1 };
+const STORAGE = {
+  usedBytes: 3,
+  maxBytes: 100,
+  availableBytes: 97,
+  bundleCount: 1,
+  fileCount: 1,
+  bookmarkedBytes: 0,
+  bookmarkedBundleCount: 0,
+};
 
 const called = (command: string) =>
   app.calls.filter(([name]) => name === command).map(([, args]) => args);
@@ -180,6 +190,7 @@ beforeEach(() => {
     if (String(path).startsWith('/api/v1/bundles')) {
       return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
     }
+    if (String(path).startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
     if (String(path).includes('targets')) {
       return {
         items: [
@@ -259,9 +270,15 @@ describe('desktop app files', () => {
 
     let fail: (error: unknown) => void = () => {};
     app.commands.upload_bundle = () => new Promise((_, reject) => (fail = reject));
+    fireEvent.change(screen.getByTestId('upload-tag-input'), { target: { value: '바다,여름,' } });
     await click(screen.getByTestId('upload-submit-btn'));
     const [upload] = called('upload_bundle');
-    expect(upload).toMatchObject({ title: '', memo: '', files: ['7', '8'] });
+    expect(upload).toMatchObject({
+      title: '',
+      memo: '',
+      tags: ['바다', '여름'],
+      files: ['7', '8'],
+    });
     await emit('job-progress', { job: upload!.job, moved: 35, total: 70 });
     expect(screen.getByTestId('upload-progress-bar')).toHaveAttribute('aria-valuenow', '50');
     await click(screen.getByTestId('upload-cancel-btn'));
@@ -271,6 +288,56 @@ describe('desktop app files', () => {
 
     await click(screen.getByTestId('upload-clear-btn'));
     expect(called('forget_files').flatMap(({ ids }) => ids)).toEqual(['7', '8']);
+  });
+
+  it('sends bookmarks, searches and deletions through the app with their body as a value', async () => {
+    let deleted = false;
+    app.commands.request = ({ method, path, body }) => {
+      const url = String(path);
+      if (url === '/api/v1/bundles/b1/bookmark') {
+        const { bookmarked } = body as { bookmarked: boolean };
+        return { bundle: { ...BUNDLE, bookmarked }, storage: STORAGE };
+      }
+      if (method === 'POST') {
+        deleted = true;
+        return { deletedIds: ['b1'], deletedCount: 1, storage: { ...STORAGE, bundleCount: 0 } };
+      }
+      if (url.startsWith('/api/v1/bundles')) {
+        const items = deleted ? [] : [BUNDLE];
+        return { items, total: items.length, limit: 50, offset: 0 };
+      }
+      if (url.startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
+      return { ...STORAGE, bundleCount: deleted ? 0 : 1 };
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    const listing = called('request').find(({ path }) => String(path).startsWith('/api/v1/bundles'));
+    expect(listing).toEqual({ method: 'GET', path: '/api/v1/bundles?limit=50&offset=0' });
+
+    await click(screen.getByTestId('bundle-bookmark-btn-b1'));
+    expect(called('request')).toContainEqual({
+      method: 'PATCH',
+      path: '/api/v1/bundles/b1/bookmark',
+      body: { bookmarked: true },
+    });
+    expect(screen.getByTestId('bundle-bookmark-btn-b1')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: '여행' } });
+    await waitFor(() => {
+      const path = String(called('request').at(-1)?.path);
+      const query = new URL(path, 'http://localhost').searchParams;
+      expect([query.get('q'), query.get('category')]).toEqual(['여행', 'all']);
+    });
+
+    await click(screen.getByTestId('bulk-delete-mode-btn'));
+    await click(screen.getByTestId('bundle-card-b1'));
+    await click(screen.getByTestId('bulk-delete-confirm-btn'));
+    expect(called('request')).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/bundles/batch-delete',
+      body: { ids: ['b1'] },
+    });
+    expect(screen.getByTestId('download-empty')).toHaveTextContent('저장된 파일 묶음이 없어요');
   });
 
   it('opens the system picker of the app', async () => {

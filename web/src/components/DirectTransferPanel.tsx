@@ -38,7 +38,15 @@ interface SwipeState {
   startX: number;
   startY: number;
   dx: number;
+  /** Turned into a horizontal swipe. A vertical move ends the swipe instead. */
   locked: boolean;
+  /** Distance that changes the step. Grows with the PC layout. */
+  threshold: number;
+}
+
+/** The PC layout grows by `--pc-scale` on large screens. Mobile has no scale. */
+function layoutScale(element: Element): number {
+  return Number.parseFloat(getComputedStyle(element).getPropertyValue('--pc-scale')) || 1;
 }
 
 function TopFullCloudSvg() {
@@ -307,6 +315,7 @@ export function DirectTransferPanel({
       startY: event.clientY,
       dx: 0,
       locked: false,
+      threshold: SWIPE_STEP_THRESHOLD_PX * layoutScale(event.currentTarget),
     };
   };
 
@@ -316,11 +325,12 @@ export function DirectTransferPanel({
     const dx = event.clientX - swipe.startX;
     const dy = event.clientY - swipe.startY;
     if (!swipe.locked) {
-      if (Math.abs(dy) > SWIPE_AXIS_LOCK_PX && Math.abs(dy) >= Math.abs(dx)) {
+      // The first axis to pass the limit decides between a swipe and scrolling the page.
+      if (Math.max(Math.abs(dx), Math.abs(dy)) <= SWIPE_AXIS_LOCK_PX) return;
+      if (Math.abs(dy) >= Math.abs(dx)) {
         swipeRef.current = null;
         return;
       }
-      if (Math.abs(dx) <= SWIPE_AXIS_LOCK_PX) return;
       swipe.locked = true;
       // Capturing here also keeps the click after the swipe away from the card under the pointer.
       if (typeof event.pointerId === 'number') {
@@ -339,8 +349,8 @@ export function DirectTransferPanel({
     swipeRef.current = null;
     setSwipeOffset(null);
     if (!swipe.locked) return;
-    if (step === 1 && swipe.dx < -SWIPE_STEP_THRESHOLD_PX) setStep(2);
-    else if (step === 2 && swipe.dx > SWIPE_STEP_THRESHOLD_PX) setStep(1);
+    if (step === 1 && swipe.dx < -swipe.threshold) setStep(2);
+    else if (step === 2 && swipe.dx > swipe.threshold) setStep(1);
   };
 
   useEffect(() => {
@@ -416,8 +426,16 @@ export function DirectTransferPanel({
         ))}
       </div>
     ) : targetsLoading ? (
-      <div role="status" className="list-status compact">
-        {isMobile ? '전송할 수 있는 기기를 불러오는 중...' : '승인된 기기를 불러오는 중'}
+      <div
+        role="status"
+        className="empty-dashed-box"
+        style={{ cursor: 'default' }}
+        data-testid="direct-devices-loading"
+      >
+        <div aria-hidden="true" className="direct-spinner device-load-spinner" />
+        <div className="empty-dashed-label">
+          {isMobile ? '전송할 수 있는 기기를 불러오는 중...' : '승인된 기기를 불러오는 중'}
+        </div>
       </div>
     ) : targetsError !== null ? (
       <div role="alert" className="notice-banner rose">

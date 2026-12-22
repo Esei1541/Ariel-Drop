@@ -33,15 +33,47 @@ const PATHS = {
     'M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4',
 } as const;
 
-export type IconName = keyof typeof PATHS;
+/** Icons of the design with more than one shape or a filled part. */
+const SHAPES = {
+  search: (
+    <>
+      <path d="m21 21-4.34-4.34" />
+      <circle cx="11" cy="11" r="8" />
+    </>
+  ),
+  chevronDown: <path d="m6 9 6 6 6-6" />,
+  bookmark: <path fill="none" d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />,
+  bookmarkFilled: (
+    <path fill="currentColor" d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+  ),
+  tag: (
+    <>
+      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+      <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+    </>
+  ),
+  plus: (
+    <>
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </>
+  ),
+};
+
+export type IconName = keyof typeof PATHS | keyof typeof SHAPES;
 
 interface IconProps {
   name: IconName;
   size?: number;
+  strokeWidth?: number;
   className?: string;
 }
 
-export function Icon({ name, size = 20, className = '' }: IconProps) {
+function hasShapes(name: IconName): name is keyof typeof SHAPES {
+  return name in SHAPES;
+}
+
+export function Icon({ name, size = 20, strokeWidth = 1.9, className = '' }: IconProps) {
   return (
     <svg
       aria-hidden="true"
@@ -51,11 +83,11 @@ export function Icon({ name, size = 20, className = '' }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.9}
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      <path d={PATHS[name]} />
+      {hasShapes(name) ? SHAPES[name] : <path d={PATHS[name]} />}
     </svg>
   );
 }

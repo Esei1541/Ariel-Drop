@@ -3,6 +3,7 @@ import { ApiClientError, approveDevice, deleteDevice, revokeDevice } from '../ap
 import type { DeviceStatus, PublicDeviceDto } from '../types/api';
 import { formatDateTime, formatShortFingerprint } from '../utils/format';
 import { deviceIconName, Icon } from './Icon';
+import { ListCenter } from './ListCenter';
 import { PanelFrame } from './PanelFrame';
 import type { DevicesPanelProps } from './panelTypes';
 
@@ -284,14 +285,14 @@ export function DevicesPanel({
         ))}
         {visibleDevices.length === 0 &&
           (loading && devices.length === 0 ? (
-            <div role="status" className="list-status">
-              불러오는 중
-            </div>
+            <ListCenter loading title="기기 목록을 불러오는 중이에요..." />
           ) : (
             (errorMessage === null || devices.length > 0) && (
-              <div className="list-status">
-                {devices.length === 0 ? '등록된 기기가 없습니다.' : '해당하는 기기가 없습니다.'}
-              </div>
+              <ListCenter
+                title={
+                  devices.length === 0 ? '등록된 기기가 없습니다.' : '해당하는 기기가 없습니다.'
+                }
+              />
             )
           ))}
       </div>

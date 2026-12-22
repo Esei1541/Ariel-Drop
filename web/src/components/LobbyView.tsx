@@ -34,12 +34,14 @@ function PcTileGlow({ color }: { color: string }) {
 function PcRectButton({
   testId,
   icon,
+  iconStrokeWidth,
   caption,
   title,
   onClick,
 }: {
   testId: string;
   icon: IconName;
+  iconStrokeWidth?: number;
   caption: string;
   title: string;
   onClick: () => void;
@@ -48,7 +50,7 @@ function PcRectButton({
     <button type="button" className="pc-rect-btn" data-testid={testId} onClick={onClick}>
       <Filigree stroke={RECT_FILIGREE} />
       <span className="pc-rect-icon-card">
-        <Icon name={icon} size={22} />
+        <Icon name={icon} size={22} strokeWidth={iconStrokeWidth} />
       </span>
       <span className="pc-rect-texts">
         <span className="pc-rect-caption">{caption}</span>
@@ -201,6 +203,7 @@ export function MobileLobbyTop({
         <PcRectButton
           testId="mobile-nav-direct"
           icon="send"
+          iconStrokeWidth={1.8}
           caption="DIRECT"
           title="직접 전송"
           onClick={() => onNavigate('direct')}

@@ -85,6 +85,14 @@ async function registerSampleDevice(externalBaseUrl, name, model) {
 }
 
 async function verifyRenderedChecks(page, label) {
+  // Cards that just came back may still be loading their pictures. What stays broken fails below.
+  await page
+    .waitForFunction(
+      () => Array.from(document.images).every((img) => img.complete && img.naturalWidth > 0),
+      undefined,
+      { timeout: 5000 },
+    )
+    .catch(() => {});
   const check = await page.evaluate(() => {
     const text = document.body.innerText;
     const horizOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
@@ -282,6 +290,17 @@ async function run() {
     // Back home and re-upload sample image bundle (160KB + ~2KB <= 256KB, uploads directly without FIFO)
     await page.setInputFiles('[data-testid="upload-file-input"]', [pngPath, txtPath, svgPath]);
     await page.fill('[data-testid="upload-title-input"]', '다운로드 검수 묶음');
+    await page.fill('[data-testid="upload-tag-input"]', '#검수');
+    await page.press('[data-testid="upload-tag-input"]', 'Enter');
+    await page.fill('[data-testid="upload-tag-input"]', '바다');
+    await page.click('[data-testid="upload-tag-add-btn"]');
+    assert.equal(
+      await page.locator('[data-testid="upload-tag-list"]').innerText().then((text) => text.replace(/\s/g, '')),
+      '#검수#바다',
+      'Added tags must be listed as chips',
+    );
+    await verifyRenderedChecks(page, 'pc-1280-upload-tags');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-upload-tags.png') });
     await page.click('[data-testid="upload-submit-btn"]');
     await waitForUploadDone(page);
 
@@ -325,17 +344,72 @@ async function run() {
     const zipDownload = await zipDownloadPromise;
     assert.ok(zipDownload.suggestedFilename().endsWith('.zip'));
 
-    // Delete confirm -> cancel -> confirm
-    const firstDeleteBtn = page.locator('[data-testid^="bundle-delete-btn-"]').first();
-    await firstDeleteBtn.click();
-    await page.waitForSelector('[data-testid^="bundle-delete-confirm-btn-"]');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-delete-confirm.png') });
-    await page.locator('[data-testid^="bundle-delete-cancel-btn-"]').first().click();
-    await page.waitForSelector('[data-testid^="bundle-delete-confirm-btn-"]', { state: 'detached' });
+    // The list now holds '다운로드 검수 묶음' (tagged) and 'FIFO 트리거 묶음'.
+    const cards = page.locator('[data-testid^="bundle-card-"]');
+    const waitForCards = (count) =>
+      page.waitForFunction(
+        (expected) => document.querySelectorAll('[data-testid^="bundle-card-"]').length === expected,
+        count,
+      );
+    await waitForCards(2);
 
-    await firstDeleteBtn.click();
-    await page.locator('[data-testid^="bundle-delete-confirm-btn-"]').first().click();
-    await page.waitForTimeout(200);
+    // Search by text, then by a suggested tag
+    await page.fill('[data-testid="download-search-input"]', 'fifo');
+    await waitForCards(1);
+    assert.match(await cards.first().innerText(), /FIFO 트리거 묶음/);
+    await page.fill('[data-testid="download-search-input"]', '없는 묶음');
+    await page.waitForSelector('[data-testid="download-no-results"]');
+    await verifyRenderedChecks(page, 'pc-1280-no-results');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-no-results.png') });
+    await page.click('[data-testid="search-reset-btn"]');
+    await waitForCards(2);
+
+    await page.click('[data-testid="search-category-btn"]');
+    await page.click('[data-testid="search-category-tag"]');
+    await page.click('[data-testid="download-search-input"]');
+    await page.waitForSelector('[data-testid="search-suggest-menu"]');
+    await verifyRenderedChecks(page, 'pc-1280-tag-suggest');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-tag-suggest.png') });
+    await page.click('[data-testid="search-suggest-검수"]');
+    await waitForCards(1);
+    assert.match(await cards.first().innerText(), /다운로드 검수 묶음/);
+
+    // Bookmark it, show bookmarks only, and go back to the whole list
+    await page.locator('[data-testid^="bundle-bookmark-btn-"]').first().click();
+    await page.waitForSelector('[data-testid^="bundle-bookmark-btn-"][aria-pressed="true"]');
+    await page.click('[data-testid="search-clear-btn"]');
+    await waitForCards(2);
+    await page.click('[data-testid="bookmark-filter-btn"]');
+    await waitForCards(1);
+    await verifyRenderedChecks(page, 'pc-1280-bookmarks');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-bookmarks.png') });
+    await page.click('[data-testid="bookmark-filter-btn"]');
+    await waitForCards(2);
+
+    // Delete mode: cancel once, then delete everything that is picked
+    await page.click('[data-testid="bulk-delete-mode-btn"]');
+    await page.waitForSelector('[data-testid="bundle-delete-bar"]');
+    assert.equal(await page.isDisabled('[data-testid="bulk-delete-confirm-btn"]'), true);
+    assert.equal(await page.locator('[data-testid^="bundle-actions-"]').count(), 0);
+    await page.click('[data-testid="delete-mode-cancel-btn"]');
+    await page.waitForSelector('[data-testid="bundle-delete-bar"]', { state: 'detached' });
+
+    await page.click('[data-testid="bulk-delete-mode-btn"]');
+    await page.click('[data-testid="select-all-btn"]');
+    await page.waitForSelector('[data-testid="delete-bookmark-note"]');
+    assert.equal(
+      (await page.locator('[data-testid="bulk-delete-confirm-btn"]').innerText()).trim(),
+      '2개 삭제 확인',
+    );
+    // Only the bundle without a bookmark goes. The other one stays for the mobile screens.
+    await page.locator('[data-testid^="bundle-card-"]', { hasText: '다운로드 검수 묶음' }).click();
+    await page.waitForSelector('[data-testid="delete-bookmark-note"]', { state: 'detached' });
+    await verifyRenderedChecks(page, 'pc-1280-delete-mode');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-delete-mode.png') });
+    await page.click('[data-testid="bulk-delete-confirm-btn"]');
+    await page.waitForSelector('[data-testid="bundle-delete-bar"]', { state: 'detached' });
+    await waitForCards(1);
+    assert.match(await cards.first().innerText(), /다운로드 검수 묶음/);
 
     // Go home -> Devices Panel
     await page.click('[data-testid="panel-back-home-btn"]');
@@ -464,8 +538,16 @@ async function run() {
     const afterPortraitText = await mPage.locator('[data-testid="mobile-dock-bubble"] p').textContent();
     assert.notEqual(afterPortraitText, beforePortraitText, 'Tapping mobile portrait must cycle dialogue');
 
+    await mPage.waitForSelector('[data-testid^="bundle-card-"]');
     await verifyRenderedChecks(mPage, 'mobile-390-download');
     await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-download.png') });
+
+    await mPage.click('[data-testid="bulk-delete-mode-btn"]');
+    await mPage.click('[data-testid="select-all-btn"]');
+    await mPage.waitForSelector('[data-testid="delete-bookmark-note"]');
+    await verifyRenderedChecks(mPage, 'mobile-390-delete-mode');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-delete-mode.png') });
+    await mPage.click('[data-testid="delete-mode-cancel-btn"]');
 
     await mPage.click('[data-testid="panel-back-home-btn"]');
     await mPage.click('[data-testid="mobile-nav-upload"]');

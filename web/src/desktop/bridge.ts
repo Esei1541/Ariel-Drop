@@ -164,15 +164,22 @@ export const desktop = {
   saveServer: (server: string) => invoke<void>('save_server', { server }),
   refresh: () => invoke<void>('refresh'),
   rename: (name: string) => invoke<void>('rename', { name }),
-  request: <T>(method: string, path: string) => invoke<T>('request', { method, path }),
+  request: <T>(method: string, path: string, body?: unknown) =>
+    invoke<T>('request', body === undefined ? { method, path } : { method, path, body }),
   pickFiles: async () => (await invoke<PickedFile[]>('pick_files')).map(toDesktopFile),
   pasteFiles: async () => (await invoke<PickedFile[]>('paste_files')).map(toDesktopFile),
   forgetFiles: (files: DesktopFile[]) =>
     invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
   uploadBundle: <T>(
-    input: { title: string; memo: string; files: (File | DesktopFile)[] },
+    input: { title: string; memo: string; tags?: string[]; files: (File | DesktopFile)[] },
     options: Parameters<typeof runJob>[3],
-  ) => runJob<T>('upload_bundle', { title: input.title, memo: input.memo }, input.files, options),
+  ) =>
+    runJob<T>(
+      'upload_bundle',
+      { title: input.title, memo: input.memo, tags: input.tags ?? [] },
+      input.files,
+      options,
+    ),
   sendDirect: <T>(
     input: { target: string; files: (File | DesktopFile)[] },
     options: Parameters<typeof runJob>[3],
