@@ -28,6 +28,7 @@ import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
+import com.arieldrop.app.core.model.BundleSearchCategory
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
@@ -39,6 +40,7 @@ import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import java.io.File
+import com.arieldrop.app.core.network.tagAndBookmarkErrorMessage
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -106,6 +108,7 @@ class ArielViewModel(
 
     private val statusMutex = Mutex()
     private val portFallbackMutex = Mutex()
+    private val bookmarkMutex = Mutex()
     private var pollJob: Job? = null
     private var loadJob: Job? = null
     private var uploadJob: Job? = null
@@ -267,6 +270,23 @@ class ArielViewModel(
             is ArielIntent.MemoChanged -> _state.update {
                 it.copy(memoInput = limitTrimmed(intent.value, MEMO_MAX_LENGTH))
             }
+            is ArielIntent.UploadTagInputChanged -> _state.update { current ->
+                when {
+                    current.isUploading -> current
+                    ',' in intent.value -> current.withTypedTags(intent.value, keepLast = true)
+                    else -> current.copy(uploadTagInput = intent.value, uploadTagError = null)
+                }
+            }
+            ArielIntent.AddUploadTag -> _state.update { current ->
+                if (current.isUploading) current else current.withTypedTags(current.uploadTagInput, keepLast = false)
+            }
+            is ArielIntent.RemoveUploadTag -> _state.update { current ->
+                if (current.isUploading) {
+                    current
+                } else {
+                    current.copy(uploadTags = current.uploadTags - intent.tag, uploadTagError = null)
+                }
+            }
             ArielIntent.SubmitUpload -> submitUpload(bypassFifoConfirm = false)
             ArielIntent.CancelFifoUpload -> _state.update { it.copy(confirmingFifoUpload = false) }
             ArielIntent.ConfirmFifoUpload -> submitUpload(bypassFifoConfirm = true)
@@ -278,9 +298,65 @@ class ArielViewModel(
             is ArielIntent.LegacyStoragePermissionResult -> onLegacyPermissionResult(intent.granted)
             is ArielIntent.SafCreateDocumentResult -> onSafCreateDocumentResult(intent.uriString)
             is ArielIntent.SafOpenTreeResult -> onSafOpenTreeResult(intent.treeUriString)
-            is ArielIntent.AskDelete -> askDelete(intent.bundle)
-            ArielIntent.CancelDelete -> cancelDelete()
-            ArielIntent.ConfirmDelete -> confirmDelete()
+
+            // A selection made in delete mode outlives every change of the search.
+            is ArielIntent.SearchQueryChanged -> _state.update {
+                it.copy(
+                    searchQuery = intent.query,
+                    searchDropdownOpen = false,
+                    searchSuggestOpen = it.searchCategory == BundleSearchCategory.TAG,
+                )
+            }
+            is ArielIntent.SearchCategoryChanged -> _state.update {
+                it.copy(searchCategory = intent.category, searchDropdownOpen = false, searchSuggestOpen = false)
+            }
+            is ArielIntent.SetSearchDropdownOpen -> _state.update {
+                it.copy(
+                    searchDropdownOpen = intent.open,
+                    searchSuggestOpen = it.searchSuggestOpen && !intent.open,
+                )
+            }
+            is ArielIntent.SetSearchSuggestOpen -> _state.update {
+                val open = intent.open && it.searchCategory == BundleSearchCategory.TAG
+                it.copy(searchSuggestOpen = open, searchDropdownOpen = it.searchDropdownOpen && !open)
+            }
+            is ArielIntent.PickTagSuggestion -> _state.update {
+                it.copy(
+                    searchQuery = intent.tag,
+                    searchCategory = BundleSearchCategory.TAG,
+                    searchDropdownOpen = false,
+                    searchSuggestOpen = false,
+                )
+            }
+            ArielIntent.ClearSearchQuery -> _state.update { it.copy(searchQuery = "") }
+            ArielIntent.ResetSearch -> _state.update {
+                it.copy(
+                    searchQuery = "",
+                    searchCategory = BundleSearchCategory.ALL,
+                    searchDropdownOpen = false,
+                    searchSuggestOpen = false,
+                )
+            }
+            ArielIntent.ToggleBookmarkFilter -> _state.update { it.copy(bookmarkOnly = !it.bookmarkOnly) }
+            ArielIntent.ClearBookmarkFilter -> _state.update { it.copy(bookmarkOnly = false) }
+            is ArielIntent.ToggleBundleBookmark -> toggleBundleBookmark(intent.bundleId)
+
+            ArielIntent.EnterDeleteMode -> enterDeleteMode()
+            ArielIntent.ExitDeleteMode -> exitDeleteMode()
+            is ArielIntent.ToggleBundleSelection -> updateSelection { current ->
+                val ids = current.selectedBundleIds
+                if (intent.bundleId in ids) ids - intent.bundleId else ids + intent.bundleId
+            }
+            ArielIntent.ToggleSelectAllVisible -> updateSelection { current ->
+                val visibleIds = current.visibleBundles().map { it.id }.toSet()
+                if (current.allVisibleSelected()) {
+                    current.selectedBundleIds - visibleIds
+                } else {
+                    current.selectedBundleIds + visibleIds
+                }
+            }
+            ArielIntent.ConfirmBatchDelete -> confirmBatchDelete()
+
             ArielIntent.CheckForAppUpdate -> checkAppUpdate(manual = true)
             ArielIntent.StartAppUpdate -> startAppUpdate()
             ArielIntent.CancelAppUpdate -> cancelAppUpdate()
@@ -496,9 +572,67 @@ class ArielViewModel(
         }
     }
 
+    /** Every way out of the download screen also ends its delete mode. */
     private fun setRoute(route: ScreenRoute) {
-        _state.update { it.copy(route = route) }
+        _state.update { it.withoutDeleteMode().copy(route = route) }
         updatePolling()
+    }
+
+    private fun ArielUiState.withoutDeleteMode(): ArielUiState = copy(
+        isDeleteMode = false,
+        selectedBundleIds = emptySet(),
+        searchDropdownOpen = false,
+        searchSuggestOpen = false,
+    )
+
+    /** For another device or server, whose bundles have nothing to do with the ones listed so far. */
+    private fun ArielUiState.withoutBundles(): ArielUiState = withoutDeleteMode().copy(
+        storage = null,
+        bundles = emptyList(),
+        bundleTotal = 0,
+        isLoadingData = false,
+        searchQuery = "",
+        searchCategory = BundleSearchCategory.ALL,
+        bookmarkOnly = false,
+    )
+
+    /** Forgets selected bundles that are no longer stored. */
+    private fun ArielUiState.withStoredSelection(): ArielUiState {
+        if (selectedBundleIds.isEmpty()) return this
+        val storedIds = bundles.mapTo(HashSet()) { it.id }
+        return copy(selectedBundleIds = selectedBundleIds.filterTo(LinkedHashSet()) { it in storedIds })
+    }
+
+    /**
+     * Adds the comma separated tags of [text]. With [keepLast] the part after the last comma stays in the
+     * field because it is still being typed. A refused tag stays there too, together with the reason.
+     */
+    private fun ArielUiState.withTypedTags(text: String, keepLast: Boolean): ArielUiState {
+        val parts = text.split(',')
+        val finished = if (keepLast) parts.dropLast(1) else parts
+        var tags = uploadTags
+        finished.forEachIndexed { index, part ->
+            val tag = normalizeTag(part)
+            if (tag.isEmpty() || tags.any { it.equals(tag, ignoreCase = true) }) return@forEachIndexed
+            val refusal = when {
+                tag.length > TAG_MAX_LENGTH -> "TAG_TOO_LONG"
+                tags.size >= TAGS_MAX_COUNT -> "TOO_MANY_TAGS"
+                else -> null
+            }
+            if (refusal != null) {
+                return copy(
+                    uploadTags = tags,
+                    uploadTagInput = parts.drop(index).joinToString(","),
+                    uploadTagError = tagAndBookmarkErrorMessage(refusal),
+                )
+            }
+            tags = tags + tag
+        }
+        return copy(
+            uploadTags = tags,
+            uploadTagInput = if (keepLast) parts.last().trimStart() else "",
+            uploadTagError = null,
+        )
     }
 
     private fun isCurrent(serverUrl: String, deviceId: String?): Boolean {
@@ -562,7 +696,6 @@ class ArielViewModel(
         _state.update {
             it.copy(
                 dialogue = line(DialogueAction.RETURN_HOME),
-                deleteTarget = if (it.isDeleting) it.deleteTarget else null,
                 confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
@@ -725,13 +858,8 @@ class ArielViewModel(
         resetAppUpdate()
         cancelAndClearDirectTransferState()
         _state.update {
-            it.copy(
+            it.withoutBundles().copy(
                 deviceStatus = DeviceStatus.REVOKED,
-                storage = null,
-                bundles = emptyList(),
-                bundleTotal = 0,
-                isLoadingData = false,
-                deleteTarget = null,
                 errorMessage = null,
                 noticeMessage = null,
             )
@@ -800,7 +928,7 @@ class ArielViewModel(
                         } else {
                             it.dialogue
                         },
-                    )
+                    ).withStoredSelection()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -868,18 +996,13 @@ class ArielViewModel(
         cancelAndClearDirectTransferState()
         val registration = preferencesStore.getDeviceRegistration(serverUrl)
         _state.update {
-            it.copy(
+            it.withoutBundles().copy(
                 serverUrl = serverUrl,
                 serverUrlInput = serverUrl,
                 deviceId = registration?.deviceId,
                 deviceStatus = registration?.status ?: DeviceStatus.UNREGISTERED,
                 fingerprint = registration?.fingerprint,
                 registeredDeviceName = registration?.deviceName,
-                storage = null,
-                bundles = emptyList(),
-                bundleTotal = 0,
-                isLoadingData = false,
-                deleteTarget = null,
             )
         }
         updatePolling()
@@ -1176,6 +1299,11 @@ class ArielViewModel(
         val knownSum = files.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
         val hasUnknownSize = files.any { it.sizeBytes < 0L }
         val storage = snapshot.storage
+        if (snapshot.isBlockedByBookmarks) {
+            // The upload screen already says why; automatic deletion could not make enough room.
+            _state.update { it.copy(confirmingFifoUpload = false) }
+            return
+        }
         if (storage != null && storage.maxBytes > 0L) {
             if (knownSum > storage.maxBytes) {
                 clearStatusDialogueRevert()
@@ -1203,6 +1331,7 @@ class ArielViewModel(
         val serverUrl = snapshot.serverUrl
         val title = snapshot.titleInput.trim().ifEmpty { null }
         val memo = snapshot.memoInput.trim().ifEmpty { null }
+        val tags = snapshot.uploadTags
         val knownTotal = if (hasUnknownSize) -1L else knownSum
         val token = ++uploadToken
         _state.update {
@@ -1220,7 +1349,9 @@ class ArielViewModel(
             try {
                 val uploadAction: suspend (String) -> com.arieldrop.app.core.model.UploadBundleResponse = { url ->
                     withContext(ioDispatcher) {
-                        backendClient.uploadBundle(url, deviceId, title, memo, files, uploadSourceReader) { progress ->
+                        backendClient.uploadBundle(
+                            url, deviceId, title, memo, files, uploadSourceReader, tags,
+                        ) { progress ->
                             bytesSent = maxOf(bytesSent, progress.bytesTransferred)
                             _state.update {
                                 if (it.isUploading && uploadToken == token) it.copy(uploadProgress = progress) else it
@@ -1255,6 +1386,9 @@ class ArielViewModel(
                         uploadFiles = it.uploadFiles.filterNot { draft -> draft.uriString in uploadedUris },
                         titleInput = "",
                         memoInput = "",
+                        uploadTags = emptyList(),
+                        uploadTagInput = "",
+                        uploadTagError = null,
                         isUploading = false,
                         uploadProgress = null,
                         confirmingFifoUpload = false,
@@ -1269,7 +1403,7 @@ class ArielViewModel(
                             bundleTotal = response.storage.bundleCount,
                             isLoadingData = false,
                             noticeMessage = null,
-                        )
+                        ).withStoredSelection()
                     }
                 }
                 if (stillCurrent) {
@@ -1427,7 +1561,6 @@ class ArielViewModel(
         _state.update {
             it.copy(
                 activeDownload = ActiveDownload(token, bundleId, initial),
-                deleteTarget = if (it.deleteTarget?.id == bundleId) null else it.deleteTarget,
                 dialogue = line(action),
                 errorMessage = null,
                 noticeMessage = null,
@@ -1517,75 +1650,146 @@ class ArielViewModel(
         }
     }
 
-    private fun askDelete(bundle: BundleDto) {
-        val current = _state.value
-        if (current.isDeleting || current.activeDownload?.bundleId == bundle.id) return
-        clearStatusDialogueRevert()
+    private fun toggleBundleBookmark(bundleId: String) {
+        val snapshot = _state.value
+        val bundle = snapshot.bundles.find { it.id == bundleId } ?: return
+        if (snapshot.isDeleteMode || bundleId in snapshot.bookmarkingBundleIds) return
+        val deviceId = snapshot.deviceId
+        if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            _state.update { it.copy(errorMessage = "기기 승인이 필요합니다", noticeMessage = null) }
+            return
+        }
+        val bookmarked = !bundle.bookmarked
+        var activeUrl = snapshot.serverUrl
         _state.update {
             it.copy(
-                deleteTarget = bundle,
-                dialogue = line(DialogueAction.ASK_DELETE),
+                bookmarkingBundleIds = it.bookmarkingBundleIds + bundleId,
+                errorMessage = null,
+                noticeMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                // One request at a time, so the storage numbers of the last answer are the newest.
+                bookmarkMutex.withLock {
+                    val (resolvedUrl, response) = executeWithPortFallback(
+                        initialUrl = activeUrl,
+                        onSwitched = { activeUrl = it },
+                    ) { url ->
+                        withContext(ioDispatcher) {
+                            backendClient.setBundleBookmark(url, deviceId, bundleId, bookmarked)
+                        }
+                    }
+                    activeUrl = resolvedUrl
+                    if (!isCurrent(activeUrl, deviceId)) return@withLock
+                    val interruptedLoad = _state.value.isLoadingData
+                    // A list requested before the change would bring the old bookmark back.
+                    loadJob?.cancel()
+                    loadGeneration++
+                    _state.update {
+                        it.copy(
+                            bundles = it.bundles.map { b -> if (b.id == bundleId) response.bundle else b },
+                            bundleTotal = response.storage.bundleCount,
+                            storage = response.storage,
+                            isLoadingData = false,
+                        )
+                    }
+                    if (interruptedLoad) loadData(allowStorageHighLine = false)
+                    if (!_state.value.isDeleteMode) {
+                        showTemporaryStatusDialogue(
+                            if (bookmarked) "자동 정리에서 제외해 뒀어요." else "북마크를 해제했어요.",
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    handlePendingForbidden(e)
+                    _state.update { it.copy(errorMessage = describeError(e), noticeMessage = null) }
+                }
+            } finally {
+                _state.update { it.copy(bookmarkingBundleIds = it.bookmarkingBundleIds - bundleId) }
+            }
+        }
+    }
+
+    private fun enterDeleteMode() {
+        val current = _state.value
+        if (current.isDeleteMode || current.isDeleting || current.bundles.isEmpty()) return
+        clearStatusDialogueRevert()
+        _state.update {
+            it.withoutDeleteMode().copy(
+                isDeleteMode = true,
+                dialogue = line(DialogueAction.ENTER_DELETE_MODE),
                 errorMessage = null,
                 noticeMessage = null,
             )
         }
     }
 
-    private fun cancelDelete() {
+    private fun exitDeleteMode() {
         val current = _state.value
-        if (current.deleteTarget == null || current.isDeleting) return
+        if (!current.isDeleteMode || current.isDeleting) return
         clearStatusDialogueRevert()
-        _state.update { it.copy(deleteTarget = null, dialogue = line(DialogueAction.CANCEL_DELETE)) }
+        _state.update {
+            it.withoutDeleteMode().copy(
+                dialogue = line(DialogueAction.CANCEL_DELETE),
+                errorMessage = null,
+            )
+        }
     }
 
-    private fun confirmDelete() {
+    private fun updateSelection(select: (ArielUiState) -> Set<String>) = _state.update {
+        if (it.isDeleteMode && !it.isDeleting) it.copy(selectedBundleIds = select(it)) else it
+    }
+
+    private fun confirmBatchDelete() {
         val snapshot = _state.value
-        val target = snapshot.deleteTarget ?: return
-        if (snapshot.isDeleting || snapshot.activeDownload?.bundleId == target.id) return
+        if (!snapshot.canConfirmBatchDelete) return
         val deviceId = snapshot.deviceId
         if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
-            _state.update { it.copy(deleteTarget = null, errorMessage = "기기 승인이 필요합니다") }
+            _state.update { it.copy(errorMessage = "기기 승인이 필요합니다", noticeMessage = null) }
             return
         }
-        val serverUrl = snapshot.serverUrl
-        _state.update { it.copy(isDeleting = true) }
+        var activeUrl = snapshot.serverUrl
+        _state.update { it.copy(isDeleting = true, errorMessage = null, noticeMessage = null) }
         viewModelScope.launch {
-            var activeUrl = serverUrl
             try {
-                val (resolvedUrl, response) = executeWithPortFallback(
-                    initialUrl = activeUrl,
-                    onSwitched = { activeUrl = it },
-                ) { url ->
-                    withContext(ioDispatcher) { backendClient.deleteBundle(url, deviceId, target.id) }
-                }
-                activeUrl = resolvedUrl
-                if (isCurrent(activeUrl, deviceId)) {
+                for (ids in snapshot.selectedBundleIds.chunked(ArielBackendClient.MAX_BATCH_DELETE_IDS)) {
+                    val (resolvedUrl, response) = executeWithPortFallback(
+                        initialUrl = activeUrl,
+                        onSwitched = { activeUrl = it },
+                    ) { url ->
+                        withContext(ioDispatcher) { backendClient.batchDeleteBundles(url, deviceId, ids) }
+                    }
+                    activeUrl = resolvedUrl
+                    if (!isCurrent(activeUrl, deviceId)) return@launch
                     loadJob?.cancel()
                     loadGeneration++
+                    // The server only names bundles it still had, so the others of the request are gone as well.
+                    val removed = ids.toSet() + response.deletedIds
                     _state.update {
                         it.copy(
-                            bundles = it.bundles.filterNot { b -> b.id == response.id },
+                            bundles = it.bundles.filterNot { b -> b.id in removed },
                             bundleTotal = response.storage.bundleCount,
                             storage = response.storage,
                             isLoadingData = false,
-                            noticeMessage = null,
-                            errorMessage = null,
+                            selectedBundleIds = it.selectedBundleIds - removed,
                         )
                     }
-                    showTemporaryStatusDialogue(
-                        text = "묶음을 삭제했어요.",
-                        expr = ArielExpression.SMILE,
-                        restoreTo = line(DialogueAction.DONE_DELETE),
-                    )
                 }
+                clearStatusDialogueRevert()
+                _state.update { it.withoutDeleteMode().copy(dialogue = line(DialogueAction.DONE_DELETE)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    handlePendingForbidden(e)
                     _state.update { it.copy(errorMessage = describeError(e), noticeMessage = null) }
                 }
             } finally {
-                _state.update { it.copy(deleteTarget = null, isDeleting = false) }
+                _state.update { it.copy(isDeleting = false) }
             }
         }
     }
@@ -2070,7 +2274,7 @@ class ArielViewModel(
     }
 
     private fun describeError(error: Throwable, context: FailureContext = FailureContext.GENERAL): String = when {
-        error is ArielApiException -> when (error.statusCode) {
+        error is ArielApiException -> tagAndBookmarkErrorMessage(error.code) ?: when (error.statusCode) {
             401 -> if (error.code == "TIMESTAMP_EXPIRED") {
                 "기기 시간이 서버와 60초 이상 차이 나 인증이 만료됐습니다 (401)"
             } else {
@@ -2753,11 +2957,18 @@ class ArielViewModel(
         const val STATUS_DIALOGUE_DURATION_MS = 4_000L
         const val TITLE_MAX_LENGTH = 200
         const val MEMO_MAX_LENGTH = 4000
+        const val TAG_MAX_LENGTH = 50
+        const val TAGS_MAX_COUNT = 20
         const val DEVICE_NAME_MAX_LENGTH = 100
         const val MANY_FILES_THRESHOLD = 10
         const val STORAGE_HIGH_RATIO = 0.85f
         val DEFAULT_FALLBACK_PORTS = listOf(10000, 8443, 443)
         private const val PAGE_SIZE = 50
+        private val WhitespaceRun = Regex("\\s+")
+
+        /** Cleans a tag the way the server stores it: no leading `#` and single spaces. */
+        internal fun normalizeTag(value: String): String =
+            value.trimStart().trimStart('#').trim().replace(WhitespaceRun, " ")
 
         fun factory(
             dependencies: ArielAppDependencies,

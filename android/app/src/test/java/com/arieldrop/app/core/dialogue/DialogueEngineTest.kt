@@ -34,7 +34,7 @@ class DialogueEngineTest {
     @Test
     fun realAssetParsesAllLines() {
         val lines = pool.allLines()
-        assertEquals(1159, lines.size)
+        assertEquals(1160, lines.size)
         assertTrue(lines.all { it.text.isNotBlank() })
         assertTrue(DialogueCategory.entries.all { pool.linesFor(it).isNotEmpty() })
         assertTrue(DialogueAction.entries.all { pool.actions.linesFor(it).isNotEmpty() })
@@ -246,11 +246,18 @@ class DialogueEngineTest {
 
     @Test
     fun everyActionReturnsALineFromItsOwnList() {
-        assertEquals(16, DialogueAction.entries.size)
+        assertEquals(17, DialogueAction.entries.size)
         val engine = ArielDialogueEngine(pool, Random(5))
         for (action in DialogueAction.entries) {
             assertTrue(action.name, engine.actionLine(action) in pool.actions.linesFor(action))
         }
+    }
+
+    @Test
+    fun enteringDeleteModeAlwaysWarnsThatDeletionIsFinal() {
+        val expected = DialogueLine(ArielExpression.DEFAULT, "비울 묶음을 골라요. 지우면 내가 다시 못 살려 내요.")
+        val engine = ArielDialogueEngine(pool, Random(5))
+        repeat(3) { assertEquals(expected, engine.actionLine(DialogueAction.ENTER_DELETE_MODE)) }
     }
 
     @Test

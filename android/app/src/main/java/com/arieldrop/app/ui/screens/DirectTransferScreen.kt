@@ -76,6 +76,7 @@ import com.arieldrop.app.ui.components.ArielRefreshIcon
 import com.arieldrop.app.ui.components.ArielSpinner
 import com.arieldrop.app.ui.components.ClearFilesLink
 import com.arieldrop.app.ui.components.DashedBox
+import com.arieldrop.app.ui.components.DashedLoadingBox
 import com.arieldrop.app.ui.components.DirectPushMood
 import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
@@ -109,6 +110,9 @@ private val HandFont = FontFamily(Font(R.font.uhbee_heeyom))
 
 /** Status bar height that the 915dp tall design canvas already contains. */
 private val DesignStatusBar = 36.dp
+
+/** Space between the content of a page and the sides of the screen. */
+private val PageMargin = 24.dp
 
 /** Shortest content area, status bar included, that fits the tallest step without clipping. */
 private val MinContentHeight = 466.dp
@@ -204,9 +208,10 @@ fun DirectTransferScreen(
                 .fillMaxWidth()
                 .height(contentHeight)
                 .windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
-                .padding(start = 14.dp, end = 14.dp, top = statusBar + 4.dp, bottom = 4.dp),
+                .padding(top = statusBar + 4.dp, bottom = 4.dp),
         ) {
-            DirectHeader(dt, onIntent)
+            // The pages below bring their own side margins, so that a swipe is not cut off before the screen ends.
+            DirectHeader(dt, onIntent, Modifier.padding(horizontal = 14.dp))
             if (dt.isSending) {
                 SendingPage(
                     onCancel = { onIntent(ArielIntent.CancelDirectTransfer) },
@@ -218,7 +223,7 @@ fun DirectTransferScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = PageMargin),
                     contentAlignment = Alignment.Center,
                 ) {
                     UnapprovedCard(onIntent, buttonTag = "direct_go_connection_button")
@@ -335,8 +340,8 @@ fun DirectTransferScreen(
 }
 
 @Composable
-private fun DirectHeader(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Unit) {
-    Column(Modifier.padding(bottom = 2.dp)) {
+private fun DirectHeader(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Unit, modifier: Modifier) {
+    Column(modifier.padding(bottom = 2.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -486,7 +491,7 @@ private fun DirectPage(
         modifier = modifier
             .testTag(tag)
             .fillMaxSize()
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = PageMargin),
     ) {
         Column(
             modifier = Modifier
@@ -685,16 +690,9 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
                     )
                 }
             }
-            dt.isLoadingTargets -> ArielText(
+            dt.isLoadingTargets -> DashedLoadingBox(
                 text = "전송할 수 있는 기기를 불러오는 중...",
-                size = 13.5f,
-                weight = FontWeight.SemiBold,
-                color = ArielColors.InkMuted,
-                align = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 40.dp)
-                    .testTag("direct_targets_loading"),
+                modifier = Modifier.testTag("direct_targets_loading"),
             )
             dt.errorMessage == null -> DashedBox(
                 icon = ArielIcon.SMARTPHONE,

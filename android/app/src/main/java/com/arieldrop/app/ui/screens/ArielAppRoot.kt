@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -56,7 +57,14 @@ fun ArielAppRoot(
 ) {
     ArielTheme {
         BackHandler(enabled = state.route != ScreenRoute.LOBBY && state.route != ScreenRoute.DIRECT_TRANSFER) {
-            onIntent(ArielIntent.GoHome)
+            onIntent(
+                when {
+                    state.searchDropdownOpen -> ArielIntent.SetSearchDropdownOpen(false)
+                    state.searchSuggestOpen -> ArielIntent.SetSearchSuggestOpen(false)
+                    state.isDeleteMode -> ArielIntent.ExitDeleteMode
+                    else -> ArielIntent.GoHome
+                },
+            )
         }
         CompositionLocalProvider(LocalSafeInsets provides safeInsets) {
             ArielBackground(direct = state.route == ScreenRoute.DIRECT_TRANSFER) {
@@ -81,7 +89,23 @@ fun ArielAppRoot(
     }
 }
 
-/** Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock. */
+@Composable
+internal fun InnerTitle(text: String) {
+    ArielText(
+        text = text,
+        size = 20f,
+        weight = FontWeight.ExtraBold,
+        lineHeight = 24f,
+        letterSpacingEm = -0.02f,
+        maxLines = 1,
+        modifier = Modifier.testTag("screen_title"),
+    )
+}
+
+/**
+ * Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock.
+ * [header] takes the place of the back button, the title and the action.
+ */
 @Composable
 internal fun InnerScreen(
     title: String,
@@ -90,6 +114,7 @@ internal fun InnerScreen(
     modifier: Modifier = Modifier,
     titleBadge: (@Composable () -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
+    header: (@Composable RowScope.() -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
     body: @Composable (Modifier) -> Unit,
 ) {
@@ -109,30 +134,26 @@ internal fun InnerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ArielFramelessIconButton(
-                    contentDescription = "홈으로",
-                    onClick = { onIntent(ArielIntent.GoHome) },
-                    modifier = Modifier.testTag("back_home_button"),
-                ) {
-                    ArielIconImage(ArielIcon.ARROW_LEFT, ArielColors.GoldDeep, 20.dp)
+                if (header != null) {
+                    header()
+                } else {
+                    ArielFramelessIconButton(
+                        contentDescription = "홈으로",
+                        onClick = { onIntent(ArielIntent.GoHome) },
+                        modifier = Modifier.testTag("back_home_button"),
+                    ) {
+                        ArielIconImage(ArielIcon.ARROW_LEFT, ArielColors.GoldDeep, 20.dp)
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        InnerTitle(title)
+                        titleBadge?.invoke()
+                    }
+                    headerAction?.invoke()
                 }
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ArielText(
-                        text = title,
-                        size = 20f,
-                        weight = FontWeight.ExtraBold,
-                        lineHeight = 24f,
-                        letterSpacingEm = -0.02f,
-                        maxLines = 1,
-                        modifier = Modifier.testTag("screen_title"),
-                    )
-                    titleBadge?.invoke()
-                }
-                headerAction?.invoke()
             }
             state.errorMessage?.let {
                 RoseNotice(

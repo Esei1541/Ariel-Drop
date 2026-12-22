@@ -3,14 +3,17 @@ package com.arieldrop.app.ui.state
 import com.arieldrop.app.BuildConfig
 import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.BundleDto
+import com.arieldrop.app.core.model.BundleSearchCategory
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import java.text.Normalizer
 
 enum class ScreenRoute {
     LOBBY,
@@ -113,11 +116,21 @@ data class ArielUiState(
     val pendingSharedFiles: List<UploadFileDraft> = emptyList(),
     val titleInput: String = "",
     val memoInput: String = "",
+    val uploadTags: List<String> = emptyList(),
+    val uploadTagInput: String = "",
+    val uploadTagError: String? = null,
     val isUploading: Boolean = false,
     val uploadProgress: TransferProgress? = null,
     val confirmingFifoUpload: Boolean = false,
     val activeDownload: ActiveDownload? = null,
-    val deleteTarget: BundleDto? = null,
+    val searchQuery: String = "",
+    val searchCategory: BundleSearchCategory = BundleSearchCategory.ALL,
+    val searchDropdownOpen: Boolean = false,
+    val searchSuggestOpen: Boolean = false,
+    val bookmarkOnly: Boolean = false,
+    val isDeleteMode: Boolean = false,
+    val selectedBundleIds: Set<String> = emptySet(),
+    val bookmarkingBundleIds: Set<String> = emptySet(),
     val isDeleting: Boolean = false,
     val errorMessage: String? = null,
     val noticeMessage: String? = null,
@@ -130,7 +143,94 @@ data class ArielUiState(
     /** True until a build without a default server address has registered with one. */
     val needsServerAddress: Boolean
         get() = !hasDefaultServerUrl && deviceStatus == DeviceStatus.UNREGISTERED
+
+    /** Sum of the picked files whose size is known. */
+    val selectedUploadBytes: Long
+        get() = uploadFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
+
+    /** Bookmarked bundles are never deleted automatically, so nothing can be uploaded beside them any more. */
+    val isBookmarkStorageFull: Boolean
+        get() = storage != null && storage.maxBytes > 0L && storage.bookmarkedBytes >= storage.maxBytes
+
+    /** The picked files would fit into an empty storage, but not beside the bookmarked bundles. */
+    val isBlockedByBookmarkCapacity: Boolean
+        get() = !isBookmarkStorageFull &&
+            storage != null &&
+            storage.maxBytes > 0L &&
+            selectedUploadBytes > 0L &&
+            selectedUploadBytes <= storage.maxBytes &&
+            storage.bookmarkedBytes + selectedUploadBytes > storage.maxBytes
+
+    /** Nothing can be uploaded for one of the two reasons above. */
+    val isBlockedByBookmarks: Boolean
+        get() = isBookmarkStorageFull || isBlockedByBookmarkCapacity
+
+    /** The number on the download badge: every stored bundle, whatever is filtered. */
+    val totalBundleCount: Int
+        get() = storage?.bundleCount ?: bundles.size
+
+    /** Bundles that the bookmark filter and the search leave in the list. */
+    fun visibleBundles(): List<BundleDto> {
+        val pool = filterableBundles()
+        val query = searchText()
+        if (query.isEmpty()) return pool
+        val tagQuery = tagText(query)
+
+        fun BundleDto.titleMatches() = foldedContains(title, query)
+        fun BundleDto.fileMatches() = files.any { foldedContains(it.originalName, query) }
+        fun BundleDto.tagMatches() = tags.any { foldedContains(it, tagQuery) }
+        return pool.filter { bundle ->
+            when (searchCategory) {
+                BundleSearchCategory.TITLE -> bundle.titleMatches()
+                BundleSearchCategory.FILE -> bundle.fileMatches()
+                BundleSearchCategory.TAG -> bundle.tagMatches()
+                BundleSearchCategory.ALL ->
+                    bundle.titleMatches() ||
+                        foldedContains(bundle.memo, query) ||
+                        bundle.fileMatches() ||
+                        bundle.tagMatches()
+            }
+        }
+    }
+
+    /** Tags that contain the typed text, the most used first. */
+    fun tagSuggestions(): List<TagSuggestion> {
+        val tagQuery = tagText(searchText())
+        return filterableBundles()
+            .flatMap { it.tags.distinct() }
+            .groupingBy { it }
+            .eachCount()
+            .filterKeys { foldedContains(it, tagQuery) }
+            .map { (tag, count) -> TagSuggestion(tag, count) }
+            .sortedWith(compareByDescending<TagSuggestion> { it.count }.thenBy { it.tag })
+    }
+
+    fun allVisibleSelected(): Boolean =
+        visibleBundles().let { visible -> visible.isNotEmpty() && visible.all { it.id in selectedBundleIds } }
+
+    fun selectedBookmarkedCount(): Int = bundles.count { it.id in selectedBundleIds && it.bookmarked }
+
+    /** A bundle that is being downloaded cannot be deleted until the download ends. */
+    val canConfirmBatchDelete: Boolean
+        get() = isDeleteMode &&
+            !isDeleting &&
+            selectedBundleIds.isNotEmpty() &&
+            (activeDownload == null || activeDownload.bundleId !in selectedBundleIds)
+
+    private fun filterableBundles(): List<BundleDto> =
+        if (bookmarkOnly) bundles.filter { it.bookmarked } else bundles
+
+    private fun searchText(): String = foldSearchText(searchQuery.trim())
+
+    /** Tags are stored without the leading `#`. A query of nothing but `#` is looked up as it is. */
+    private fun tagText(query: String): String = query.trimStart('#').trimStart().ifEmpty { query }
 }
+
+/** Ignores case and joins the split letters that macOS uses in file names, like the server does. */
+private fun foldSearchText(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase()
+
+private fun foldedContains(text: String?, foldedQuery: String): Boolean =
+    text != null && foldedQuery in foldSearchText(text)
 
 sealed interface ArielIntent {
     data class Navigate(val route: ScreenRoute) : ArielIntent
@@ -155,6 +255,9 @@ sealed interface ArielIntent {
     data object ClearUploadFiles : ArielIntent
     data class TitleChanged(val value: String) : ArielIntent
     data class MemoChanged(val value: String) : ArielIntent
+    data class UploadTagInputChanged(val value: String) : ArielIntent
+    data object AddUploadTag : ArielIntent
+    data class RemoveUploadTag(val tag: String) : ArielIntent
     data object SubmitUpload : ArielIntent
     data object CancelFifoUpload : ArielIntent
     data object ConfirmFifoUpload : ArielIntent
@@ -167,9 +270,23 @@ sealed interface ArielIntent {
     data class LegacyStoragePermissionResult(val granted: Boolean) : ArielIntent
     data class SafCreateDocumentResult(val uriString: String?) : ArielIntent
     data class SafOpenTreeResult(val treeUriString: String?) : ArielIntent
-    data class AskDelete(val bundle: BundleDto) : ArielIntent
-    data object CancelDelete : ArielIntent
-    data object ConfirmDelete : ArielIntent
+
+    data class SearchQueryChanged(val query: String) : ArielIntent
+    data class SearchCategoryChanged(val category: BundleSearchCategory) : ArielIntent
+    data class SetSearchDropdownOpen(val open: Boolean) : ArielIntent
+    data class SetSearchSuggestOpen(val open: Boolean) : ArielIntent
+    data class PickTagSuggestion(val tag: String) : ArielIntent
+    data object ClearSearchQuery : ArielIntent
+    data object ResetSearch : ArielIntent
+    data object ToggleBookmarkFilter : ArielIntent
+    data object ClearBookmarkFilter : ArielIntent
+    data class ToggleBundleBookmark(val bundleId: String) : ArielIntent
+
+    data object EnterDeleteMode : ArielIntent
+    data object ExitDeleteMode : ArielIntent
+    data class ToggleBundleSelection(val bundleId: String) : ArielIntent
+    data object ToggleSelectAllVisible : ArielIntent
+    data object ConfirmBatchDelete : ArielIntent
 
     data object CheckForAppUpdate : ArielIntent
     data object StartAppUpdate : ArielIntent

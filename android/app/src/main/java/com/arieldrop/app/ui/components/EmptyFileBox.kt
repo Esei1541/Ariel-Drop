@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,17 +26,58 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 
-/** Design `.empty-dashed-box`. Without [onClick] it is a plain message. */
+/** Design `.empty-dashed-box` with an icon. Without [onClick] it is a plain message. */
 @Composable
 fun DashedBox(
     icon: ArielIcon,
     text: String,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+) {
+    DashedFrame(modifier = modifier, onClick = onClick) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .background(ArielColors.GoldLine.copy(alpha = 0.16f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            ArielIconImage(icon, ArielColors.GoldDeep, 20.dp)
+        }
+        DashedBoxText(text)
+    }
+}
+
+/** [DashedBox] with a spinner in place of the icon. */
+@Composable
+fun DashedLoadingBox(text: String, modifier: Modifier = Modifier) {
+    DashedFrame(modifier = modifier, spacing = 10.dp) {
+        ArielSpinner(size = 34.dp, strokeWidth = 3.5.dp)
+        DashedBoxText(text)
+    }
+}
+
+@Composable
+private fun DashedBoxText(text: String) {
+    ArielText(
+        text = text,
+        size = 12.5f,
+        weight = FontWeight.SemiBold,
+        color = ArielColors.InkSub,
+        align = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun DashedFrame(
+    modifier: Modifier,
+    spacing: Dp = 8.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -60,23 +102,8 @@ fun DashedBox(
             }
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .background(ArielColors.GoldLine.copy(alpha = 0.16f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            ArielIconImage(icon, ArielColors.GoldDeep, 20.dp)
-        }
-        ArielText(
-            text = text,
-            size = 12.5f,
-            weight = FontWeight.SemiBold,
-            color = ArielColors.InkSub,
-            align = TextAlign.Center,
-        )
-    }
+        content = content,
+    )
 }

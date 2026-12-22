@@ -16,6 +16,7 @@ import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
+import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
@@ -29,6 +30,7 @@ import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
+import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
@@ -497,8 +499,22 @@ class AppUpdateViewModelTest {
             memo: String?,
             files: List<UploadFileDraft>,
             sourceReader: UploadSourceReader,
+            tags: List<String>,
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse = error("unused")
+
+        override suspend fun setBundleBookmark(
+            serverUrl: String,
+            deviceId: String,
+            bundleId: String,
+            bookmarked: Boolean,
+        ): ToggleBookmarkResponse = error("unused")
+
+        override suspend fun batchDeleteBundles(
+            serverUrl: String,
+            deviceId: String,
+            bundleIds: List<String>,
+        ): BatchDeleteBundlesResponse = error("unused")
 
         override suspend fun deleteBundle(serverUrl: String, deviceId: String, bundleId: String): DeleteBundleResponse =
             error("unused")
