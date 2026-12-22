@@ -110,6 +110,7 @@ export function DownloadSearchBar({ query, tags, onChange }: DownloadSearchBarPr
                 }}
               >
                 <span className="search-menu-label">{label}</span>
+                {key === category && <Icon name="check" size={14} strokeWidth={2.4} />}
               </button>
             ))}
           </div>
@@ -129,7 +130,8 @@ export function DownloadSearchBar({ query, tags, onChange }: DownloadSearchBarPr
                   onChange({ q: tag });
                 }}
               >
-                <span className="search-menu-label">#{tag}</span>
+                <Icon name="tag" size={14} />
+                <span className="search-menu-label">{tag}</span>
                 <span className="count">{count}</span>
               </button>
             ))}

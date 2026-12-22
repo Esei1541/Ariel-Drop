@@ -726,9 +726,9 @@ describe('ArielDrop Web UI Components', () => {
     chooseCategory('tag');
     fireEvent.focus(screen.getByTestId('download-search-input'));
     expect(suggestions()).toHaveLength(3);
-    expect(suggestions()[0]).toBe('#사진2');
+    expect(suggestions()[0]).toBe('사진2');
     search('#업');
-    expect(suggestions()).toEqual(['#업무1']);
+    expect(suggestions()).toEqual(['업무1']);
     fireEvent.click(screen.getByTestId('search-suggest-업무'));
     expect(shownBundles()).toEqual(['work']);
     expect(suggestions()).toEqual([]);
@@ -736,7 +736,7 @@ describe('ArielDrop Web UI Components', () => {
     fireEvent.click(screen.getByTestId('search-clear-btn'));
     fireEvent.click(screen.getByTestId('bookmark-filter-btn'));
     fireEvent.click(screen.getByTestId('download-search-input'));
-    expect(suggestions().sort()).toEqual(['#사진1', '#여행1']);
+    expect(suggestions().sort()).toEqual(['사진1', '여행1']);
   });
 
   it('toggles bookmarks and drops an unbookmarked bundle from the bookmark view', async () => {
