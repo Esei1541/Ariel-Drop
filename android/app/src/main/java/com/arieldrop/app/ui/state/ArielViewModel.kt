@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -697,6 +698,9 @@ class ArielViewModel(
             it.copy(
                 dialogue = line(DialogueAction.RETURN_HOME),
                 confirmingFifoUpload = false,
+                searchQuery = "",
+                searchCategory = BundleSearchCategory.ALL,
+                bookmarkOnly = false,
                 errorMessage = null,
                 noticeMessage = null,
             )
@@ -1317,21 +1321,29 @@ class ArielViewModel(
                 }
                 return
             }
-            if (!bypassFifoConfirm && !hasUnknownSize && storage.usedBytes + knownSum > storage.maxBytes) {
-                _state.update {
-                    it.copy(
-                        confirmingFifoUpload = true,
-                        errorMessage = null,
-                        noticeMessage = null,
-                    )
-                }
-                return
+        }
+        // A tag typed without adding it belongs to the bundle too.
+        val tagged = _state.updateAndGet { it.withTypedTags(it.uploadTagInput, keepLast = false) }
+        if (tagged.uploadTagError != null) {
+            _state.update { it.copy(confirmingFifoUpload = false) }
+            return
+        }
+        if (storage != null && storage.maxBytes > 0L &&
+            !bypassFifoConfirm && !hasUnknownSize && storage.usedBytes + knownSum > storage.maxBytes
+        ) {
+            _state.update {
+                it.copy(
+                    confirmingFifoUpload = true,
+                    errorMessage = null,
+                    noticeMessage = null,
+                )
             }
+            return
         }
         val serverUrl = snapshot.serverUrl
         val title = snapshot.titleInput.trim().ifEmpty { null }
         val memo = snapshot.memoInput.trim().ifEmpty { null }
-        val tags = snapshot.uploadTags
+        val tags = tagged.uploadTags
         val knownTotal = if (hasUnknownSize) -1L else knownSum
         val token = ++uploadToken
         _state.update {

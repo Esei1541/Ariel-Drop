@@ -115,6 +115,11 @@ describe('normalizeTags', () => {
     expect(normalizeTags([])).toEqual([]);
   });
 
+  it('joins split letters before it compares and measures tags', () => {
+    expect(normalizeTags(['여행'.normalize('NFD'), '여행', 'É'.normalize('NFD'), 'é'])).toEqual(['여행', 'É']);
+    expect(normalizeTags(['각'.repeat(50).normalize('NFD')])).toEqual(['각'.repeat(50)]);
+  });
+
   it('enforces the limits after normalizing', () => {
     expect(normalizeTags([`# ${'가'.repeat(50)} `])).toEqual(['가'.repeat(50)]);
     expect(() => normalizeTags(['가'.repeat(51)])).toThrow(
@@ -324,6 +329,23 @@ describe('Search, bookmark filter and tag counts', () => {
       { tag: 'zoo', count: 1 },
     ]);
     expect(await tagCounts(ctx, { bookmarked: 'false' })).toHaveLength(4);
+  });
+
+  it('counts spellings of a tag that differ only in case as one tag', async () => {
+    const ctx = await setupContext();
+    const lower = await upload(ctx, { tags: ['travel,École'] });
+    await upload(ctx, { tags: ['Travel,apple'] });
+    await upload(ctx, { tags: ['école'] });
+    expect(await tagCounts(ctx)).toEqual([
+      { tag: 'Travel', count: 2 },
+      { tag: 'École', count: 2 },
+      { tag: 'apple', count: 1 },
+    ]);
+    await setBookmark(ctx, lower.bundle.id, true);
+    expect(await tagCounts(ctx, { bookmarked: 'true' })).toEqual([
+      { tag: 'travel', count: 1 },
+      { tag: 'École', count: 1 },
+    ]);
   });
 });
 

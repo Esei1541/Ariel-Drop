@@ -792,6 +792,70 @@ class ArielViewModelTest {
     }
 
     @Test
+    fun uploadTakesTheTagsStillInTheField() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행,"))
+        vm.onIntent(ArielIntent.UploadTagInputChanged(" #여름   바다 "))
+        val gate = CompletableDeferred<Unit>()
+        backend.uploadGate = gate
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+
+        assertEquals(1, backend.uploadCalls)
+        assertEquals(listOf("여행", "여름 바다"), backend.lastUploadTags)
+        assertEquals(listOf("여행", "여름 바다"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.uploadTags.isEmpty())
+    }
+
+    @Test
+    fun fifoUploadTakesTheTagsStillInTheField() = vmTest {
+        backend.storage = stats(used = 600, max = 1_000, bundles = 1)
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", 500L))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행"))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        assertTrue(vm.state.value.confirmingFifoUpload)
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+
+        // Typed while the confirmation is shown.
+        vm.onIntent(ArielIntent.UploadTagInputChanged("바다"))
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+        assertEquals(1, backend.uploadCalls)
+        assertEquals(listOf("여행", "바다"), backend.lastUploadTags)
+    }
+
+    @Test
+    fun refusedTagInTheFieldStopsTheUpload() = vmTest {
+        backend.storage = stats(used = 600, max = 1_000, bundles = 1)
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", 500L))))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("a".repeat(51)))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertFalse(vm.state.value.isUploading)
+        assertEquals("a".repeat(51), vm.state.value.uploadTagInput)
+        assertEquals("태그는 50자까지 입력할 수 있습니다", vm.state.value.uploadTagError)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged((1..20).joinToString("") { "t$it," }))
+        vm.onIntent(ArielIntent.SubmitUpload)
+        assertTrue(vm.state.value.confirmingFifoUpload)
+        vm.onIntent(ArielIntent.UploadTagInputChanged("하나 더"))
+        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertEquals("하나 더", vm.state.value.uploadTagInput)
+        assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
+        assertEquals(0, backend.uploadCalls)
+    }
+
+    @Test
     fun failedUploadKeepsTags() = vmTest {
         val vm = approvedVm()
         vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
@@ -1228,6 +1292,35 @@ class ArielViewModelTest {
     }
 
     @Test
+    fun loneHashSuggestsEveryTagButStillSearchesForIt() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        listOf("#", " ## ").forEach { typed ->
+            vm.search(typed, BundleSearchCategory.TAG)
+            assertEquals("'$typed'", listOf("여행", "C#", "Photo", "업무"), vm.state.value.tagSuggestions().map { it.tag })
+        }
+        vm.search("#", BundleSearchCategory.TAG)
+        assertEquals(listOf("gamma"), vm.visibleIds())
+
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        assertEquals(listOf("C#", "Photo", "업무", "여행"), vm.state.value.tagSuggestions().map { it.tag })
+    }
+
+    @Test
+    fun tagSuggestionsCountSpellingsThatDifferOnlyInCaseTogether() = vmTest {
+        backend.bundles = listOf(
+            bundle("b1").copy(tags = listOf("travel", "Zoo")),
+            bundle("b2").copy(tags = listOf("Travel", "apple")),
+        )
+        val vm = approvedVm()
+        vm.search("", BundleSearchCategory.TAG)
+        assertEquals(
+            listOf(TagSuggestion("Travel", 2), TagSuggestion("apple", 1), TagSuggestion("Zoo", 1)),
+            vm.state.value.tagSuggestions(),
+        )
+    }
+
+    @Test
     fun searchMenusOpenOneAtATime() = vmTest {
         val vm = approvedVm()
         // Suggestions belong to the tag category only.
@@ -1439,11 +1532,13 @@ class ArielViewModelTest {
     }
 
     @Test
-    fun goingHomeLeavesDeleteMode() = vmTest {
+    fun goingHomeLeavesDeleteModeAndForgetsTheSearch() = vmTest {
         backend.bundles = searchBundles()
         val vm = approvedVm()
         vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
         advanceUntilIdle()
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.search("여행", BundleSearchCategory.TAG)
         vm.onIntent(ArielIntent.EnterDeleteMode)
         vm.onIntent(ArielIntent.ToggleBundleSelection("alpha"))
         vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
@@ -1453,6 +1548,9 @@ class ArielViewModelTest {
         assertFalse(vm.state.value.isDeleteMode)
         assertTrue(vm.state.value.selectedBundleIds.isEmpty())
         assertFalse(vm.state.value.searchDropdownOpen)
+        assertEquals("", vm.state.value.searchQuery)
+        assertEquals(BundleSearchCategory.ALL, vm.state.value.searchCategory)
+        assertFalse(vm.state.value.bookmarkOnly)
         assertDialogue(vm, DialogueAction.RETURN_HOME)
     }
 

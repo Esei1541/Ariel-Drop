@@ -140,10 +140,13 @@ export function UploadPanel({
   const commitTags = (typed: string[], rest = '') => {
     const { tags, rejected, error } = addTags(uploadTags, typed);
     setUploadTags(tags);
-    setUploadTagInput([...rejected, rest].filter((text) => text !== '').join(' '));
+    setUploadTagInput([...rejected, rest].filter((text) => text !== '').join(', '));
     setTagError(error);
     return { tags, error };
   };
+
+  /** Adds everything in the field. Refused tags wait there separated by commas. */
+  const commitTagInput = () => commitTags(uploadTagInput.split(','));
 
   const changeTagInput = (value: string) => {
     if (!value.includes(',')) {
@@ -161,7 +164,7 @@ export function UploadPanel({
     // This Enter only ends the letter an input method is still composing.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    commitTags([uploadTagInput]);
+    commitTagInput();
   };
 
   const removeTag = (tag: string) => {
@@ -177,7 +180,7 @@ export function UploadPanel({
       return;
     }
     // A tag typed without Enter belongs to the bundle too.
-    const { tags, error: typedTagError } = commitTags([uploadTagInput]);
+    const { tags, error: typedTagError } = commitTagInput();
     if (typedTagError !== null) {
       setConfirmingFifo(false);
       return;
@@ -462,7 +465,7 @@ export function UploadPanel({
             className="ariel-btn pearl"
             data-testid="upload-tag-add-btn"
             disabled={uploading}
-            onClick={() => commitTags([uploadTagInput])}
+            onClick={commitTagInput}
           >
             <Icon name="plus" size={15} strokeWidth={2.2} />
             <span>추가</span>

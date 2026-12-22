@@ -121,6 +121,8 @@ export function App() {
   const [tagCounts, setTagCounts] = useState<TagCountDto[] | null>(null);
   const tagsGenerationRef = useRef(0);
   const [bundlesLoading, setBundlesLoading] = useState(true);
+  const bundlesLoadingRef = useRef(bundlesLoading);
+  bundlesLoadingRef.current = bundlesLoading;
   const [bundlesLoadingMore, setBundlesLoadingMore] = useState(false);
   const [bundlesError, setBundlesError] = useState<string | null>(null);
   const bundlesRef = useRef<BundleDto[]>([]);
@@ -253,11 +255,13 @@ export function App() {
     setUnfilteredTotal(next.bundleCount);
   }, []);
 
+  /** Returns whether the number of bundles differs from the one known before. */
   const refreshStorage = useCallback(
-    async (options: { allowStorageHighLine?: boolean } = {}) => {
-      if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
+    async (options: { allowStorageHighLine?: boolean } = {}): Promise<boolean> => {
+      if (isDesktop && desktopRef.current?.status !== 'APPROVED') return false;
       try {
         const next = await fetchStorageStats();
+        const countChanged = storageRef.current?.bundleCount !== next.bundleCount;
         applyStorage(next);
         if (options.allowStorageHighLine && !initialStorageHighCheckedRef.current) {
           initialStorageHighCheckedRef.current = true;
@@ -266,8 +270,10 @@ export function App() {
             triggerDialogue('storageHigh');
           }
         }
+        return countChanged;
       } catch {
         // Keep previous stats if transient poll fails.
+        return false;
       }
     },
     [applyStorage, triggerDialogue],
@@ -448,12 +454,17 @@ export function App() {
 
   useEffect(() => {
     const onFocus = () => {
-      void refreshStorage();
+      void refreshStorage().then((countChanged) => {
+        if (!countChanged || activeViewRef.current !== 'download' || bundlesLoadingRef.current) return;
+        // Bundles came or went meanwhile, so the list has to follow the count in the header.
+        void refreshUnfoldedBundles(true);
+        void refreshTags();
+      });
       void refreshDevices();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshDevices, refreshStorage]);
+  }, [refreshDevices, refreshStorage, refreshTags, refreshUnfoldedBundles]);
 
   useEffect(() => {
     const onPopState = () => {

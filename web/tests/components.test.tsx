@@ -645,6 +645,45 @@ describe('ArielDrop Web UI Components', () => {
     expect(input).toHaveValue('태그20');
   });
 
+  it('keeps refused tags apart by commas and takes each of them once there is room', async () => {
+    const uploadSpy = vi.spyOn(apiClient, 'uploadBundleWithProgress').mockResolvedValue({
+      bundle: sampleBundle,
+      evictedBundleIds: [],
+      storage: sampleStorage,
+    });
+    renderUploadPanel();
+    pickUploadFile(10);
+    const input = screen.getByTestId('upload-tag-input');
+    const typed = Array.from({ length: 24 }, (_, index) => `태그${index}`).join(',');
+    const remove = (tag: string) =>
+      fireEvent.click(screen.getByRole('button', { name: `${tag} 태그 제거` }));
+    fireEvent.change(input, { target: { value: `${typed},새 태그` } });
+    expect(input).toHaveValue('태그20, 태그21, 태그22, 태그23, 새 태그');
+
+    remove('태그0');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toHaveValue('태그21, 태그22, 태그23, 새 태그');
+    remove('태그1');
+    remove('태그2');
+    fireEvent.click(screen.getByTestId('upload-tag-add-btn'));
+    expect(input).toHaveValue('태그23, 새 태그');
+
+    // Tags that do not fit stop the upload.
+    fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('upload-tag-error')).toHaveTextContent('최대 20개');
+    expect(input).toHaveValue('태그23, 새 태그');
+
+    remove('태그3');
+    remove('태그4');
+    fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+    const sent = uploadSpy.mock.calls[0]![0].tags;
+    expect(sent).toHaveLength(20);
+    expect(sent!.slice(-5)).toEqual(['태그20', '태그21', '태그22', '태그23', '새 태그']);
+    await waitFor(() => expect(input).toHaveValue(''));
+  });
+
   it('blocks the upload when bookmarked bundles leave no room, without asking for a cleanup', () => {
     const { unmount } = renderUploadPanel({
       ...sampleStorage,
@@ -790,7 +829,10 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.queryByTestId('file-download-link-trip-file')).toBeNull();
     expect(screen.queryByTestId('file-preview-btn-trip-file')).toBeNull();
     expect(screen.getByAltText('trip.png')).toBeInTheDocument();
-    expect(screen.getByTestId('bundle-bookmark-mark-trip')).toBeInTheDocument();
+    expect(screen.getByTestId('bundle-bookmark-mark-trip').querySelector('svg')).toHaveAttribute(
+      'width',
+      '14',
+    );
     expect(screen.queryByTestId('bundle-bookmark-mark-work')).toBeNull();
 
     const confirm = screen.getByTestId('bulk-delete-confirm-btn');
@@ -916,6 +958,55 @@ describe('ArielDrop Web UI Components', () => {
       fireEvent.click(screen.getByTestId('panel-back-home-btn'));
       await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0 }));
       expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('reloads the searched list quietly when the window is focused and the bundle count changed', async () => {
+    let stored = searchBundles;
+    const listSpy = vi.spyOn(apiClient, 'fetchBundles').mockImplementation(async (options = {}) => {
+      const items = stored.filter((bundle) => !options.q || bundle.title!.includes(options.q));
+      return { items, total: items.length, limit: 50, offset: 0 };
+    });
+    const storageSpy = vi
+      .spyOn(apiClient, 'fetchStorageStats')
+      .mockImplementation(async () => ({ ...sampleStorage, bundleCount: stored.length }));
+    vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({ tags: [] });
+    vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
+    window.history.replaceState({}, '', '/download');
+    try {
+      render(<App />);
+      await waitFor(() => expect(shownBundles()).toHaveLength(3));
+      search('여행');
+      await waitFor(() => expect(shownBundles()).toEqual(['trip']));
+
+      // The same count leaves the list alone.
+      listSpy.mockClear();
+      storageSpy.mockClear();
+      await act(async () => {
+        fireEvent.focus(window);
+      });
+      expect(storageSpy).toHaveBeenCalledTimes(1);
+      expect(listSpy).not.toHaveBeenCalled();
+
+      stored = [makeBundle('new', { title: '부산 여행' }), ...searchBundles];
+      fireEvent.focus(window);
+      await waitFor(() => expect(shownBundles()).toEqual(['new', 'trip']));
+      expect(listSpy.mock.calls).toEqual([[{ limit: 50, offset: 0, q: '여행', category: 'all' }]]);
+      expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^4$/);
+      expect(screen.getByTestId('download-search-input')).toHaveValue('여행');
+
+      // Other screens load the list when it is opened.
+      fireEvent.click(screen.getByTestId('panel-back-home-btn'));
+      await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+      listSpy.mockClear();
+      stored = searchBundles;
+      await act(async () => {
+        fireEvent.focus(window);
+      });
+      expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
+      expect(listSpy).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, '', '/');
     }

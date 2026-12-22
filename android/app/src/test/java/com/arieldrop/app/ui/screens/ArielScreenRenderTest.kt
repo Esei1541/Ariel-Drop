@@ -1260,7 +1260,9 @@ class ArielScreenRenderTest {
 
     @Test
     fun downloadStatusCardsFillTheScreenAndCenterTheirText() {
-        val (state, intents) = renderChanging(taggedState().copy(isLoadingData = true))
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.DOWNLOAD).copy(bundles = emptyList(), isLoadingData = true),
+        )
 
         assertPortraitDock()
         // 36dp spinner and 14dp gap above the text.
@@ -1291,6 +1293,23 @@ class ArielScreenRenderTest {
         assertEquals(listOf(ArielIntent.ClearBookmarkFilter, ArielIntent.ResetSearch), intents)
         assertCleanText()
         capture("download_search_empty")
+
+        // A search without results says so even when no bundle is bookmarked.
+        state.value = baseState(ScreenRoute.DOWNLOAD)
+            .copy(bundles = fixtureBundles(), bookmarkOnly = true, searchQuery = "없는 이름")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download_search_empty").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_bookmark_empty").assertDoesNotExist()
+    }
+
+    @Test
+    fun downloadRefreshKeepsTheListAndTheSearchBar() {
+        render(taggedState().copy(isLoadingData = true))
+        composeRule.onNodeWithTag("download_loading").assertDoesNotExist()
+        composeRule.onNodeWithTag("bundle_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_refresh_button").assertIsNotEnabled()
+        assertCleanText()
     }
 
     @Test

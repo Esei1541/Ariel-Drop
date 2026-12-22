@@ -4,13 +4,13 @@ export const TAG_MAX_LENGTH = 50;
 export const TAGS_MAX_COUNT = 20;
 
 /**
- * Cleans tags the way they are stored: no leading `#`, single spaces, and no repeats that differ
- * only in case. The first spelling of a tag wins.
+ * Cleans tags the way they are stored: split letters joined, no leading `#`, single spaces, and no
+ * repeats that differ only in case. The first spelling of a tag wins.
  */
 export function normalizeTags(raw: readonly string[]): string[] {
   const tags = new Map<string, string>();
   for (const item of raw) {
-    const tag = item.replace(/^\s*#+/, '').trim().replace(/\s+/g, ' ');
+    const tag = item.normalize('NFC').replace(/^\s*#+/, '').trim().replace(/\s+/g, ' ');
     if (tag.length === 0) continue;
     if (tag.length > TAG_MAX_LENGTH) {
       throw new BadRequestError('TAG_TOO_LONG', `A tag must be at most ${TAG_MAX_LENGTH} characters`);

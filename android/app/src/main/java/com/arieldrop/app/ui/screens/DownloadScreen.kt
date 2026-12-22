@@ -151,7 +151,8 @@ fun DownloadScreen(
                 Box(bodyModifier.padding(ListPadding)) {
                     UnapprovedCard(onIntent, buttonTag = "download_go_connection_button")
                 }
-            state.isLoadingData -> StatusCard(
+            // A refresh keeps the list and the search bar that are already there.
+            state.isLoadingData && state.bundles.isEmpty() -> StatusCard(
                 text = "목록을 불러오는 중이에요...",
                 tag = "download_loading",
                 modifier = bodyModifier,
@@ -360,7 +361,7 @@ private fun BundleBrowser(
                         )
                     }
                 }
-                state.bookmarkOnly && state.bundles.none { it.bookmarked } -> StatusCard(
+                state.searchQuery.isBlank() && state.bookmarkOnly -> StatusCard(
                     text = "북마크된 파일 묶음이 없어요",
                     tag = "download_bookmark_empty",
                     modifier = rest,

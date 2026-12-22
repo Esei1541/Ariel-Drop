@@ -193,16 +193,19 @@ data class ArielUiState(
         }
     }
 
-    /** Tags that contain the typed text, the most used first. */
+    /**
+     * Tags that contain the typed text, the most used first. A lone `#` keeps all of them. Spellings that
+     * differ only in case count as one tag, shown the way that sorts first, like the server does.
+     */
     fun tagSuggestions(): List<TagSuggestion> {
-        val tagQuery = tagText(searchText())
+        val typed = searchText().trimStart('#').trim()
         return filterableBundles()
-            .flatMap { it.tags.distinct() }
-            .groupingBy { it }
-            .eachCount()
-            .filterKeys { foldedContains(it, tagQuery) }
-            .map { (tag, count) -> TagSuggestion(tag, count) }
-            .sortedWith(compareByDescending<TagSuggestion> { it.count }.thenBy { it.tag })
+            .flatMap { bundle -> bundle.tags.distinctBy { foldSearchText(it) } }
+            .groupBy { foldSearchText(it) }
+            .filterKeys { typed in it }
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }.thenBy { it.key })
+            .map { (_, spellings) -> TagSuggestion(spellings.min(), spellings.size) }
     }
 
     fun allVisibleSelected(): Boolean =

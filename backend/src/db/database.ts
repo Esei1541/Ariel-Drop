@@ -333,6 +333,7 @@ export class ArielDatabase {
       this.db.function('text_contains', { deterministic: true }, (text, folded) =>
         typeof text === 'string' && foldText(text).includes(String(folded)) ? 1 : 0,
       );
+      this.db.function('fold_text', { deterministic: true }, (text) => foldText(String(text)));
       this.withTransaction(() => {
         this.db.exec(SCHEMA);
         this.migrateDevicesTableUnsafe();
@@ -582,15 +583,19 @@ export class ArielDatabase {
     return this.getBundleById(id);
   }
 
+  /**
+   * Counts the bundles of every tag, the most used first. Spellings that differ only in case count
+   * as one tag, shown the way that sorts first.
+   */
   listTagCounts(options: { bookmarkedOnly?: boolean } = {}): TagCountDto[] {
     const rows = this.db
       .prepare(
-        `SELECT t.tag AS tag, COUNT(*) AS count
+        `SELECT MIN(t.tag) AS tag, COUNT(DISTINCT t.bundle_id) AS count
          FROM bundle_tags t
          JOIN bundles b ON b.id = t.bundle_id
          ${options.bookmarkedOnly ? 'WHERE b.bookmarked = 1' : ''}
-         GROUP BY t.tag
-         ORDER BY count DESC, t.tag COLLATE NOCASE ASC, t.tag ASC`,
+         GROUP BY fold_text(t.tag)
+         ORDER BY count DESC, fold_text(t.tag) ASC`,
       )
       .all() as unknown as TagCountDto[];
     return rows.map((row) => ({ tag: row.tag, count: row.count }));

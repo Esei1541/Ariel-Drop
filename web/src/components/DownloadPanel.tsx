@@ -182,7 +182,7 @@ function BundleCard({
                   aria-label="북마크됨"
                   data-testid={`bundle-bookmark-mark-${bundle.id}`}
                 >
-                  <Icon name="bookmarkFilled" size={17} />
+                  <Icon name="bookmarkFilled" size={14} />
                 </span>
               </span>
             )
