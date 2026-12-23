@@ -719,17 +719,19 @@ class ArielViewModelTest {
             vm.onIntent(ArielIntent.AddUploadTag)
         }
         add("  ##여름   휴가 ")
+        // The same letters, split the way macOS writes them.
+        add(java.text.Normalizer.normalize("휴가", java.text.Normalizer.Form.NFD))
         add("Work")
         add("#WORK")
         add("C#")
         add("  # ")
 
-        assertEquals(listOf("여름 휴가", "Work", "C#"), vm.state.value.uploadTags)
+        assertEquals(listOf("여름", "휴가", "Work", "C#"), vm.state.value.uploadTags)
         assertEquals("", vm.state.value.uploadTagInput)
         assertNull(vm.state.value.uploadTagError)
 
         vm.onIntent(ArielIntent.RemoveUploadTag("Work"))
-        assertEquals(listOf("여름 휴가", "C#"), vm.state.value.uploadTags)
+        assertEquals(listOf("여름", "휴가", "C#"), vm.state.value.uploadTags)
     }
 
     @Test
@@ -744,6 +746,114 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.UploadTagInputChanged("바다, , #산,사"))
         assertEquals(listOf("여행", "바다", "산"), vm.state.value.uploadTags)
         assertEquals("사", vm.state.value.uploadTagInput)
+    }
+
+    @Test
+    fun spaceAddsTheTagBeforeItAtOnce() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여행 "))
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged("바다 # 여행\u3000#산\t사"))
+        assertEquals(listOf("여행", "바다", "산"), vm.state.value.uploadTags)
+        assertEquals("사", vm.state.value.uploadTagInput)
+        assertNull(vm.state.value.uploadTagError)
+    }
+
+    @Test
+    fun correctingARefusedTagDoesNotSplitItAgain() = vmTest {
+        val vm = editVm()
+        val long = "a".repeat(53)
+        fun checkCorrection(type: (String) -> Unit, input: () -> String, error: () -> String?, tags: () -> List<String>) {
+            val before = tags()
+            type("$long 산")
+            assertEquals("$long 산", input())
+            assertEquals("태그는 50자까지 입력할 수 있습니다", error())
+
+            // The separator that is still in the field must not refuse the text after every key.
+            for (length in 52 downTo 50) {
+                val text = "a".repeat(length) + " 산"
+                type(text)
+                assertEquals(text, input())
+                assertNull(error())
+                assertEquals(before, tags())
+            }
+            // A new separator ends the tags as usual.
+            type("a".repeat(50) + " 산 ")
+            assertEquals(before + listOf("a".repeat(50), "산"), tags())
+            assertEquals("", input())
+        }
+        checkCorrection(
+            type = { vm.onIntent(ArielIntent.UploadTagInputChanged(it)) },
+            input = { vm.state.value.uploadTagInput },
+            error = { vm.state.value.uploadTagError },
+            tags = { vm.state.value.uploadTags },
+        )
+        checkCorrection(
+            type = { vm.onIntent(ArielIntent.EditTagInputChanged(it)) },
+            input = { vm.state.value.bundleEdit.tagInput },
+            error = { vm.state.value.bundleEdit.tagError },
+            tags = { vm.state.value.bundleEdit.tags },
+        )
+    }
+
+    @Test
+    fun allTagsAreSuggestedForUploadAndEdit() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        // The bookmark filter of the download screen does not matter here.
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        assertTrue(vm.state.value.allTagSuggestions("", emptyList()).isEmpty())
+        assertTrue(vm.state.value.allTagSuggestions(" # ", emptyList()).isEmpty())
+        assertEquals(listOf(TagSuggestion("여행", 2)), vm.state.value.allTagSuggestions("#여", emptyList()))
+        assertEquals(listOf(TagSuggestion("Photo", 1)), vm.state.value.allTagSuggestions("PHO", listOf("여행")))
+        assertTrue(vm.state.value.allTagSuggestions("pho", listOf("photo")).isEmpty())
+        val split = java.text.Normalizer.normalize("여행", java.text.Normalizer.Form.NFD)
+        assertTrue(vm.state.value.allTagSuggestions("여", listOf(split)).isEmpty())
+
+        vm.onIntent(ArielIntent.UploadTagInputChanged("여"))
+        vm.onIntent(ArielIntent.PickUploadTagSuggestion("여행"))
+        assertEquals(listOf("여행"), vm.state.value.uploadTags)
+        assertEquals("", vm.state.value.uploadTagInput)
+
+        vm.onIntent(ArielIntent.OpenBundleEdit(vm.state.value.bundles.first { it.id == "gamma" }))
+        vm.onIntent(ArielIntent.EditTagInputChanged("여"))
+        vm.onIntent(ArielIntent.PickEditTagSuggestion("여행"))
+        assertEquals(listOf("업무", "C#", "여행"), vm.state.value.bundleEdit.tags)
+        assertEquals("", vm.state.value.bundleEdit.tagInput)
+    }
+
+    @Test
+    fun uploadQuietlyLoadsTheTagsItSuggests() = vmTest {
+        val vm = approvedVm()
+        assertTrue(vm.state.value.bundles.isEmpty())
+        backend.bundles = searchBundles()
+        val before = backend.listCalls
+        vm.onIntent(ArielIntent.OnSharedFilesReceived(listOf(draft(1))))
+        advanceUntilIdle()
+        assertEquals(before + 1, backend.listCalls)
+        assertEquals(listOf(TagSuggestion("여행", 2)), vm.state.value.allTagSuggestions("여", emptyList()))
+
+        // Nothing is loaded again while the bundles are there.
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        advanceUntilIdle()
+        assertEquals(before + 1, backend.listCalls)
+    }
+
+    @Test
+    fun failedQuietLoadOnTheUploadScreenIsNotReported() = vmTest {
+        val vm = approvedVm()
+        backend.listError = IOException("offline")
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        advanceUntilIdle()
+        assertNull(vm.state.value.errorMessage)
+        assertFalse(vm.state.value.isLoadingData)
+        backend.listError = null
+        backend.bundles = searchBundles()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.bundles.size)
     }
 
     @Test
@@ -762,10 +872,10 @@ class ArielViewModelTest {
 
         vm.onIntent(ArielIntent.UploadTagInputChanged((1..19).joinToString("") { "t$it," }))
         assertEquals(20, vm.state.value.uploadTags.size)
-        vm.onIntent(ArielIntent.UploadTagInputChanged("하나 더"))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("하나더"))
         vm.onIntent(ArielIntent.AddUploadTag)
         assertEquals(20, vm.state.value.uploadTags.size)
-        assertEquals("하나 더", vm.state.value.uploadTagInput)
+        assertEquals("하나더", vm.state.value.uploadTagInput)
         assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
     }
 
@@ -803,8 +913,8 @@ class ArielViewModelTest {
         runCurrent()
 
         assertEquals(1, backend.uploadCalls)
-        assertEquals(listOf("여행", "여름 바다"), backend.lastUploadTags)
-        assertEquals(listOf("여행", "여름 바다"), vm.state.value.uploadTags)
+        assertEquals(listOf("여행", "여름", "바다"), backend.lastUploadTags)
+        assertEquals(listOf("여행", "여름", "바다"), vm.state.value.uploadTags)
         assertEquals("", vm.state.value.uploadTagInput)
 
         gate.complete(Unit)
@@ -846,11 +956,11 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.UploadTagInputChanged((1..20).joinToString("") { "t$it," }))
         vm.onIntent(ArielIntent.SubmitUpload)
         assertTrue(vm.state.value.confirmingFifoUpload)
-        vm.onIntent(ArielIntent.UploadTagInputChanged("하나 더"))
+        vm.onIntent(ArielIntent.UploadTagInputChanged("하나더"))
         vm.onIntent(ArielIntent.ConfirmFifoUpload)
         advanceUntilIdle()
         assertFalse(vm.state.value.confirmingFifoUpload)
-        assertEquals("하나 더", vm.state.value.uploadTagInput)
+        assertEquals("하나더", vm.state.value.uploadTagInput)
         assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
         assertEquals(0, backend.uploadCalls)
     }
@@ -1236,8 +1346,24 @@ class ArielViewModelTest {
     private fun ArielViewModel.visibleIds() = state.value.visibleBundles().map { it.id }
 
     private fun ArielViewModel.search(query: String, category: BundleSearchCategory) {
+        onIntent(ArielIntent.ResetSearch)
         onIntent(ArielIntent.SearchCategoryChanged(category))
-        onIntent(ArielIntent.SearchQueryChanged(query))
+        onIntent(
+            if (category == BundleSearchCategory.TAG) {
+                ArielIntent.SearchSlotChanged(0, query)
+            } else {
+                ArielIntent.SearchQueryChanged(query)
+            },
+        )
+    }
+
+    /** The pills with the text around them, the way the editor shows them. The cursor is `|`. */
+    private fun ArielViewModel.searchLine(): String = with(state.value) {
+        assertEquals(searchTags.size + 1, searchSlots.size)
+        searchSlots.mapIndexed { index, text ->
+            val shown = if (index == searchActiveSlot) text.replaceRange(searchCaretOffset, searchCaretOffset, "|") else text
+            if (index == 0) shown else "[${searchTags[index - 1]}]$shown"
+        }.joinToString("")
     }
 
     @Test
@@ -1283,7 +1409,7 @@ class ArielViewModelTest {
 
         vm.onIntent(ArielIntent.ToggleBookmarkFilter)
         assertEquals(listOf("alpha", "gamma"), vm.visibleIds())
-        vm.onIntent(ArielIntent.SearchQueryChanged("#여"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "#여"))
         assertEquals(listOf("alpha"), vm.visibleIds())
         assertEquals(listOf(TagSuggestion("여행", 1)), vm.state.value.tagSuggestions())
 
@@ -1330,7 +1456,8 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
         vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TAG))
         assertFalse(vm.state.value.searchDropdownOpen)
-        vm.onIntent(ArielIntent.SearchQueryChanged("여"))
+        assertTrue(vm.state.value.searchSuggestOpen)
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "여"))
         assertTrue(vm.state.value.searchSuggestOpen)
         vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
         assertFalse(vm.state.value.searchSuggestOpen)
@@ -1338,11 +1465,151 @@ class ArielViewModelTest {
         assertFalse(vm.state.value.searchDropdownOpen)
 
         vm.onIntent(ArielIntent.PickTagSuggestion("여행"))
-        assertEquals("여행", vm.state.value.searchQuery)
+        assertEquals(listOf("여행"), vm.state.value.searchTags)
+        assertEquals(listOf("", ""), vm.state.value.searchSlots)
+        assertEquals(1, vm.state.value.searchActiveSlot)
         assertFalse(vm.state.value.searchSuggestOpen)
         vm.onIntent(ArielIntent.ClearSearchQuery)
-        assertEquals("", vm.state.value.searchQuery)
+        assertTrue(vm.state.value.searchTags.isEmpty())
+        assertEquals(listOf(""), vm.state.value.searchSlots)
+        assertEquals(0, vm.state.value.searchActiveSlot)
         assertEquals(BundleSearchCategory.TAG, vm.state.value.searchCategory)
+    }
+
+    @Test
+    fun everyTagTokenHasToMatch() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.search("여행 ", BundleSearchCategory.TAG)
+        assertEquals("[여행]|", vm.searchLine())
+        assertEquals(listOf("alpha", "beta"), vm.visibleIds())
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "#PHO"))
+        assertEquals(listOf("alpha"), vm.visibleIds())
+        // Text in a slot without the cursor counts too, and a lone `#` beside other tokens does not.
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "업"))
+        assertTrue(vm.visibleIds().isEmpty())
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "#"))
+        assertEquals(listOf("alpha"), vm.visibleIds())
+
+        // Every other category keeps looking for the text as a whole.
+        vm.search("여행 photo", BundleSearchCategory.ALL)
+        assertTrue(vm.visibleIds().isEmpty())
+        vm.search("바다 사진", BundleSearchCategory.ALL)
+        assertEquals(listOf("alpha"), vm.visibleIds())
+    }
+
+    @Test
+    fun pillsAreInsertedAndRemovedWhereTheCursorIs() = vmTest {
+        val vm = approvedVm()
+        vm.search("a b c ", BundleSearchCategory.TAG)
+        assertEquals("[a][b][c]|", vm.searchLine())
+
+        // In the middle, with the text behind the cursor left to type on.
+        vm.onIntent(ArielIntent.MoveSearchCaret(1, 0))
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "xyz"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "x yz", caret = 2))
+        assertEquals("[a][x]|yz[b][c]", vm.searchLine())
+        assertTrue(vm.state.value.searchSuggestOpen)
+
+        // A repeated tag and a lone `#` only empty the slot.
+        vm.onIntent(ArielIntent.SearchSlotChanged(2, "#A # "))
+        assertEquals("[a][x]|[b][c]", vm.searchLine())
+        assertFalse(vm.state.value.searchSuggestOpen)
+
+        vm.onIntent(ArielIntent.SearchSlotChanged(2, "right"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "left"))
+        val tick = vm.state.value.searchFocusTick
+        vm.onIntent(ArielIntent.RemoveSearchTag("x", focus = false))
+        assertEquals("[a]left|right[b][c]", vm.searchLine())
+        assertEquals("The keyboard must stay closed", tick, vm.state.value.searchFocusTick)
+        vm.onIntent(ArielIntent.RemoveSearchTag("x", focus = true))
+        assertEquals("The pill is gone already", tick, vm.state.value.searchFocusTick)
+        vm.onIntent(ArielIntent.RemoveSearchTag("a", focus = true))
+        assertEquals("|leftright[b][c]", vm.searchLine())
+        assertEquals(tick + 1, vm.state.value.searchFocusTick)
+
+        vm.onIntent(ArielIntent.CommitSearchSlot)
+        assertEquals("[leftright]|[b][c]", vm.searchLine())
+    }
+
+    @Test
+    fun compositionIsNotSplitBeforeItEnds() = vmTest {
+        val vm = approvedVm()
+        vm.search("", BundleSearchCategory.TAG)
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "여행 ", composing = true))
+        assertTrue(vm.state.value.searchTags.isEmpty())
+        assertEquals(listOf("여행 "), vm.state.value.searchSlots)
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "여행 "))
+        assertEquals("[여행]|", vm.searchLine())
+    }
+
+    @Test
+    fun changingTheCategoryConvertsPillsAndText() = vmTest {
+        val vm = approvedVm()
+        vm.search("#여행 바다, 여행", BundleSearchCategory.ALL)
+        vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TAG))
+        assertEquals("[여행][바다]|", vm.searchLine())
+        assertEquals("", vm.state.value.searchQuery)
+
+        vm.onIntent(ArielIntent.SearchSlotChanged(2, "산"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "들"))
+        vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TITLE))
+        assertEquals("들 여행 바다 산", vm.state.value.searchQuery)
+        assertTrue(vm.state.value.searchTags.isEmpty())
+        assertEquals(listOf(""), vm.state.value.searchSlots)
+        assertFalse(vm.state.value.searchSuggestOpen)
+
+        // A single word stays text, so that its suggestions show up.
+        vm.onIntent(ArielIntent.SearchQueryChanged("여"))
+        vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TAG))
+        assertEquals("여|", vm.searchLine())
+        assertTrue(vm.state.value.searchSuggestOpen)
+    }
+
+    @Test
+    fun pickedTagReplacesTheActiveSlotAndIsNotSuggestedAgain() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.search("업무 ", BundleSearchCategory.TAG)
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "pho"))
+        assertEquals(listOf(TagSuggestion("Photo", 1)), vm.state.value.tagSuggestions())
+        // The suggestions follow the cursor to another slot.
+        vm.onIntent(ArielIntent.SearchSlotFocused(0))
+        assertEquals(listOf("여행", "C#", "Photo"), vm.state.value.tagSuggestions().map { it.tag })
+        vm.onIntent(ArielIntent.PickTagSuggestion("여행"))
+        assertEquals(listOf("여행", "업무"), vm.state.value.searchTags)
+        assertEquals(listOf("", "", "pho"), vm.state.value.searchSlots)
+        assertEquals(listOf("C#", "Photo"), vm.state.value.tagSuggestions().map { it.tag })
+    }
+
+    @Test
+    fun tappedCardTagsAddUp() = vmTest {
+        backend.bundles = searchBundles()
+        val vm = approvedVm()
+        vm.search("Alpha", BundleSearchCategory.TITLE)
+        val tick = vm.state.value.searchFocusTick
+        vm.onIntent(ArielIntent.ClickBundleTag("여행"))
+        assertEquals(BundleSearchCategory.TAG, vm.state.value.searchCategory)
+        assertEquals("", vm.state.value.searchQuery)
+        assertEquals("[여행]|", vm.searchLine())
+        assertEquals(listOf("alpha", "beta"), vm.visibleIds())
+
+        // Text that is part of the tag has done its work, any other text stays.
+        vm.onIntent(ArielIntent.SearchSlotChanged(1, "#pho"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "행"))
+        vm.onIntent(ArielIntent.ClickBundleTag("Photo"))
+        assertEquals(listOf("여행", "Photo"), vm.state.value.searchTags)
+        assertEquals(listOf("행", "", ""), vm.state.value.searchSlots)
+        assertEquals(0, vm.state.value.searchActiveSlot)
+        assertFalse(vm.state.value.searchSuggestOpen)
+        vm.onIntent(ArielIntent.ClickBundleTag("photo"))
+        assertEquals(listOf("여행", "Photo"), vm.state.value.searchTags)
+        assertEquals("A tapped tag must not open the keyboard", tick, vm.state.value.searchFocusTick)
+        assertEquals(listOf("alpha"), vm.visibleIds())
+
+        vm.onIntent(ArielIntent.EnterDeleteMode)
+        vm.onIntent(ArielIntent.ClickBundleTag("업무"))
+        assertEquals(listOf("여행", "Photo"), vm.state.value.searchTags)
     }
 
     @Test
@@ -1408,7 +1675,7 @@ class ArielViewModelTest {
         assertDialogue(vm, DialogueAction.ENTER_DELETE_MODE)
         assertTrue(vm.state.value.isDeleteMode)
         assertTrue(vm.state.value.bookmarkOnly)
-        assertEquals("여행", vm.state.value.searchQuery)
+        assertEquals(listOf("여행"), vm.state.value.searchSlots)
         assertTrue(vm.state.value.selectedBundleIds.isEmpty())
         assertFalse(vm.state.value.searchSuggestOpen)
 
@@ -1441,7 +1708,7 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.ToggleSelectAllVisible)
         assertEquals(setOf("gamma"), vm.state.value.selectedBundleIds)
 
-        vm.onIntent(ArielIntent.SearchQueryChanged("없는 태그"))
+        vm.onIntent(ArielIntent.SearchSlotChanged(0, "없는 태그"))
         assertFalse(vm.state.value.allVisibleSelected())
         vm.onIntent(ArielIntent.ToggleSelectAllVisible)
         assertEquals(setOf("gamma"), vm.state.value.selectedBundleIds)
@@ -1538,7 +1805,7 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
         advanceUntilIdle()
         vm.onIntent(ArielIntent.ToggleBookmarkFilter)
-        vm.search("여행", BundleSearchCategory.TAG)
+        vm.search("여행 바", BundleSearchCategory.TAG)
         vm.onIntent(ArielIntent.EnterDeleteMode)
         vm.onIntent(ArielIntent.ToggleBundleSelection("alpha"))
         vm.onIntent(ArielIntent.SetSearchDropdownOpen(true))
@@ -1549,6 +1816,9 @@ class ArielViewModelTest {
         assertTrue(vm.state.value.selectedBundleIds.isEmpty())
         assertFalse(vm.state.value.searchDropdownOpen)
         assertEquals("", vm.state.value.searchQuery)
+        assertTrue(vm.state.value.searchTags.isEmpty())
+        assertEquals(listOf(""), vm.state.value.searchSlots)
+        assertEquals(0, vm.state.value.searchActiveSlot)
         assertEquals(BundleSearchCategory.ALL, vm.state.value.searchCategory)
         assertFalse(vm.state.value.bookmarkOnly)
         assertDialogue(vm, DialogueAction.RETURN_HOME)
@@ -2103,7 +2373,7 @@ class ArielViewModelTest {
         runCurrent()
 
         assertEquals(
-            listOf(UpdateRequest("b1", "새 제목", "", listOf("여름 바다"), listOf("f2"), listOf("content://new/a"))),
+            listOf(UpdateRequest("b1", "새 제목", "", listOf("여름", "바다"), listOf("f2"), listOf("content://new/a"))),
             backend.updateRequests,
         )
         val state = vm.state.value
@@ -2412,6 +2682,7 @@ class ArielViewModelTest {
         var listCalls = 0
 
         var uploadCalls = 0
+        var listError: Exception? = null
         var uploadError: Exception? = null
         var uploadGate: CompletableDeferred<Unit>? = null
         var uploadStorage = stats(used = 100, max = 1_000, bundles = 1)
@@ -2508,6 +2779,7 @@ class ArielViewModelTest {
             offset: Int,
         ): BundleListResponse {
             listCalls++
+            listError?.let { throw it }
             return BundleListResponse(bundles.drop(offset).take(limit), bundles.size, limit, offset)
         }
 

@@ -51,6 +51,7 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   EMPTY_BUNDLE: '최소 한 개 이상의 파일을 선택해 주세요.',
   TITLE_TOO_LONG: '제목은 200자 이하로 입력해 주세요.',
   MEMO_TOO_LONG: '메모는 4000자 이하로 입력해 주세요.',
+  TAG_CONTAINS_WHITESPACE: '태그에는 띄어쓰기를 넣을 수 없습니다.',
   TAG_TOO_LONG: '태그는 50자 이하로 입력해 주세요.',
   TOO_MANY_TAGS: '태그는 최대 20개까지 추가할 수 있습니다.',
   INVALID_TAGS: '태그 형식이 올바르지 않습니다.',

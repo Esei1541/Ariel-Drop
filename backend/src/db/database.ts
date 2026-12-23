@@ -229,7 +229,19 @@ function buildBundleFilter(filter: BundleFilter): { where: string; params: strin
       );
       params.push(text);
     }
-    if (category === 'tag' || category === 'all') {
+    if (category === 'tag') {
+      const cleaned = text
+        .split(/\s+/)
+        .map((token) => token.replace(/^#+/, ''))
+        .filter((token) => token.length > 0);
+      // Tags are stored without a leading #. Fall back to literal text when only `#` was typed.
+      const terms = cleaned.length > 0 ? cleaned : [text];
+      const tagChecks = terms.map((term) => {
+        params.push(term);
+        return 'EXISTS (SELECT 1 FROM bundle_tags t WHERE t.bundle_id = b.id AND text_contains(t.tag, ?))';
+      });
+      matches.push(`(${tagChecks.join(' AND ')})`);
+    } else if (category === 'all') {
       const tagQuery = text.replace(/^#+\s*/, '');
       matches.push(
         'EXISTS (SELECT 1 FROM bundle_tags t WHERE t.bundle_id = b.id AND text_contains(t.tag, ?))',

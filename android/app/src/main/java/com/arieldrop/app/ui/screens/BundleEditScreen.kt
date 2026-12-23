@@ -3,9 +3,11 @@ package com.arieldrop.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,12 +44,17 @@ import com.arieldrop.app.ui.components.FileRail
 import com.arieldrop.app.ui.components.RailAction
 import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TagChips
+import com.arieldrop.app.ui.components.TagSuggestionAnchor
+import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.isPreviewableImage
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
+import com.arieldrop.app.ui.components.tagSuggestionArea
+import com.arieldrop.app.ui.components.tagSuggestionField
+import com.arieldrop.app.ui.components.tagSuggestionScreen
 import com.arieldrop.app.ui.components.toRailFiles
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
@@ -99,6 +106,7 @@ fun BundleEditScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val edit = state.bundleEdit
+    val tagAnchor = remember { TagSuggestionAnchor() }
     var showPickerSheet by rememberSaveable { mutableStateOf(false) }
     var previewKey by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -127,133 +135,140 @@ fun BundleEditScreen(
         title = "수정하기",
         state = state.copy(errorMessage = if (explained) null else edit.errorMessage),
         onIntent = onIntent,
-        modifier = modifier,
+        modifier = modifier.tagSuggestionScreen(tagAnchor),
         bottomBar = { EditActionBar(state, onIntent) },
         backIntent = ArielIntent.CancelBundleEdit,
         backDescription = "뒤로가기",
     ) { bodyModifier ->
         val scrollState = rememberScrollState()
-        Column(
-            modifier = bodyModifier
-                .verticalEdgeFade(scrollState, fadeBottom = 12.dp)
-                .verticalScroll(scrollState)
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
-        ) {
+        Box(bodyModifier.tagSuggestionArea(tagAnchor)) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .innerCard()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxSize()
+                    .verticalEdgeFade(scrollState, fadeBottom = 14.dp)
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             ) {
-                Column(Modifier.testTag("edit_file_list")) {
-                    FileMetaRow(
-                        count = edit.activeFileCount,
-                        totalBytes = edit.finalKnownBytes,
-                        countTag = "edit_file_count",
-                        totalTag = "edit_file_total_size",
-                        removedCount = edit.removedCount,
-                        removedTag = "edit_removed_count",
-                    ) {
-                        if (edit.activeFileCount > 0) {
-                            ClearFilesLink(
-                                enabled = !edit.isSaving,
-                                onClick = { onIntent(ArielIntent.ClearEditFiles) },
-                                modifier = Modifier.testTag("edit_clear_button"),
-                            )
-                        } else if (edit.removedCount > 0) {
-                            ClearFilesLink(
-                                enabled = !edit.isSaving,
-                                onClick = { onIntent(ArielIntent.RestoreAllEditFiles) },
-                                text = "전체 되돌리기",
-                                color = ArielColors.GoldDeep,
-                                modifier = Modifier.testTag("edit_restore_all_button"),
-                            )
-                        }
-                    }
-                    FileRail(
-                        files = edit.railFiles(),
-                        loadThumbnail = { card ->
-                            if (card.isNew) {
-                                loadLocalDraftThumbnail(context, card.key)
-                            } else {
-                                edit.existingFiles.find { it.id == card.key }
-                                    ?.let { loadCachedThumbnail(it, loadThumbnail) }
-                            }
-                        },
-                        onPreview = { previewKey = it.key },
-                        onAction = {
-                            onIntent(
-                                if (it.isNew) {
-                                    ArielIntent.RemoveNewEditFile(it.key)
-                                } else {
-                                    ArielIntent.ToggleExistingFileDelete(it.key)
-                                },
-                            )
-                        },
-                        listState = railState,
-                        modifier = Modifier.testTag("edit_file_rail"),
-                    )
-                }
-                LabeledField(
-                    label = "제목",
-                    count = edit.titleInput.trim().length,
-                    max = ArielViewModel.TITLE_MAX_LENGTH,
-                    countTag = "edit_title_count",
-                ) {
-                    ArielTextField(
-                        value = edit.titleInput,
-                        onValueChange = { onIntent(ArielIntent.EditTitleChanged(it)) },
-                        placeholder = "제목 (비워 두면 첫 파일 이름으로 지정)",
-                        enabled = !edit.isSaving,
-                        modifier = Modifier.testTag("edit_title_input"),
-                    )
-                }
-                LabeledField(
-                    label = "메모",
-                    count = edit.memoInput.trim().length,
-                    max = ArielViewModel.MEMO_MAX_LENGTH,
-                    countTag = "edit_memo_count",
-                ) {
-                    ArielTextField(
-                        value = edit.memoInput,
-                        onValueChange = { onIntent(ArielIntent.EditMemoChanged(it)) },
-                        placeholder = "메모 (선택)",
-                        singleLine = false,
-                        enabled = !edit.isSaving,
-                        modifier = Modifier
-                            .padding(bottom = 4.dp)
-                            .testTag("edit_memo_input"),
-                    )
-                }
-                EditTagField(edit, onIntent)
-                if (state.isEditBlockedByBookmarks) {
-                    RoseNotice(
-                        message = if (state.isEditBookmarkStorageFull) {
-                            "북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다"
-                        } else {
-                            "북마크된 묶음으로 저장 공간이 부족해 저장할 수 없습니다"
-                        },
-                        trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
-                        modifier = Modifier.testTag("edit_bookmark_banner"),
-                    )
-                }
-                if (state.editExceedsMaxStorage) {
-                    RoseNotice(
-                        message = "단일 묶음 상한을 초과했습니다 (413)",
-                        trailing = "${formatBytes(edit.finalKnownBytes)} / ${formatBytes(maxBytes)}",
-                        modifier = Modifier.testTag("edit_oversize_banner"),
-                    )
-                }
-                ArielButton(
-                    text = "파일 선택",
-                    onClick = { showPickerSheet = true },
-                    enabled = !edit.isSaving,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("edit_pick_button"),
-                )
+                        .innerCard()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.testTag("edit_file_list")) {
+                        FileMetaRow(
+                            count = edit.activeFileCount,
+                            totalBytes = edit.finalKnownBytes,
+                            countTag = "edit_file_count",
+                            totalTag = "edit_file_total_size",
+                            removedCount = edit.removedCount,
+                            removedTag = "edit_removed_count",
+                        ) {
+                            if (edit.activeFileCount > 0) {
+                                ClearFilesLink(
+                                    enabled = !edit.isSaving,
+                                    onClick = { onIntent(ArielIntent.ClearEditFiles) },
+                                    modifier = Modifier.testTag("edit_clear_button"),
+                                )
+                            } else if (edit.removedCount > 0) {
+                                ClearFilesLink(
+                                    enabled = !edit.isSaving,
+                                    onClick = { onIntent(ArielIntent.RestoreAllEditFiles) },
+                                    text = "전체 되돌리기",
+                                    color = ArielColors.GoldDeep,
+                                    modifier = Modifier.testTag("edit_restore_all_button"),
+                                )
+                            }
+                        }
+                        FileRail(
+                            files = edit.railFiles(),
+                            loadThumbnail = { card ->
+                                if (card.isNew) {
+                                    loadLocalDraftThumbnail(context, card.key)
+                                } else {
+                                    edit.existingFiles.find { it.id == card.key }
+                                        ?.let { loadCachedThumbnail(it, loadThumbnail) }
+                                }
+                            },
+                            onPreview = { previewKey = it.key },
+                            onAction = {
+                                onIntent(
+                                    if (it.isNew) {
+                                        ArielIntent.RemoveNewEditFile(it.key)
+                                    } else {
+                                        ArielIntent.ToggleExistingFileDelete(it.key)
+                                    },
+                                )
+                            },
+                            listState = railState,
+                            modifier = Modifier.testTag("edit_file_rail"),
+                        )
+                    }
+                    LabeledField(
+                        label = "제목",
+                        count = edit.titleInput.trim().length,
+                        max = ArielViewModel.TITLE_MAX_LENGTH,
+                        countTag = "edit_title_count",
+                    ) {
+                        ArielTextField(
+                            value = edit.titleInput,
+                            onValueChange = { onIntent(ArielIntent.EditTitleChanged(it)) },
+                            placeholder = "제목 (비워 두면 첫 파일 이름으로 지정)",
+                            enabled = !edit.isSaving,
+                            modifier = Modifier.testTag("edit_title_input"),
+                        )
+                    }
+                    LabeledField(
+                        label = "메모",
+                        count = edit.memoInput.trim().length,
+                        max = ArielViewModel.MEMO_MAX_LENGTH,
+                        countTag = "edit_memo_count",
+                    ) {
+                        ArielTextField(
+                            value = edit.memoInput,
+                            onValueChange = { onIntent(ArielIntent.EditMemoChanged(it)) },
+                            placeholder = "메모 (선택)",
+                            singleLine = false,
+                            enabled = !edit.isSaving,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .testTag("edit_memo_input"),
+                        )
+                    }
+                    EditTagField(edit, tagAnchor, onIntent)
+                    if (state.isEditBlockedByBookmarks) {
+                        RoseNotice(
+                            message = if (state.isEditBookmarkStorageFull) {
+                                "북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다"
+                            } else {
+                                "북마크된 묶음으로 저장 공간이 부족해 저장할 수 없습니다"
+                            },
+                            trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
+                            modifier = Modifier.testTag("edit_bookmark_banner"),
+                        )
+                    }
+                    if (state.editExceedsMaxStorage) {
+                        RoseNotice(
+                            message = "단일 묶음 상한을 초과했습니다 (413)",
+                            trailing = "${formatBytes(edit.finalKnownBytes)} / ${formatBytes(maxBytes)}",
+                            modifier = Modifier.testTag("edit_oversize_banner"),
+                        )
+                    }
+                    ArielButton(
+                        text = "파일 선택",
+                        onClick = { showPickerSheet = true },
+                        enabled = !edit.isSaving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_pick_button"),
+                    )
+                }
             }
+            val suggestions = remember(state.bundles, edit.tagInput, edit.tags) {
+                state.allTagSuggestions(edit.tagInput, excluded = edit.tags)
+            }
+            TagSuggestionOverlay(tagAnchor, scrollState, suggestions) { onIntent(ArielIntent.PickEditTagSuggestion(it)) }
         }
     }
 
@@ -296,7 +311,7 @@ fun BundleEditScreen(
 
 /** Tag input with its add button, and the tags of the bundle below it. */
 @Composable
-private fun EditTagField(edit: BundleEditUiState, onIntent: (ArielIntent) -> Unit) {
+private fun EditTagField(edit: BundleEditUiState, tagAnchor: TagSuggestionAnchor, onIntent: (ArielIntent) -> Unit) {
     Column {
         FieldLabel("태그")
         Row(
@@ -305,14 +320,23 @@ private fun EditTagField(edit: BundleEditUiState, onIntent: (ArielIntent) -> Uni
         ) {
             ArielTextField(
                 value = edit.tagInput,
-                onValueChange = { onIntent(ArielIntent.EditTagInputChanged(it)) },
+                onValueChange = {
+                    tagAnchor.isOpen = true
+                    onIntent(ArielIntent.EditTagInputChanged(it))
+                },
                 placeholder = "태그 입력",
                 enabled = !edit.isSaving,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 // Without the default action the keyboard stays open for the next tag.
-                keyboardActions = KeyboardActions(onDone = { onIntent(ArielIntent.CommitEditTagInput) }),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        tagAnchor.isOpen = false
+                        onIntent(ArielIntent.CommitEditTagInput)
+                    },
+                ),
                 modifier = Modifier
                     .weight(1f)
+                    .tagSuggestionField(tagAnchor)
                     .testTag("edit_tag_input"),
             )
             ArielButton(
@@ -351,7 +375,7 @@ private fun EditActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
     val bar = Modifier
         .testTag("edit_bottom_action_bar")
         .fillMaxWidth()
-        .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
     when {
         edit.isSaving -> Row(
             modifier = bar,

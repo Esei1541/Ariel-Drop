@@ -8,6 +8,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,26 +18,39 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -42,12 +58,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -88,6 +107,14 @@ import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.state.SettingsUiState
+import com.arieldrop.app.ui.state.withBundleTagSearch
+import com.arieldrop.app.ui.state.withClearedSearch
+import com.arieldrop.app.ui.state.withCommittedSearchSlot
+import com.arieldrop.app.ui.state.withPickedSearchTag
+import com.arieldrop.app.ui.state.withSearchCaret
+import com.arieldrop.app.ui.state.withSearchCategory
+import com.arieldrop.app.ui.state.withSearchSlotText
+import com.arieldrop.app.ui.state.withoutSearchTag
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -1490,19 +1517,396 @@ class ArielScreenRenderTest {
         val (_, intents) = renderChanging(
             taggedState().copy(
                 searchCategory = BundleSearchCategory.TAG,
-                searchQuery = "#여",
+                searchSlots = listOf("#여"),
                 searchSuggestOpen = true,
             ),
         )
         composeRule.onNodeWithTag("search_category_btn").assertTextEquals("태그")
         composeRule.onNodeWithTag("tag_suggestion_바다").assertDoesNotExist()
         composeRule.onNodeWithTag("tag_suggestion_여행").assertIsDisplayed().assertTextEquals("여행", "1")
+        val menu = bounds("tag_suggestion_menu")
+        assertEquals("The menu begins behind the category button", 100f, menu.left.value, 0.5f)
+        assertEquals(bounds("bundle_search_bar").right.value, menu.right.value, 0.5f)
         capture("download_tag_suggestions")
         composeRule.onNodeWithTag("tag_suggestion_여행").performClick()
         composeRule.onNodeWithTag("search_clear_btn").performClick()
         assertTrue("$intents", ArielIntent.PickTagSuggestion("여행") in intents)
         assertTrue("$intents", ArielIntent.ClearSearchQuery in intents)
         assertCleanText()
+    }
+
+    /** Like [renderChanging], but the intents of the tag search also change the state, as the app does. */
+    private fun renderSearching(initial: ArielUiState): Pair<MutableState<ArielUiState>, MutableList<ArielIntent>> {
+        val holder = mutableStateOf(initial)
+        val intents = mutableListOf<ArielIntent>()
+        composeRule.setContent {
+            composeView = LocalView.current
+            ArielAppRoot(
+                state = holder.value,
+                onIntent = { intent ->
+                    intents += intent
+                    val old = holder.value
+                    holder.value = when (intent) {
+                        is ArielIntent.SearchSlotChanged ->
+                            old.withSearchSlotText(intent.slot, intent.text, intent.caret, intent.composing)
+                        is ArielIntent.SearchSlotFocused -> old.copy(searchActiveSlot = intent.slot)
+                        is ArielIntent.MoveSearchCaret -> old.withSearchCaret(intent.slot, intent.offset)
+                        ArielIntent.CommitSearchSlot -> old.withCommittedSearchSlot()
+                        is ArielIntent.RemoveSearchTag -> old.withoutSearchTag(intent.tag, intent.focus)
+                        is ArielIntent.PickTagSuggestion -> old.withPickedSearchTag(intent.tag)
+                        is ArielIntent.ClickBundleTag -> old.withBundleTagSearch(intent.tag)
+                        is ArielIntent.SearchCategoryChanged -> old.withSearchCategory(intent.category)
+                        ArielIntent.ClearSearchQuery -> old.withClearedSearch()
+                        is ArielIntent.SetSearchSuggestOpen -> old.copy(searchSuggestOpen = intent.open)
+                        is ArielIntent.SetSearchDropdownOpen -> old.copy(searchDropdownOpen = intent.open)
+                        else -> old
+                    }
+                },
+                loadThumbnail = { null },
+            )
+        }
+        composeRule.waitForIdle()
+        return holder to intents
+    }
+
+    private lateinit var composeView: View
+
+    private fun tagSearchState(vararg tags: String) = taggedState().copy(
+        searchCategory = BundleSearchCategory.TAG,
+        searchTags = tags.toList(),
+        searchSlots = List(tags.size + 1) { "" },
+        searchActiveSlot = tags.size,
+    )
+
+    private fun activeSlot() = composeRule.onNodeWithTag("tag_search_active_slot")
+
+    private fun editorScroll(): Float = composeRule.onNode(
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and
+            hasAnyAncestor(hasTestTag("tag_search_editor")),
+        useUnmergedTree = true,
+    ).fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value()
+
+    /** The connection a software keyboard types through. */
+    private fun keyboard(type: InputConnection.() -> Unit) {
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            val connection = composeView.onCreateInputConnection(EditorInfo())
+            assertNotNull("The keyboard is not connected", connection)
+            connection!!.type()
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun threeSearchPillsStayInViewOnAPhone() {
+        val (state, _) = renderSearching(tagSearchState("여행", "바다", "사진"))
+        fun assertAllVisible() {
+            assertEquals(0f, editorScroll(), 0f)
+            val editor = bounds("tag_search_editor")
+            val pills = listOf("여행", "바다", "사진").map { bounds("search_pill_$it") }
+            assertEquals(editor.left.value, pills.first().left.value, 0.5f)
+            assertTrue("$pills in $editor", pills.last().right <= editor.right)
+            // Nothing but the gap of a pill lies between two of them: an empty slot takes no room.
+            pills.zipWithNext { a, b -> assertEquals(a.right.value, b.left.value, 0.5f) }
+        }
+        composeRule.onNodeWithTag("bundle_search_bar").assertHeightIsEqualTo(44.dp)
+        assertAllVisible()
+        assertFalse(collectTexts().contains("태그 검색"))
+        composeRule.onNodeWithTag("search_clear_btn").assertIsDisplayed()
+        activeSlot().assertIsNotFocused()
+        assertCleanText()
+        capture("download_tag_search_three_pills")
+
+        // The cursor behind the last pill still fits.
+        composeRule.onNodeWithTag("tag_search_editor").performTouchInput { click(centerRight - Offset(2f, 0f)) }
+        composeRule.waitForIdle()
+        activeSlot().assertIsFocused()
+        assertAllVisible()
+        assertTrue(bounds("tag_search_active_slot").width <= 4.dp)
+        capture("download_tag_search_three_pills_focused")
+
+        // More pills than fit scroll to the cursor once something is typed.
+        listOf("아리엘", "작업", "회의").forEach { activeSlot().performTextInput("$it ") }
+        composeRule.waitForIdle()
+        assertEquals(6, state.value.searchTags.size)
+        assertTrue(editorScroll() > 0f)
+        assertTrue(bounds("tag_search_active_slot").right <= bounds("tag_search_editor").right)
+        capture("download_tag_search_scrolled")
+    }
+
+    @Test
+    fun typedTagsBecomePillsAndTheKeyboardCanRemoveThem() {
+        val (state, intents) = renderSearching(tagSearchState())
+        assertTrue(collectTexts().contains("태그 검색"))
+        composeRule.onNodeWithTag("search_clear_btn").assertDoesNotExist()
+        activeSlot().performClick()
+
+        // A syllable is composed step by step, and the space ends the tag.
+        keyboard {
+            listOf("ㅇ", "여", "영").forEach { setComposingText(it, 1) }
+        }
+        assertEquals(listOf("영"), state.value.searchSlots)
+        assertTrue(intents.filterIsInstance<ArielIntent.SearchSlotChanged>().all { it.composing })
+        assertFalse(collectTexts().contains("태그 검색"))
+        keyboard { setComposingText("여", 1); setComposingText("여행", 1) }
+        assertEquals(listOf("여행"), state.value.searchSlots)
+        keyboard { commitText("여행 ", 1) }
+        assertEquals(listOf("여행"), state.value.searchTags)
+        assertEquals(listOf("", ""), state.value.searchSlots)
+        activeSlot().assertIsFocused()
+
+        // The next composition starts behind the guard character and is not disturbed by it.
+        keyboard { setComposingText("ㅂ", 1) }
+        keyboard { setComposingText("바", 1) }
+        keyboard { setComposingText("바ㄷ", 1) }
+        keyboard { setComposingText("바다", 1) }
+        assertEquals(listOf("", "바다"), state.value.searchSlots)
+        keyboard { finishComposingText() }
+        assertEquals(listOf("", "바다"), state.value.searchSlots)
+        assertTrue(state.value.searchSlots.none { '\u200B' in it })
+        keyboard { commitText(",", 1) }
+        assertEquals(listOf("여행", "바다"), state.value.searchTags)
+
+        // Backspace in an empty slot removes the pill before it, one at a time.
+        keyboard { deleteSurroundingText(1, 0) }
+        assertEquals(listOf("여행"), state.value.searchTags)
+        activeSlot().assertIsFocused()
+        keyboard { commitText("산", 1) }
+        assertEquals(listOf("", "산"), state.value.searchSlots)
+        keyboard { deleteSurroundingText(1, 0) }
+        assertEquals("Only the letter is gone", listOf("여행"), state.value.searchTags)
+        keyboard { deleteSurroundingText(1, 0) }
+        assertTrue(state.value.searchTags.isEmpty())
+        activeSlot().assertIsFocused()
+        assertTrue(collectTexts().contains("태그 검색"))
+
+        // The search key adds the typed text as well.
+        activeSlot().performTextInput("업무")
+        activeSlot().performImeAction()
+        composeRule.waitForIdle()
+        assertEquals(listOf("업무"), state.value.searchTags)
+        assertFalse(state.value.searchSuggestOpen)
+        composeRule.onNodeWithTag("search_clear_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(state.value.searchTags.isEmpty())
+        activeSlot().assertIsFocused()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun hardwareKeysMoveAcrossPillsAndRemoveThem() {
+        val (state, _) = renderSearching(tagSearchState("가", "나", "다"))
+        fun press(key: Key) {
+            activeSlot().performKeyInput { pressKey(key) }
+            composeRule.waitForIdle()
+            activeSlot().assertIsFocused()
+        }
+        composeRule.onNodeWithTag("tag_search_editor").performTouchInput { click(centerRight - Offset(2f, 0f)) }
+        composeRule.waitForIdle()
+        assertEquals(3, state.value.searchActiveSlot)
+        press(Key.DirectionLeft)
+        assertEquals(2, state.value.searchActiveSlot)
+        press(Key.DirectionLeft)
+        press(Key.DirectionRight)
+        assertEquals(2, state.value.searchActiveSlot)
+
+        activeSlot().performTextInput("xy")
+        press(Key.DirectionLeft)
+        assertEquals("The cursor is still inside the text", 2, state.value.searchActiveSlot)
+        press(Key.Backspace)
+        assertEquals(listOf("", "", "y", ""), state.value.searchSlots)
+        press(Key.Backspace)
+        assertEquals("One key removes one pill", listOf("가", "다"), state.value.searchTags)
+        assertEquals(listOf("", "y", ""), state.value.searchSlots)
+        press(Key.DirectionRight)
+        press(Key.Delete)
+        assertEquals(listOf("가"), state.value.searchTags)
+
+        press(Key.MoveHome)
+        assertEquals(0, state.value.searchActiveSlot)
+        press(Key.MoveEnd)
+        assertEquals(1, state.value.searchActiveSlot)
+        activeSlot().performTextInput("z")
+        assertEquals(listOf("", "yz"), state.value.searchSlots)
+        press(Key.MoveHome)
+        press(Key.Delete)
+        assertTrue(state.value.searchTags.isEmpty())
+        assertEquals(listOf("yz"), state.value.searchSlots)
+    }
+
+    @Test
+    fun tapsOnAPillPlaceTheCursorButItsRemoveButtonLeavesTheKeyboardClosed() {
+        val (state, intents) = renderSearching(tagSearchState("여행", "바다"))
+        composeRule.onNodeWithTag("search_pill_remove_여행", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("바다"), state.value.searchTags)
+        assertTrue(ArielIntent.RemoveSearchTag("여행", focus = false) in intents)
+        activeSlot().assertIsNotFocused()
+        assertFalse(state.value.searchSuggestOpen)
+
+        composeRule.onNodeWithTag("search_pill_바다").performTouchInput { click(centerLeft + Offset(12f, 0f)) }
+        composeRule.waitForIdle()
+        assertEquals(0, state.value.searchActiveSlot)
+        activeSlot().assertIsFocused()
+        assertTrue(state.value.searchSuggestOpen)
+        activeSlot().performTextInput("앞")
+        composeRule.onNodeWithText("#바다", useUnmergedTree = true).performTouchInput { click(centerRight) }
+        composeRule.waitForIdle()
+        assertEquals(1, state.value.searchActiveSlot)
+        activeSlot().assertIsFocused()
+
+        // While typing goes on, the removed pill leaves the cursor between the texts it joined.
+        activeSlot().performTextInput("뒤")
+        composeRule.onNodeWithTag("search_pill_remove_바다", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("앞뒤"), state.value.searchSlots)
+        activeSlot().assertIsFocused()
+        activeSlot().performTextInput("중")
+        assertEquals(listOf("앞중뒤"), state.value.searchSlots)
+    }
+
+    @Test
+    fun pickedSuggestionKeepsTheKeyboardAndTheTagCategoryTakesTheFocus() {
+        val (state, _) = renderSearching(taggedState().copy(searchQuery = "여", searchDropdownOpen = true))
+        composeRule.onNodeWithTag("search_category_TAG").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bundle_search_input").assertDoesNotExist()
+        activeSlot().assertIsFocused()
+        composeRule.onNodeWithTag("tag_suggestion_여행").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("여행"), state.value.searchTags)
+        activeSlot().assertIsFocused()
+        composeRule.onNodeWithTag("tag_suggestion_menu").assertDoesNotExist()
+        activeSlot().performTextInput("바")
+        composeRule.onNodeWithTag("tag_suggestion_바다").assertIsDisplayed()
+        capture("download_tag_search_pill_and_text")
+    }
+
+    @Test
+    fun tappedCardTagsAddUpExceptInDeleteMode() {
+        val (state, intents) = renderSearching(taggedState())
+        fun chip(tag: String) = composeRule.onNode(
+            hasText("#$tag") and hasAnyAncestor(hasTestTag("bundle_tags_alpha")),
+            useUnmergedTree = true,
+        )
+        composeRule.onNodeWithTag("tag_chip_여행").assertHasClickAction()
+        chip("여행").performClick()
+        chip("바다").performClick()
+        composeRule.waitForIdle()
+        assertEquals(BundleSearchCategory.TAG, state.value.searchCategory)
+        assertEquals(listOf("여행", "바다"), state.value.searchTags)
+        composeRule.onNodeWithTag("search_pill_바다").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
+        composeRule.onNodeWithTag("bundle_card_beta").assertDoesNotExist()
+        composeRule.onNodeWithTag("tag_suggestion_menu").assertDoesNotExist()
+        activeSlot().assertIsNotFocused()
+        assertCleanText()
+        capture("download_card_tag_search")
+
+        intents.clear()
+        state.value = state.value.copy(isDeleteMode = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tag_chip_여행").assertDoesNotExist()
+        chip("여행").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.ToggleBundleSelection("alpha")), intents)
+        val bar = bounds("delete_confirm_bar")
+        val button = bounds("delete_confirm_button")
+        // 6dp around the panel, whose border and padding are 1dp, 1dp and 12dp.
+        assertTrue("$bar $button", bar.bottom - button.bottom >= 18.dp && bar.bottom - button.bottom <= 20.dp)
+    }
+
+    @Test
+    fun uploadSuggestsStoredTagsAboveTheField() {
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.UPLOAD).copy(bundles = taggedState().bundles, uploadTags = listOf("바다")),
+        )
+        assertTagSuggestions("upload_tag_input", intents, ArielIntent.PickUploadTagSuggestion("여행"), "upload_tag_suggestions") {
+            state.value = state.value.copy(uploadTagInput = it)
+        }
+    }
+
+    @Test
+    fun editSuggestsStoredTagsAboveTheField() {
+        val bundles = taggedState().bundles
+        val (state, intents) = renderChanging(editState { it.copy(tags = listOf("바다")) }.copy(bundles = bundles))
+        assertTagSuggestions("edit_tag_input", intents, ArielIntent.PickEditTagSuggestion("여행"), "edit_tag_suggestions") {
+            state.value = state.value.copy(bundleEdit = state.value.bundleEdit.copy(tagInput = it))
+        }
+    }
+
+    private fun assertTagSuggestions(
+        input: String,
+        intents: MutableList<ArielIntent>,
+        pick: ArielIntent,
+        name: String,
+        type: (String) -> Unit,
+    ) {
+        val menu = composeRule.onNodeWithTag("tag_suggestion_menu")
+        composeRule.onNodeWithTag(input).performScrollTo().performClick()
+        menu.assertDoesNotExist()
+        fun typed(text: String) {
+            composeRule.onNodeWithTag(input).performTextInput(text)
+            type(text)
+            composeRule.waitForIdle()
+        }
+        // A tag that is already added is not suggested.
+        typed("바")
+        menu.assertDoesNotExist()
+        typed("여")
+        menu.assertIsDisplayed()
+        val field = bounds(input)
+        assertEquals(field.top.value - 6f, bounds("tag_suggestion_menu").bottom.value, 0.5f)
+        assertEquals(field.left.value, bounds("tag_suggestion_menu").left.value, 0.5f)
+        assertEquals(field.width.value, bounds("tag_suggestion_menu").width.value, 0.5f)
+        composeRule.onNodeWithTag(input).assertIsFocused()
+        assertCleanText()
+        capture(name)
+
+        // A touch elsewhere closes the menu, typing opens it again.
+        composeRule.onNodeWithTag("screen_title", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        menu.assertDoesNotExist()
+        typed("여")
+        menu.assertIsDisplayed()
+
+        intents.clear()
+        composeRule.onNodeWithTag("tag_suggestion_여행").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(pick), intents)
+        menu.assertDoesNotExist()
+        composeRule.onNodeWithTag(input).assertIsFocused()
+    }
+
+    @Test
+    fun scrolledUploadFadesAboveItsActionBar() {
+        render(
+            baseState(ScreenRoute.UPLOAD).copy(
+                bundles = taggedState().bundles,
+                uploadFiles = listOf(UploadFileDraft("content://test/1", "travel.png", "image/png", 2_516_582L)),
+                uploadTags = (1..20).map { "긴태그이름$it" },
+                memoInput = List(7) { "메모" }.joinToString("\n"),
+            ),
+        )
+        composeRule.onNodeWithTag("upload_title_input").performTouchInput { swipeUp(startY = 40f, endY = -60f) }
+        composeRule.waitForIdle()
+        val bar = bounds("upload_bottom_action_bar")
+        val button = bounds("upload_submit_button")
+        assertEquals("Gap above the button", 6f, (button.top - bar.top).value, 0.5f)
+        assertEquals("Gap below the button", 4f, (bar.bottom - button.bottom).value, 0.5f)
+        assertCleanText()
+        capture("upload_scrolled_fade")
+
+        // The left edge of the card, beside its content, dissolves into the background within 14dp.
+        val pixels = composeRule.onRoot().captureToImage().toPixelMap()
+        val density = context.resources.displayMetrics.density
+        fun pixel(x: Float, y: Float) = pixels[(x * density).toInt(), (y * density).toInt()]
+        fun distance(a: Color, b: Color) = abs(a.red - b.red) + abs(a.green - b.green) + abs(a.blue - b.blue)
+        val edge = bar.top.value
+        val card = pixel(24f, edge - 40f)
+        assertTrue("Opaque above the fade", distance(card, pixel(24f, edge - 15f)) < 0.02f)
+        val halfway = distance(card, pixel(24f, edge - 7f))
+        val end = distance(card, pixel(24f, edge - 0.5f))
+        assertTrue("The card fades out: halfway=$halfway end=$end", halfway > 0.01f && end > halfway * 1.4f)
     }
 
     @Test

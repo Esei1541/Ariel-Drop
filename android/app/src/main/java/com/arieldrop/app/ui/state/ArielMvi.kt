@@ -13,7 +13,6 @@ import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
-import java.text.Normalizer
 
 enum class ScreenRoute {
     LOBBY,
@@ -163,7 +162,16 @@ data class ArielUiState(
     val uploadProgress: TransferProgress? = null,
     val confirmingFifoUpload: Boolean = false,
     val activeDownload: ActiveDownload? = null,
+    /** The query of every category except the tags, which use the values below. */
     val searchQuery: String = "",
+    val searchTags: List<String> = emptyList(),
+    /** Text before, between and after the pills, so always one more than [searchTags]. */
+    val searchSlots: List<String> = listOf(""),
+    val searchActiveSlot: Int = 0,
+    /** Where the cursor goes in the active slot when [searchFocusTick] changes. */
+    val searchCaretOffset: Int = 0,
+    /** Grows only when the tag editor has to take the focus, which also opens the keyboard. */
+    val searchFocusTick: Int = 0,
     val searchCategory: BundleSearchCategory = BundleSearchCategory.ALL,
     val searchDropdownOpen: Boolean = false,
     val searchSuggestOpen: Boolean = false,
@@ -249,44 +257,48 @@ data class ArielUiState(
     val totalBundleCount: Int
         get() = storage?.bundleCount ?: bundles.size
 
+    /** Something is typed or picked that the clear button can remove. */
+    val hasSearchInput: Boolean
+        get() = if (searchCategory == BundleSearchCategory.TAG) {
+            searchTags.isNotEmpty() || searchSlots.any { it.isNotEmpty() }
+        } else {
+            searchQuery.isNotEmpty()
+        }
+
     /** Bundles that the bookmark filter and the search leave in the list. */
     fun visibleBundles(): List<BundleDto> {
         val pool = filterableBundles()
-        val query = searchText()
+        if (searchCategory == BundleSearchCategory.TAG) {
+            val tokens = searchTagTokens()
+            return pool.filter { bundle -> tokens.all { token -> bundle.tags.any { foldedContains(it, token) } } }
+        }
+        val query = foldSearchText(searchQuery.trim())
         if (query.isEmpty()) return pool
-        val tagQuery = tagText(query)
+        // Tags are stored without the leading `#`. A query of nothing but `#` is looked up as it is.
+        val tagQuery = query.trimStart('#').trimStart().ifEmpty { query }
 
         fun BundleDto.titleMatches() = foldedContains(title, query)
         fun BundleDto.fileMatches() = files.any { foldedContains(it.originalName, query) }
-        fun BundleDto.tagMatches() = tags.any { foldedContains(it, tagQuery) }
         return pool.filter { bundle ->
             when (searchCategory) {
                 BundleSearchCategory.TITLE -> bundle.titleMatches()
                 BundleSearchCategory.FILE -> bundle.fileMatches()
-                BundleSearchCategory.TAG -> bundle.tagMatches()
-                BundleSearchCategory.ALL ->
+                else ->
                     bundle.titleMatches() ||
                         foldedContains(bundle.memo, query) ||
                         bundle.fileMatches() ||
-                        bundle.tagMatches()
+                        bundle.tags.any { foldedContains(it, tagQuery) }
             }
         }
     }
 
-    /**
-     * Tags that contain the typed text, the most used first. A lone `#` keeps all of them. Spellings that
-     * differ only in case count as one tag, shown the way that sorts first, like the server does.
-     */
-    fun tagSuggestions(): List<TagSuggestion> {
-        val typed = searchText().trimStart('#').trim()
-        return filterableBundles()
-            .flatMap { bundle -> bundle.tags.distinctBy { foldSearchText(it) } }
-            .groupBy { foldSearchText(it) }
-            .filterKeys { typed in it }
-            .entries
-            .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }.thenBy { it.key })
-            .map { (_, spellings) -> TagSuggestion(spellings.min(), spellings.size) }
-    }
+    /** Tags for the slot with the cursor, without the ones already picked. A lone `#` keeps all of them. */
+    fun tagSuggestions(): List<TagSuggestion> =
+        countTags(filterableBundles(), searchSlots.getOrElse(searchActiveSlot) { "" }, excluded = searchTags)
+
+    /** Tags of all bundles for the upload and the edit screen, once something is typed. */
+    fun allTagSuggestions(typed: String, excluded: List<String>): List<TagSuggestion> =
+        if (normalizeTag(typed).isEmpty()) emptyList() else countTags(bundles, typed, excluded)
 
     fun allVisibleSelected(): Boolean =
         visibleBundles().let { visible -> visible.isNotEmpty() && visible.all { it.id in selectedBundleIds } }
@@ -303,14 +315,13 @@ data class ArielUiState(
     private fun filterableBundles(): List<BundleDto> =
         if (bookmarkOnly) bundles.filter { it.bookmarked } else bundles
 
-    private fun searchText(): String = foldSearchText(searchQuery.trim())
-
-    /** Tags are stored without the leading `#`. A query of nothing but `#` is looked up as it is. */
-    private fun tagText(query: String): String = query.trimStart('#').trimStart().ifEmpty { query }
+    /** Every pill and typed word has to match. When nothing but `#` is typed, it is looked up as it is. */
+    private fun searchTagTokens(): List<String> {
+        val text = foldSearchText((searchTags + searchSlots).joinToString(" ")).trim()
+        if (text.isEmpty()) return emptyList()
+        return text.split(SearchWhitespace).map { it.trimStart('#') }.filter { it.isNotEmpty() }.ifEmpty { listOf(text) }
+    }
 }
-
-/** Ignores case and joins the split letters that macOS uses in file names, like the server does. */
-private fun foldSearchText(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase()
 
 private fun foldedContains(text: String?, foldedQuery: String): Boolean =
     text != null && foldedQuery in foldSearchText(text)
@@ -340,6 +351,7 @@ sealed interface ArielIntent {
     data class MemoChanged(val value: String) : ArielIntent
     data class UploadTagInputChanged(val value: String) : ArielIntent
     data object AddUploadTag : ArielIntent
+    data class PickUploadTagSuggestion(val tag: String) : ArielIntent
     data class RemoveUploadTag(val tag: String) : ArielIntent
     data object SubmitUpload : ArielIntent
     data object CancelFifoUpload : ArielIntent
@@ -359,6 +371,21 @@ sealed interface ArielIntent {
     data class SetSearchDropdownOpen(val open: Boolean) : ArielIntent
     data class SetSearchSuggestOpen(val open: Boolean) : ArielIntent
     data class PickTagSuggestion(val tag: String) : ArielIntent
+
+    /** Text typed in a slot of the tag search. While [composing] a separator does not end a tag yet. */
+    data class SearchSlotChanged(
+        val slot: Int,
+        val text: String,
+        val caret: Int = text.length,
+        val composing: Boolean = false,
+    ) : ArielIntent
+    data class SearchSlotFocused(val slot: Int) : ArielIntent
+    data class MoveSearchCaret(val slot: Int, val offset: Int) : ArielIntent
+    data object CommitSearchSlot : ArielIntent
+
+    /** Without [focus] the removal leaves the keyboard closed. */
+    data class RemoveSearchTag(val tag: String, val focus: Boolean) : ArielIntent
+    data class ClickBundleTag(val tag: String) : ArielIntent
     data object ClearSearchQuery : ArielIntent
     data object ResetSearch : ArielIntent
     data object ToggleBookmarkFilter : ArielIntent
@@ -377,6 +404,7 @@ sealed interface ArielIntent {
     data class EditMemoChanged(val value: String) : ArielIntent
     data class EditTagInputChanged(val value: String) : ArielIntent
     data object CommitEditTagInput : ArielIntent
+    data class PickEditTagSuggestion(val tag: String) : ArielIntent
     data class RemoveEditTag(val tag: String) : ArielIntent
     data class ToggleExistingFileDelete(val fileId: String) : ArielIntent
     data class RemoveNewEditFile(val uriString: String) : ArielIntent

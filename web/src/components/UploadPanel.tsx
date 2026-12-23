@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { ApiClientError, uploadBundleWithProgress, type UploadProgress } from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
@@ -7,7 +7,6 @@ import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import { formatBytes } from '../utils/format';
-import { addTags } from '../utils/tags';
 import { DraftFileList } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -15,6 +14,7 @@ import { Icon } from './Icon';
 import { LightboxModal } from './LightboxModal';
 import { PanelFrame } from './PanelFrame';
 import type { UploadPanelProps } from './panelTypes';
+import { TagField, useTagField } from './TagField';
 
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
@@ -57,14 +57,13 @@ export function UploadPanel({
   onUploadComplete,
   notice,
   onDraftChange,
+  existingTags = [],
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
   const draft = useDraftFiles(onDraftChange);
   const [title, setTitle] = useState('');
   const [memo, setMemo] = useState('');
-  const [uploadTags, setUploadTags] = useState<string[]>([]);
-  const [uploadTagInput, setUploadTagInput] = useState('');
-  const [tagError, setTagError] = useState<string | null>(null);
+  const tagField = useTagField();
   const [dragging, setDragging] = useState(false);
   const [confirmingFifo, setConfirmingFifo] = useState(false);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
@@ -136,42 +135,6 @@ export function UploadPanel({
     resetNotices();
   };
 
-  /** Adds typed tags and keeps what was refused in the field. Returns the new list. */
-  const commitTags = (typed: string[], rest = '') => {
-    const { tags, rejected, error } = addTags(uploadTags, typed);
-    setUploadTags(tags);
-    setUploadTagInput([...rejected, rest].filter((text) => text !== '').join(', '));
-    setTagError(error);
-    return { tags, error };
-  };
-
-  /** Adds everything in the field. Refused tags wait there separated by commas. */
-  const commitTagInput = () => commitTags(uploadTagInput.split(','));
-
-  const changeTagInput = (value: string) => {
-    if (!value.includes(',')) {
-      setUploadTagInput(value);
-      setTagError(null);
-      return;
-    }
-    const typed = value.split(',');
-    const rest = typed.pop() ?? '';
-    commitTags(typed, rest.trimStart());
-  };
-
-  const handleTagKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter') return;
-    // This Enter only ends the letter an input method is still composing.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    commitTagInput();
-  };
-
-  const removeTag = (tag: string) => {
-    setUploadTags((prev) => prev.filter((item) => item !== tag));
-    setTagError(null);
-  };
-
   const startUpload = async () => {
     if (controllerRef.current || draft.items.length === 0 || blockedByBookmarks) return;
     if (exceedsMax) {
@@ -180,7 +143,7 @@ export function UploadPanel({
       return;
     }
     // A tag typed without Enter belongs to the bundle too.
-    const { tags, error: typedTagError } = commitTagInput();
+    const { tags, error: typedTagError } = tagField.commitInput();
     if (typedTagError !== null) {
       setConfirmingFifo(false);
       return;
@@ -209,8 +172,7 @@ export function UploadPanel({
       draft.clear();
       setTitle('');
       setMemo('');
-      setUploadTags([]);
-      setUploadTagInput('');
+      tagField.reset();
       onTriggerDialogue('uploadSuccess');
       onAnnounceStatus?.(
         result.evictedBundleIds.length > 0
@@ -443,58 +405,12 @@ export function UploadPanel({
         )}
       </div>
 
-      <div>
-        <label className="field-label" htmlFor="upload-tag">
-          태그
-        </label>
-        <div className="upload-tag-row">
-          <input
-            id="upload-tag"
-            className="ariel-input"
-            type="text"
-            placeholder={isMobile ? '태그 입력' : '태그 입력 후 Enter'}
-            value={uploadTagInput}
-            disabled={uploading}
-            autoComplete="off"
-            data-testid="upload-tag-input"
-            onChange={(event) => changeTagInput(event.target.value)}
-            onKeyDown={handleTagKeyDown}
-          />
-          <button
-            type="button"
-            className="ariel-btn pearl"
-            data-testid="upload-tag-add-btn"
-            disabled={uploading}
-            onClick={commitTagInput}
-          >
-            <Icon name="plus" size={15} strokeWidth={2.2} />
-            <span>추가</span>
-          </button>
-        </div>
-        {tagError !== null && (
-          <div role="alert" className="field-error" data-testid="upload-tag-error">
-            {tagError}
-          </div>
-        )}
-        {uploadTags.length > 0 && (
-          <div className="upload-tag-list" data-testid="upload-tag-list">
-            {uploadTags.map((tag) => (
-              <span key={tag} className="tag-chip">
-                <span>#{tag}</span>
-                <button
-                  type="button"
-                  className="tag-remove"
-                  aria-label={`${tag} 태그 제거`}
-                  disabled={uploading}
-                  onClick={() => removeTag(tag)}
-                >
-                  <Icon name="x" size={11} strokeWidth={2.4} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      <TagField
+        field={tagField}
+        existingTags={existingTags}
+        idPrefix="upload"
+        disabled={uploading}
+      />
     </>
   );
 

@@ -63,6 +63,11 @@ function isDownloadOrEdit(view: ActiveView): boolean {
   return view === 'download' || view === 'edit';
 }
 
+/** Screens with a tag field, which suggests the tags of the server. */
+function isTagForm(view: ActiveView): boolean {
+  return view === 'upload' || view === 'edit';
+}
+
 function viewFromPathname(pathname: string): ActiveView {
   if (isDesktop && DESKTOP_VIEWS[pathname]) return DESKTOP_VIEWS[pathname];
   if (pathname === '/upload') return 'upload';
@@ -130,6 +135,9 @@ export function App() {
   const searchTimerRef = useRef<number | null>(null);
   const [tagCounts, setTagCounts] = useState<TagCountDto[] | null>(null);
   const tagsGenerationRef = useRef(0);
+  /** All tags of the server for the forms, whatever the download screen filters. */
+  const [allTagCounts, setAllTagCounts] = useState<TagCountDto[]>([]);
+  const allTagsGenerationRef = useRef(0);
   const [bundlesLoading, setBundlesLoading] = useState(true);
   const bundlesLoadingRef = useRef(bundlesLoading);
   bundlesLoadingRef.current = bundlesLoading;
@@ -362,6 +370,19 @@ export function App() {
     }
   }, []);
 
+  /** Loads the tags the upload and edit forms suggest. */
+  const refreshAllTags = useCallback(async () => {
+    if (isDesktop && desktopRef.current?.status !== 'APPROVED') return;
+    allTagsGenerationRef.current += 1;
+    const generation = allTagsGenerationRef.current;
+    try {
+      const res = await fetchTags({ bookmarked: false });
+      if (generation === allTagsGenerationRef.current) setAllTagCounts(res.tags);
+    } catch {
+      // The suggestions are a help only. The ones known before stay.
+    }
+  }, []);
+
   const changeBundleQuery = useCallback(
     (next: BundleQuery) => {
       const previous = bundleQueryRef.current;
@@ -450,19 +471,29 @@ export function App() {
       setTotalBundles(0);
       setUnfilteredTotal(0);
       setTagCounts(null);
+      setAllTagCounts([]);
       setBundlesLoading(false);
       return;
     }
     void refreshStorage({ allowStorageHighLine: true });
     void refreshBundles();
     if (activeViewRef.current === 'download') void refreshTags();
+    if (isTagForm(activeViewRef.current)) void refreshAllTags();
     void refreshDevices().then((loaded) => {
       if (loaded && activeViewRef.current === 'devices') {
         const hasPending = loaded.some((d) => d.status === 'PENDING');
         triggerDialogue(hasPending ? 'pendingDevice' : 'devicesIdle');
       }
     });
-  }, [canLoad, refreshBundles, refreshDevices, refreshStorage, refreshTags, triggerDialogue]);
+  }, [
+    canLoad,
+    refreshAllTags,
+    refreshBundles,
+    refreshDevices,
+    refreshStorage,
+    refreshTags,
+    triggerDialogue,
+  ]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -472,11 +503,12 @@ export function App() {
         void refreshUnfoldedBundles(true);
         void refreshTags();
       });
+      if (isTagForm(activeViewRef.current)) void refreshAllTags();
       void refreshDevices();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshDevices, refreshStorage, refreshTags, refreshUnfoldedBundles]);
+  }, [refreshAllTags, refreshDevices, refreshStorage, refreshTags, refreshUnfoldedBundles]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -505,6 +537,7 @@ export function App() {
         if (leavingEditToDownload) void refreshUnfoldedBundles(true);
         void refreshTags();
       }
+      if (isTagForm(view)) void refreshAllTags();
       if (view === 'lobby') triggerDialogue('returnHome');
       else if (view === 'upload') {
         const currentStorage = storageRef.current;
@@ -526,7 +559,15 @@ export function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [devices, refreshBundles, refreshTags, refreshUnfoldedBundles, resetBundleQuery, triggerDialogue]);
+  }, [
+    devices,
+    refreshAllTags,
+    refreshBundles,
+    refreshTags,
+    refreshUnfoldedBundles,
+    resetBundleQuery,
+    triggerDialogue,
+  ]);
 
   const pendingCount = useMemo(
     () => devices.filter((device) => device.status === 'PENDING').length,
@@ -565,6 +606,7 @@ export function App() {
           triggerDialogue('enterUpload');
         }
         void refreshStorage();
+        void refreshAllTags();
       } else if (nextView === 'download') {
         triggerDialogue('enterDownload');
         if (!stayingInDownloadFlow) {
@@ -588,6 +630,7 @@ export function App() {
       activeView,
       clearStatusRevert,
       devices,
+      refreshAllTags,
       refreshBundles,
       refreshDevices,
       refreshStorage,
@@ -607,8 +650,9 @@ export function App() {
         return [result.bundle, ...filtered];
       });
       setTotalBundles(result.storage.bundleCount);
+      void refreshAllTags();
     },
-    [applyStorage],
+    [applyStorage, refreshAllTags],
   );
 
   /** Takes bundles off the list at once and lets the server fill the gap they leave. */
@@ -628,8 +672,9 @@ export function App() {
     (bundleIds: string[], nextStorage: StorageStats) => {
       applyStorage(nextStorage);
       dropBundles(bundleIds);
+      void refreshAllTags();
     },
-    [applyStorage, dropBundles],
+    [applyStorage, dropBundles, refreshAllTags],
   );
 
   const handleBundleUpdated = useCallback(
@@ -662,8 +707,9 @@ export function App() {
       dialogueRef.current = editLine;
       setDialogue(editLine);
       void refreshStorage();
+      void refreshAllTags();
     },
-    [clearStatusRevert, refreshStorage],
+    [clearStatusRevert, refreshAllTags, refreshStorage],
   );
 
   const popEditHistory = useCallback(() => {
@@ -700,6 +746,7 @@ export function App() {
       // Keep the returned list synced with any changes made on other devices while editing.
       void refreshUnfoldedBundles(true);
       void refreshTags();
+      void refreshAllTags();
       setEditingBundle(null);
       activeViewRef.current = 'download';
       setActiveView('download');
@@ -712,7 +759,15 @@ export function App() {
         'smile',
       );
     },
-    [announceStatus, applyStorage, popEditHistory, refreshTags, refreshUnfoldedBundles, triggerDialogue],
+    [
+      announceStatus,
+      applyStorage,
+      popEditHistory,
+      refreshAllTags,
+      refreshTags,
+      refreshUnfoldedBundles,
+      triggerDialogue,
+    ],
   );
 
   const refreshDownloads = useCallback(async () => {
@@ -763,7 +818,8 @@ export function App() {
       void refreshUnfoldedBundles();
     }
     if (activeViewRef.current === 'download') void refreshTags();
-  }, [canLoad, online, refreshStorage, refreshTags, refreshUnfoldedBundles]);
+    if (isTagForm(activeViewRef.current)) void refreshAllTags();
+  }, [canLoad, online, refreshAllTags, refreshStorage, refreshTags, refreshUnfoldedBundles]);
 
   useEffect(() => {
     if (!isDesktop) return undefined;
@@ -942,6 +998,7 @@ export function App() {
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
                 onUploadComplete={handleUploadComplete}
+                existingTags={allTagCounts}
                 notice={unapproved || undefined}
                 onDraftChange={setHasDraft}
               />
@@ -984,6 +1041,7 @@ export function App() {
                 onTapAmbient={tapAmbient}
                 onAnnounceStatus={announceStatus}
                 onSaveComplete={handleEditComplete}
+                existingTags={allTagCounts}
                 notice={unapproved || undefined}
                 onDraftChange={setHasDraft}
               />

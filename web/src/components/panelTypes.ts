@@ -25,6 +25,8 @@ export interface UploadPanelProps extends PanelCommonProps {
   /** Shown above the form. */
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  /** All tags of the server, to suggest while a tag is typed. */
+  existingTags?: TagCountDto[];
   onUploadComplete: (input: {
     bundle: BundleDto;
     evictedBundleIds: string[];
@@ -37,6 +39,8 @@ export interface BundleEditPanelProps extends PanelCommonProps {
   storage: StorageStats | null;
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  /** All tags of the server, to suggest while a tag is typed. */
+  existingTags?: TagCountDto[];
   onCancel: () => void;
   onSaveComplete: (input: {
     bundle: BundleDto;

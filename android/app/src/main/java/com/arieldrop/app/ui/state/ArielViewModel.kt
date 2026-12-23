@@ -277,12 +277,16 @@ class ArielViewModel(
             is ArielIntent.UploadTagInputChanged -> _state.update { current ->
                 when {
                     current.isUploading -> current
-                    ',' in intent.value -> current.withTypedTags(intent.value, keepLast = true)
+                    separatorCount(intent.value) > separatorCount(current.uploadTagInput) ->
+                        current.withTypedTags(intent.value, keepLast = true)
                     else -> current.copy(uploadTagInput = intent.value, uploadTagError = null)
                 }
             }
             ArielIntent.AddUploadTag -> _state.update { current ->
                 if (current.isUploading) current else current.withTypedTags(current.uploadTagInput, keepLast = false)
+            }
+            is ArielIntent.PickUploadTagSuggestion -> _state.update { current ->
+                if (current.isUploading) current else current.withPickedTag(intent.tag)
             }
             is ArielIntent.RemoveUploadTag -> _state.update { current ->
                 if (current.isUploading) {
@@ -305,15 +309,14 @@ class ArielViewModel(
 
             // A selection made in delete mode outlives every change of the search.
             is ArielIntent.SearchQueryChanged -> _state.update {
-                it.copy(
-                    searchQuery = intent.query,
-                    searchDropdownOpen = false,
-                    searchSuggestOpen = it.searchCategory == BundleSearchCategory.TAG,
-                )
+                // The tag category has its own editor.
+                if (it.searchCategory == BundleSearchCategory.TAG) {
+                    it
+                } else {
+                    it.copy(searchQuery = intent.query, searchDropdownOpen = false, searchSuggestOpen = false)
+                }
             }
-            is ArielIntent.SearchCategoryChanged -> _state.update {
-                it.copy(searchCategory = intent.category, searchDropdownOpen = false, searchSuggestOpen = false)
-            }
+            is ArielIntent.SearchCategoryChanged -> _state.update { it.withSearchCategory(intent.category) }
             is ArielIntent.SetSearchDropdownOpen -> _state.update {
                 it.copy(
                     searchDropdownOpen = intent.open,
@@ -324,18 +327,22 @@ class ArielViewModel(
                 val open = intent.open && it.searchCategory == BundleSearchCategory.TAG
                 it.copy(searchSuggestOpen = open, searchDropdownOpen = it.searchDropdownOpen && !open)
             }
-            is ArielIntent.PickTagSuggestion -> _state.update {
-                it.copy(
-                    searchQuery = intent.tag,
-                    searchCategory = BundleSearchCategory.TAG,
-                    searchDropdownOpen = false,
-                    searchSuggestOpen = false,
-                )
+            is ArielIntent.PickTagSuggestion -> _state.update { it.withPickedSearchTag(intent.tag) }
+            is ArielIntent.SearchSlotChanged -> _state.update {
+                it.withSearchSlotText(intent.slot, intent.text, intent.caret, intent.composing)
             }
-            ArielIntent.ClearSearchQuery -> _state.update { it.copy(searchQuery = "") }
+            is ArielIntent.SearchSlotFocused -> _state.update {
+                if (intent.slot in it.searchSlots.indices) it.copy(searchActiveSlot = intent.slot) else it
+            }
+            is ArielIntent.MoveSearchCaret -> _state.update { it.withSearchCaret(intent.slot, intent.offset) }
+            ArielIntent.CommitSearchSlot -> _state.update { it.withCommittedSearchSlot() }
+            is ArielIntent.RemoveSearchTag -> _state.update { it.withoutSearchTag(intent.tag, intent.focus) }
+            is ArielIntent.ClickBundleTag -> _state.update {
+                if (it.isDeleteMode) it else it.withBundleTagSearch(intent.tag)
+            }
+            ArielIntent.ClearSearchQuery -> _state.update { it.withClearedSearch() }
             ArielIntent.ResetSearch -> _state.update {
-                it.copy(
-                    searchQuery = "",
+                it.withoutSearchInput().copy(
                     searchCategory = BundleSearchCategory.ALL,
                     searchDropdownOpen = false,
                     searchSuggestOpen = false,
@@ -370,13 +377,14 @@ class ArielViewModel(
                 it.copy(memoInput = limitTrimmed(intent.value, MEMO_MAX_LENGTH))
             }
             is ArielIntent.EditTagInputChanged -> updateEdit {
-                if (',' in intent.value) {
+                if (separatorCount(intent.value) > separatorCount(it.tagInput)) {
                     it.withTypedTags(intent.value, keepLast = true)
                 } else {
                     it.copy(tagInput = intent.value, tagError = null)
                 }
             }
             ArielIntent.CommitEditTagInput -> updateEdit { it.withTypedTags(it.tagInput, keepLast = false) }
+            is ArielIntent.PickEditTagSuggestion -> updateEdit { it.withPickedTag(intent.tag) }
             is ArielIntent.RemoveEditTag -> updateEdit { it.copy(tags = it.tags - intent.tag, tagError = null) }
             is ArielIntent.ToggleExistingFileDelete -> updateEditFiles {
                 val marked = it.markedForDeleteIds
@@ -519,6 +527,7 @@ class ArielViewModel(
                 )
             }
             setRoute(ScreenRoute.UPLOAD)
+            loadTagsForUpload()
         } else {
             _state.update { it.copy(pendingSharedFiles = mergeDrafts(it.pendingSharedFiles, files)) }
             setRoute(ScreenRoute.CONNECTION)
@@ -632,12 +641,11 @@ class ArielViewModel(
     )
 
     /** For another device or server, whose bundles have nothing to do with the ones listed so far. */
-    private fun ArielUiState.withoutBundles(): ArielUiState = withoutDeleteMode().copy(
+    private fun ArielUiState.withoutBundles(): ArielUiState = withoutDeleteMode().withoutSearchInput().copy(
         storage = null,
         bundles = emptyList(),
         bundleTotal = 0,
         isLoadingData = false,
-        searchQuery = "",
         searchCategory = BundleSearchCategory.ALL,
         bookmarkOnly = false,
         bundleEdit = BundleEditUiState(),
@@ -666,43 +674,62 @@ class ArielViewModel(
         return copy(uploadTags = typed.tags, uploadTagInput = typed.input, uploadTagError = typed.error)
     }
 
+    private fun ArielUiState.withPickedTag(rawTag: String): ArielUiState {
+        val typed = addSingleTag(uploadTags, rawTag)
+        return copy(uploadTags = typed.tags, uploadTagInput = typed.input, uploadTagError = typed.error)
+    }
+
     private fun BundleEditUiState.withTypedTags(text: String, keepLast: Boolean): BundleEditUiState {
         val typed = addTypedTags(tags, text, keepLast)
         return copy(tags = typed.tags, tagInput = typed.input, tagError = typed.error)
     }
 
+    private fun BundleEditUiState.withPickedTag(rawTag: String): BundleEditUiState {
+        val typed = addSingleTag(tags, rawTag)
+        return copy(tags = typed.tags, tagInput = typed.input, tagError = typed.error)
+    }
+
+    private fun addSingleTag(current: List<String>, rawTag: String): TypedTags {
+        val tag = normalizeTag(rawTag)
+        if (tag.isEmpty() || current.hasTag(tag)) return TypedTags(current, input = "", error = null)
+        val refusal = when {
+            tag.length > TAG_MAX_LENGTH -> "TAG_TOO_LONG"
+            current.size >= TAGS_MAX_COUNT -> "TOO_MANY_TAGS"
+            else -> null
+        }
+        return if (refusal != null) {
+            TypedTags(current, input = tag, error = tagAndBookmarkErrorMessage(refusal))
+        } else {
+            TypedTags(current + tag, input = "", error = null)
+        }
+    }
+
     private class TypedTags(val tags: List<String>, val input: String, val error: String?)
 
     /**
-     * Adds the comma separated tags of [text]. With [keepLast] the part after the last comma stays in the
-     * field because it is still being typed. A refused tag stays there too, together with the reason.
+     * Adds the tags of [text], which end at a space or a comma. With [keepLast] the part after the last
+     * separator stays in the field because it is still being typed. A refused tag stays there too, together
+     * with everything behind it and the reason.
      */
     private fun addTypedTags(current: List<String>, text: String, keepLast: Boolean): TypedTags {
-        val parts = text.split(',')
-        val finished = if (keepLast) parts.dropLast(1) else parts
         var tags = current
-        finished.forEachIndexed { index, part ->
-            val tag = normalizeTag(part)
-            if (tag.isEmpty() || tags.any { it.equals(tag, ignoreCase = true) }) return@forEachIndexed
-            val refusal = when {
-                tag.length > TAG_MAX_LENGTH -> "TAG_TOO_LONG"
-                tags.size >= TAGS_MAX_COUNT -> "TOO_MANY_TAGS"
-                else -> null
+        var rest = text
+        while (true) {
+            val separator = TagSeparator.find(rest)?.range
+            if (separator == null && keepLast) return TypedTags(tags, rest, error = null)
+            val tag = normalizeTag(if (separator == null) rest else rest.substring(0, separator.first))
+            if (tag.isNotEmpty() && !tags.hasTag(tag)) {
+                val refusal = when {
+                    tag.length > TAG_MAX_LENGTH -> "TAG_TOO_LONG"
+                    tags.size >= TAGS_MAX_COUNT -> "TOO_MANY_TAGS"
+                    else -> null
+                }
+                if (refusal != null) return TypedTags(tags, rest, tagAndBookmarkErrorMessage(refusal))
+                tags = tags + tag
             }
-            if (refusal != null) {
-                return TypedTags(
-                    tags = tags,
-                    input = parts.drop(index).joinToString(","),
-                    error = tagAndBookmarkErrorMessage(refusal),
-                )
-            }
-            tags = tags + tag
+            if (separator == null) return TypedTags(tags, input = "", error = null)
+            rest = rest.substring(separator.last + 1)
         }
-        return TypedTags(
-            tags = tags,
-            input = if (keepLast) parts.last().trimStart() else "",
-            error = null,
-        )
     }
 
     private fun isCurrent(serverUrl: String, deviceId: String?): Boolean {
@@ -753,6 +780,8 @@ class ArielViewModel(
         setRoute(route)
         if (route == ScreenRoute.DOWNLOAD && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             loadData(allowStorageHighLine = false)
+        } else if (route == ScreenRoute.UPLOAD) {
+            loadTagsForUpload()
         } else if (route == ScreenRoute.DIRECT_TRANSFER && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             refreshDirectTargets()
         }
@@ -764,10 +793,9 @@ class ArielViewModel(
         if (current.route == ScreenRoute.DIRECT_TRANSFER && current.directTransfer.isSending) return
         clearStatusDialogueRevert()
         _state.update {
-            it.copy(
+            it.withoutSearchInput().copy(
                 dialogue = line(DialogueAction.RETURN_HOME),
                 confirmingFifoUpload = false,
-                searchQuery = "",
                 searchCategory = BundleSearchCategory.ALL,
                 bookmarkOnly = false,
                 errorMessage = null,
@@ -967,7 +995,15 @@ class ArielViewModel(
         }
     }
 
-    private fun loadData(allowStorageHighLine: Boolean) {
+    /** The upload screen suggests the tags of the stored bundles, which may not be loaded yet. */
+    private fun loadTagsForUpload() {
+        val current = _state.value
+        if (current.deviceStatus != DeviceStatus.APPROVED || current.bundles.isNotEmpty() || current.isLoadingData) return
+        loadData(allowStorageHighLine = false, quiet = true)
+    }
+
+    /** A [quiet] load was not asked for by the user, so its failure is not reported. */
+    private fun loadData(allowStorageHighLine: Boolean, quiet: Boolean = false) {
         val snapshot = _state.value
         val deviceId = snapshot.deviceId ?: return
         val initialUrl = snapshot.serverUrl
@@ -1009,7 +1045,7 @@ class ArielViewModel(
             } catch (e: Exception) {
                 if (generation == loadGeneration && isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
                     handlePendingForbidden(e)
-                    _state.update { it.copy(errorMessage = describeError(e)) }
+                    if (!quiet) _state.update { it.copy(errorMessage = describeError(e)) }
                 }
             } finally {
                 if (generation == loadGeneration) _state.update { it.copy(isLoadingData = false) }
@@ -3261,11 +3297,6 @@ class ArielViewModel(
         const val STORAGE_HIGH_RATIO = 0.85f
         val DEFAULT_FALLBACK_PORTS = listOf(10000, 8443, 443)
         private const val PAGE_SIZE = 50
-        private val WhitespaceRun = Regex("\\s+")
-
-        /** Cleans a tag the way the server stores it: no leading `#` and single spaces. */
-        internal fun normalizeTag(value: String): String =
-            value.trimStart().trimStart('#').trim().replace(WhitespaceRun, " ")
 
         fun factory(
             dependencies: ArielAppDependencies,

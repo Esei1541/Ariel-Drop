@@ -231,6 +231,24 @@ const shownBundles = () =>
 const search = (text: string) =>
   fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: text } });
 
+/** Lets the browser's part of typing happen: letters land in the page, then an event tells of them. */
+const typeTag = (text: string) => {
+  const editor = screen.getByTestId('download-search-input');
+  editor.focus();
+  const selection = window.getSelection()!;
+  const range = selection.getRangeAt(0);
+  if (!(range.startContainer instanceof Text)) {
+    const node = document.createTextNode('');
+    range.insertNode(node);
+    range.setStart(node, 0);
+  }
+  const node = range.startContainer as Text;
+  const offset = range.startOffset;
+  node.insertData(offset, text);
+  selection.collapse(node, offset + text.length);
+  fireEvent.input(editor);
+};
+
 const chooseCategory = (key: string) => {
   fireEvent.click(screen.getByTestId('search-category-btn'));
   fireEvent.click(screen.getByTestId(`search-category-${key}`));
@@ -595,26 +613,26 @@ describe('ArielDrop Web UI Components', () => {
     });
     renderUploadPanel();
     const input = screen.getByLabelText('태그') as HTMLInputElement;
-    expect(input).toHaveAttribute('placeholder', '태그 입력 후 Enter');
+    expect(input).toHaveAttribute('placeholder', '태그 입력');
     const type = (value: string) => fireEvent.change(input, { target: { value } });
     const tags = () =>
       [...(screen.queryByTestId('upload-tag-list')?.children ?? [])].map((chip) => chip.textContent);
 
-    type('  #여름   휴가 ');
+    type('#여름휴가');
     // The Enter that ends a composed letter adds nothing.
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     expect(tags()).toEqual([]);
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(tags()).toEqual(['#여름 휴가']);
+    expect(tags()).toEqual(['#여름휴가']);
     expect(input.value).toBe('');
 
     type('Photo,바');
-    expect(tags()).toEqual(['#여름 휴가', '#Photo']);
+    expect(tags()).toEqual(['#여름휴가', '#Photo']);
     expect(input.value).toBe('바');
     type('photo');
     fireEvent.click(screen.getByTestId('upload-tag-add-btn'));
-    expect(tags()).toEqual(['#여름 휴가', '#Photo']);
+    expect(tags()).toEqual(['#여름휴가', '#Photo']);
 
     type('가'.repeat(51));
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -622,7 +640,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(tags()).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Photo 태그 제거' }));
-    expect(tags()).toEqual(['#여름 휴가']);
+    expect(tags()).toEqual(['#여름휴가']);
 
     // What is still in the field goes along with the upload.
     type('바다');
@@ -630,7 +648,7 @@ describe('ArielDrop Web UI Components', () => {
     pickUploadFile(10);
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
-    expect(uploadSpy.mock.calls[0]![0].tags).toEqual(['여름 휴가', '바다']);
+    expect(uploadSpy.mock.calls[0]![0].tags).toEqual(['여름휴가', '바다']);
     await waitFor(() => expect(tags()).toEqual([]));
     expect(input.value).toBe('');
   });
@@ -645,7 +663,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(input).toHaveValue('태그20');
   });
 
-  it('keeps refused tags apart by commas and takes each of them once there is room', async () => {
+  it('keeps refused tags apart by blanks and takes each of them once there is room', async () => {
     const uploadSpy = vi.spyOn(apiClient, 'uploadBundleWithProgress').mockResolvedValue({
       bundle: sampleBundle,
       evictedBundleIds: [],
@@ -657,22 +675,22 @@ describe('ArielDrop Web UI Components', () => {
     const typed = Array.from({ length: 24 }, (_, index) => `태그${index}`).join(',');
     const remove = (tag: string) =>
       fireEvent.click(screen.getByRole('button', { name: `${tag} 태그 제거` }));
-    fireEvent.change(input, { target: { value: `${typed},새 태그` } });
-    expect(input).toHaveValue('태그20, 태그21, 태그22, 태그23, 새 태그');
+    fireEvent.change(input, { target: { value: `${typed},새태그` } });
+    expect(input).toHaveValue('태그20 태그21 태그22 태그23 새태그');
 
     remove('태그0');
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(input).toHaveValue('태그21, 태그22, 태그23, 새 태그');
+    expect(input).toHaveValue('태그21 태그22 태그23 새태그');
     remove('태그1');
     remove('태그2');
     fireEvent.click(screen.getByTestId('upload-tag-add-btn'));
-    expect(input).toHaveValue('태그23, 새 태그');
+    expect(input).toHaveValue('태그23 새태그');
 
     // Tags that do not fit stop the upload.
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
     expect(uploadSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId('upload-tag-error')).toHaveTextContent('최대 20개');
-    expect(input).toHaveValue('태그23, 새 태그');
+    expect(input).toHaveValue('태그23 새태그');
 
     remove('태그3');
     remove('태그4');
@@ -680,7 +698,7 @@ describe('ArielDrop Web UI Components', () => {
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
     const sent = uploadSpy.mock.calls[0]![0].tags;
     expect(sent).toHaveLength(20);
-    expect(sent!.slice(-5)).toEqual(['태그20', '태그21', '태그22', '태그23', '새 태그']);
+    expect(sent!.slice(-5)).toEqual(['태그20', '태그21', '태그22', '태그23', '새태그']);
     await waitFor(() => expect(input).toHaveValue(''));
   });
 
@@ -766,7 +784,7 @@ describe('ArielDrop Web UI Components', () => {
     fireEvent.focus(screen.getByTestId('download-search-input'));
     expect(suggestions()).toHaveLength(3);
     expect(suggestions()[0]).toBe('사진2');
-    search('#업');
+    typeTag('#업');
     expect(suggestions()).toEqual(['업무1']);
     fireEvent.click(screen.getByTestId('search-suggest-업무'));
     expect(shownBundles()).toEqual(['work']);

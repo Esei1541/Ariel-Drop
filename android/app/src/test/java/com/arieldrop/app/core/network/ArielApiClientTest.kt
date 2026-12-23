@@ -331,6 +331,7 @@ class ArielApiClientTest {
         val expected = mapOf(
             (413 to "BOOKMARK_STORAGE_FULL") to "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다",
             (400 to "TAG_TOO_LONG") to "태그는 50자까지 입력할 수 있습니다",
+            (400 to "TAG_CONTAINS_WHITESPACE") to "태그에는 띄어쓰기를 넣을 수 없습니다",
             (400 to "TOO_MANY_TAGS") to "태그는 20개까지 추가할 수 있습니다",
             (400 to "INVALID_TAGS") to "태그 형식이 올바르지 않습니다",
         )

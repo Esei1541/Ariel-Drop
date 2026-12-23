@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { ApiClientError, updateBundleWithProgress, type UploadProgress } from '../api/client';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
@@ -7,7 +7,6 @@ import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { FileDto } from '../types/api';
 import { formatBytes, isImageMimeType } from '../utils/format';
-import { addTags } from '../utils/tags';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FileCard } from './FileCard';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -16,6 +15,7 @@ import { Icon } from './Icon';
 import { LightboxModal, type LightboxFile } from './LightboxModal';
 import { PanelFrame } from './PanelFrame';
 import type { BundleEditPanelProps } from './panelTypes';
+import { TagField, useTagField } from './TagField';
 
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
@@ -59,6 +59,7 @@ export function BundleEditPanel({
   onSaveComplete,
   notice,
   onDraftChange,
+  existingTags = [],
 }: BundleEditPanelProps) {
   const isMobile = useIsMobileViewport();
   const draft = useDraftFiles();
@@ -69,9 +70,7 @@ export function BundleEditPanel({
   const [markedForDeleteIds, setMarkedForDeleteIds] = useState<Set<string>>(() => new Set());
   const [title, setTitle] = useState(bundle.title ?? '');
   const [memo, setMemo] = useState(bundle.memo ?? '');
-  const [tags, setTags] = useState<string[]>(() => [...bundle.tags]);
-  const [tagInput, setTagInput] = useState('');
-  const [tagError, setTagError] = useState<string | null>(null);
+  const tagField = useTagField(bundle.tags);
   const [dragging, setDragging] = useState(false);
   const [confirmingFifo, setConfirmingFifo] = useState(false);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
@@ -209,42 +208,9 @@ export function BundleEditPanel({
     resetNotices();
   };
 
-  const commitTags = (typed: string[], rest = '') => {
-    const { tags: nextTags, rejected, error } = addTags(tags, typed);
-    setTags(nextTags);
-    setTagInput([...rejected, rest].filter((text) => text !== '').join(', '));
-    setTagError(error);
-    return { tags: nextTags, error };
-  };
-
-  const commitTagInput = () => commitTags(tagInput.split(','));
-
-  const changeTagInput = (value: string) => {
-    if (!value.includes(',')) {
-      setTagInput(value);
-      setTagError(null);
-      return;
-    }
-    const typed = value.split(',');
-    const rest = typed.pop() ?? '';
-    commitTags(typed, rest.trimStart());
-  };
-
-  const handleTagKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter') return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    commitTagInput();
-  };
-
-  const removeTag = (tag: string) => {
-    setTags((prev) => prev.filter((item) => item !== tag));
-    setTagError(null);
-  };
-
   const startSave = async () => {
     if (controllerRef.current || activeCount === 0 || blockedByBookmarks || exceedsMax) return;
-    const { tags: nextTags, error: typedTagError } = commitTagInput();
+    const { tags: nextTags, error: typedTagError } = tagField.commitInput();
     if (typedTagError !== null) {
       setConfirmingFifo(false);
       return;
@@ -628,58 +594,12 @@ export function BundleEditPanel({
         )}
       </div>
 
-      <div>
-        <label className="field-label" htmlFor="edit-tag">
-          태그
-        </label>
-        <div className="upload-tag-row">
-          <input
-            id="edit-tag"
-            className="ariel-input"
-            type="text"
-            placeholder={isMobile ? '태그 입력' : '태그 입력 후 Enter'}
-            value={tagInput}
-            disabled={saving}
-            autoComplete="off"
-            data-testid="edit-tag-input"
-            onChange={(event) => changeTagInput(event.target.value)}
-            onKeyDown={handleTagKeyDown}
-          />
-          <button
-            type="button"
-            className="ariel-btn pearl"
-            data-testid="edit-tag-add-btn"
-            disabled={saving}
-            onClick={commitTagInput}
-          >
-            <Icon name="plus" size={15} strokeWidth={2.2} />
-            <span>추가</span>
-          </button>
-        </div>
-        {tagError !== null && (
-          <div role="alert" className="field-error" data-testid="edit-tag-error">
-            {tagError}
-          </div>
-        )}
-        {tags.length > 0 && (
-          <div className="upload-tag-list" data-testid="edit-tag-list">
-            {tags.map((tag) => (
-              <span key={tag} className="tag-chip">
-                <span>#{tag}</span>
-                <button
-                  type="button"
-                  className="tag-remove"
-                  aria-label={`${tag} 태그 제거`}
-                  disabled={saving}
-                  onClick={() => removeTag(tag)}
-                >
-                  <Icon name="x" size={11} strokeWidth={2.4} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      <TagField
+        field={tagField}
+        existingTags={existingTags}
+        idPrefix="edit"
+        disabled={saving}
+      />
     </>
   );
 

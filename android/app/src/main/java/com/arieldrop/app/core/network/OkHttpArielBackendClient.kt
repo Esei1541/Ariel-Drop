@@ -94,6 +94,7 @@ private const val OCTET_STREAM = "application/octet-stream"
 internal fun tagAndBookmarkErrorMessage(code: String): String? = when (code) {
     "BOOKMARK_STORAGE_FULL" -> "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
     "TAG_TOO_LONG" -> "태그는 50자까지 입력할 수 있습니다"
+    "TAG_CONTAINS_WHITESPACE" -> "태그에는 띄어쓰기를 넣을 수 없습니다"
     "TOO_MANY_TAGS" -> "태그는 20개까지 추가할 수 있습니다"
     "INVALID_TAGS" -> "태그 형식이 올바르지 않습니다"
     else -> null

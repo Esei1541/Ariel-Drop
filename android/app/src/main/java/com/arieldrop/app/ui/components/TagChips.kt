@@ -29,10 +29,10 @@ import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
 
-private val ChipSurface = Color(0xFFFFF9EC)
-private val ChipText = Color(0xFF8A5E14)
+internal val ChipSurface = Color(0xFFFFF9EC)
+internal val ChipText = Color(0xFF8A5E14)
 
-/** Wrapping row of `#tag` chips. They get a remove button when [onRemove] is given. */
+/** Wrapping row of `#tag` chips. They get a remove button when [onRemove] is given, and answer taps with [onTagClick]. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagChips(
@@ -40,6 +40,7 @@ fun TagChips(
     modifier: Modifier = Modifier,
     removeEnabled: Boolean = true,
     onRemove: ((String) -> Unit)? = null,
+    onTagClick: ((String) -> Unit)? = null,
 ) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
@@ -51,6 +52,16 @@ fun TagChips(
                 modifier = Modifier
                     .background(ChipSurface, PillShape)
                     .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.38f), PillShape)
+                    .then(
+                        if (onTagClick != null) {
+                            Modifier
+                                .testTag("tag_chip_$tag")
+                                .clip(PillShape)
+                                .clickable(role = Role.Button, onClickLabel = "$tag 태그로 검색") { onTagClick(tag) }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(start = 10.dp, end = if (onRemove != null) 5.dp else 10.dp, top = 3.dp, bottom = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,

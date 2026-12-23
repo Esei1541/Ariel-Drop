@@ -67,6 +67,35 @@ internal fun Modifier.verticalEdgeFade(
         )
     }
 
+/** Fades the content of a horizontalScroll container only at an edge that hides a part of it. */
+internal fun Modifier.horizontalEdgeFade(state: ScrollState, fade: Dp = 8.dp): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val max = fade.toPx()
+        val left = if (state.canScrollBackward) state.value.toFloat().coerceIn(0f, max) else 0f
+        val right = if (state.canScrollForward) (state.maxValue - state.value).toFloat().coerceIn(0f, max) else 0f
+        if (left > 0f) {
+            drawRect(
+                brush = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = left),
+                size = Size(left, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+        if (right > 0f) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color.Black, Color.Transparent),
+                    startX = size.width - right,
+                    endX = size.width,
+                ),
+                topLeft = Offset(size.width - right, 0f),
+                size = Size(right, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
 private fun ContentDrawScope.drawVerticalEdgeFade(top: Float, bottom: Float) {
     if (top > 0f) {
         drawRect(

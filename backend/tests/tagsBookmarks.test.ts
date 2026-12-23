@@ -106,13 +106,18 @@ async function tagCounts(ctx: TestContext, query: Record<string, string> = {}) {
 const errorCode = (res: { json: <T>() => T }) => res.json<{ error: { code: string } }>().error.code;
 
 describe('normalizeTags', () => {
-  it('strips leading #, collapses spaces and drops empty or repeated tags', () => {
-    expect(normalizeTags(['  ##여행  사진 ', '#', '   ', 'Work', '#WORK', 'C#', '여행 사진'])).toEqual([
-      '여행 사진',
+  it('strips leading #, drops empty or repeated tags, and refuses whitespace inside a tag', () => {
+    expect(normalizeTags(['  ##여행 ', '#', '   ', 'Work', '#WORK', 'C#', '여행'])).toEqual([
+      '여행',
       'Work',
       'C#',
     ]);
     expect(normalizeTags([])).toEqual([]);
+    for (const bad of ['여행 사진', '  ##여행  사진 ', '여름\t휴가', '봄\n소풍']) {
+      expect(() => normalizeTags([bad])).toThrow(
+        expect.objectContaining({ statusCode: 400, code: 'TAG_CONTAINS_WHITESPACE' }),
+      );
+    }
   });
 
   it('joins split letters before it compares and measures tags', () => {
@@ -127,7 +132,7 @@ describe('normalizeTags', () => {
     );
     const twenty = Array.from({ length: 20 }, (_, i) => `tag${i}`);
     expect(normalizeTags([...twenty, 'TAG0', ' '])).toEqual(twenty);
-    expect(() => normalizeTags([...twenty, 'one more'])).toThrow(
+    expect(() => normalizeTags([...twenty, 'onemore'])).toThrow(
       expect.objectContaining({ statusCode: 400, code: 'TOO_MANY_TAGS' }),
     );
   });
@@ -192,12 +197,12 @@ describe('Migration of databases without bookmarks and tags', () => {
 describe('Tags on upload', () => {
   it('stores tags from a JSON array, a comma separated list and repeated fields', async () => {
     const ctx = await setupContext();
-    const json = await upload(ctx, { tags: [JSON.stringify(['#여행', ' 여행 ', '쉼표, 포함', 'Work'])] });
-    expect(json.bundle.tags).toEqual(['여행', '쉼표, 포함', 'Work']);
+    const json = await upload(ctx, { tags: [JSON.stringify(['#여행', ' 여행 ', '쉼표,포함', 'Work'])] });
+    expect(json.bundle.tags).toEqual(['여행', '쉼표,포함', 'Work']);
     expect(json.bundle.bookmarked).toBe(false);
 
-    const comma = await upload(ctx, { tags: ['#work, , 여름  휴가,WORK'] });
-    expect(comma.bundle.tags).toEqual(['work', '여름 휴가']);
+    const comma = await upload(ctx, { tags: ['#work, , 여름휴가,WORK'] });
+    expect(comma.bundle.tags).toEqual(['work', '여름휴가']);
 
     const repeated = await upload(ctx, { tags: ['b', '["a","B"]', 'c,a'] });
     expect(repeated.bundle.tags).toEqual(['b', 'a', 'c']);
@@ -212,13 +217,15 @@ describe('Tags on upload', () => {
       method: 'GET',
       url: `/api/v1/bundles/${json.bundle.id}`,
     });
-    expect(single.json<{ bundle: BundleDto }>().bundle.tags).toEqual(['여행', '쉼표, 포함', 'Work']);
+    expect(single.json<{ bundle: BundleDto }>().bundle.tags).toEqual(['여행', '쉼표,포함', 'Work']);
   });
 
   it('refuses invalid tags without storing anything', async () => {
     const ctx = await setupContext();
     const many = Array.from({ length: 21 }, (_, i) => `t${i}`);
     const cases: Array<[string[], string]> = [
+      [['여름 휴가'], 'TAG_CONTAINS_WHITESPACE'],
+      [[JSON.stringify(['여행', '여름\t휴가'])], 'TAG_CONTAINS_WHITESPACE'],
       [['가'.repeat(51)], 'TAG_TOO_LONG'],
       [[many.join(',')], 'TOO_MANY_TAGS'],
       // Neither field is too much alone.
@@ -266,11 +273,17 @@ describe('Search, bookmark filter and tag counts', () => {
     expect(await search(ctx, { q: '소풍', category: 'title' })).toEqual([]);
   });
 
-  it('finds tags with and without a leading #', async () => {
+  it('finds tags with and without a leading # and requires every space separated tag in tag category', async () => {
     const { ctx } = await seed();
+    await upload(ctx, { title: 'CSharp', tags: ['C#'] });
     for (const q of ['여행', '#여행', '여', ' ##여행 ']) {
       expect(await search(ctx, { q, category: 'tag' })).toEqual(['Alpha', 'Beta 100%']);
     }
+    expect(await search(ctx, { q: '여행 photo', category: 'tag' })).toEqual(['Alpha']);
+    expect(await search(ctx, { q: '#여행   #PHOTO', category: 'tag' })).toEqual(['Alpha']);
+    expect(await search(ctx, { q: '여행 #', category: 'tag' })).toEqual(['Alpha', 'Beta 100%']);
+    expect(await search(ctx, { q: '#', category: 'tag' })).toEqual(['CSharp']);
+    expect(await search(ctx, { q: '여행 없는태그', category: 'tag' })).toEqual([]);
     expect(await search(ctx, { q: '여행' })).toEqual(['Alpha', 'Beta 100%', 'Gamma']);
     // With a # only tags can match here, not the file name.
     expect(await search(ctx, { q: '#여행' })).toEqual(['Alpha', 'Beta 100%']);

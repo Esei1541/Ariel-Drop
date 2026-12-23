@@ -67,6 +67,19 @@ const typeInto = (selector, value) =>
     if (!el) throw new Error('nothing to type into: ' + ${JSON.stringify(selector)});
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Types into the tag search letter by letter, as its pills and texts share one editable line. */
+const typeTagSearch = (value) =>
+  inPage(`const el = document.querySelector('[data-testid=download-search-input]');
+    if (!el?.isContentEditable) throw new Error('no tag search to type into');
+    el.focus();
+    for (const letter of ${JSON.stringify(value)}) document.execCommand('insertText', false, letter);`);
+/** Tags of the pills in the tag search. */
+const searchPills = () =>
+  inPage(`return [...document.querySelectorAll('[data-testid=download-search-input] .search-tag-pill')].map((el) => el.dataset.tag)`);
+const chooseSearchCategory = async (category) => {
+  await click('[data-testid=search-category-btn]');
+  await click(`[data-testid=search-category-${category}]`);
+};
 /** Titles of the bundles the download screen shows. */
 const shownTitles = () =>
   inPage(`return [...document.querySelectorAll('[data-testid^=bundle-card-] .bundle-title')].map((el) => el.textContent)`);
@@ -336,19 +349,45 @@ await step('paste copied files and upload them', async () => {
 await step('upload with tags, search, bookmark and delete several bundles', async () => {
   const bundles = async () => (await api('/api/v1/bundles')).items;
   const before = (await bundles()).map(({ id }) => id).sort();
-  for (const [title, tags] of [['스모크 하나', '스모크,바다,'], ['스모크 둘', '스모크,']]) {
+  const uploadTags = () =>
+    inPage(`return [...document.querySelectorAll('[data-testid=upload-tag-list] .tag-chip')].map((el) => el.textContent)`);
+  for (const [title, tags] of [['스모크 하나', ['스모크', '바다']], ['스모크 둘', ['스모크']]]) {
     const file = path.join(WORK, `${title}.txt`);
     fs.writeFileSync(file, title);
     await openUpload();
     await command('smoke_drop', { paths: [file] });
     await until('the file', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
     await typeInto('[data-testid=upload-title-input]', title);
-    await typeInto('[data-testid=upload-tag-input]', tags);
+    if (title === '스모크 하나') {
+      // A blank ends each tag at once.
+      for (const [index, tag] of tags.entries()) {
+        await typeInto('[data-testid=upload-tag-input]', `${tag} `);
+        await until('the tag', async () => (await uploadTags()).length === index + 1);
+      }
+    } else {
+      // The tag of the first bundle is suggested above the field.
+      await typeInto('[data-testid=upload-tag-input]', '스모');
+      const suggestion = '[data-testid="upload-tag-suggest-스모크"]';
+      await until('the suggested tag', () =>
+        inPage(`return document.querySelector(${JSON.stringify(suggestion)}) !== null`),
+      );
+      const menu = await inPage(`const box = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect();
+        const form = document.querySelector('.pc-upload-form');
+        return {
+          gap: box('upload-tag-input').top - box('upload-tag-suggest-menu').bottom,
+          overflows: form.scrollHeight > form.clientHeight,
+        };`);
+      screenshot('upload-tag-suggest');
+      assert.ok(menu.gap >= 0 && !menu.overflows, `tag suggestions misplaced: ${JSON.stringify(menu)}`);
+      await click(suggestion);
+    }
+    assert.deepEqual(await uploadTags(), tags.map((tag) => `#${tag}`));
+    assert.equal(await inPage(`return document.querySelector('[data-testid=upload-tag-input]').value`), '');
     await click('[data-testid=upload-submit-btn]');
     const bundle = await until('the tagged upload', async () =>
       (await bundles()).find((item) => item.title === title),
     );
-    assert.deepEqual(bundle.tags, tags.split(',').filter(Boolean));
+    assert.deepEqual(bundle.tags, tags);
     await until('the empty screen', () =>
       inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
     );
@@ -369,6 +408,28 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   assert.ok(align.overflows, `download list should scroll to test scrollbar: ${JSON.stringify(align)}`);
   assert.ok(align.leftDiff <= 1.5, `download card left misaligned: ${JSON.stringify(align)}`);
   assert.ok(align.rightDiff <= 1.5, `download card right misaligned: ${JSON.stringify(align)}`);
+
+  // Every pill of the tag search has to match.
+  await chooseSearchCategory('tag');
+  await typeTagSearch('#스모크 ');
+  await until('both tagged bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await typeTagSearch('바다 ');
+  await until('the bundle with both tags', async () => (await shownTitles()).join() === '스모크 하나');
+  assert.deepEqual(await searchPills(), ['스모크', '바다']);
+  screenshot('tag-search');
+
+  // The tags of a card add up in the same way.
+  await click('[data-testid=search-clear-btn]');
+  await until('the whole list', async () => (await shownTitles()).length > 2);
+  await click('[aria-label="스모크 태그로 검색"]');
+  await until('the tag of the card', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await click('[aria-label="바다 태그로 검색"]');
+  await until('both tags of the card', async () => (await shownTitles()).join() === '스모크 하나');
+  assert.deepEqual(await searchPills(), ['스모크', '바다']);
+  await click('[data-testid=search-clear-btn]');
+  await chooseSearchCategory('all');
+  await until('the whole list again', async () => (await shownTitles()).length > 2);
+
   await typeInto('[data-testid=download-search-input]', '#바다');
   await until('the search result', async () => (await shownTitles()).join() === '스모크 하나');
 
