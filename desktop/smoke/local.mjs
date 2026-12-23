@@ -15,7 +15,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ariel-local-'));
 const HOME = path.join(WORK, 'home');
 const SCRIPTS = path.join(WORK, 'tmp', 'ariel-smoke');
-const OPENED = path.join(WORK, 'opened');
 const OTHER = path.join(WORK, '다른 폴더');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,20 +100,17 @@ async function startBackend() {
   return { child, ...JSON.parse(line) };
 }
 
-/** Starts the app with a home of its own. Folders it opens are written down instead. */
+/** Starts the app with a home of its own. */
 function startApp() {
-  const bin = path.join(WORK, 'bin');
-  for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, bin, OTHER]) {
+  for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, OTHER]) {
     fs.mkdirSync(folder, { recursive: true });
   }
   fs.writeFileSync(path.join(HOME, '.config/user-dirs.dirs'), 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n');
-  fs.writeFileSync(path.join(bin, 'xdg-open'), `#!/bin/sh\necho "$1" >> "${OPENED}"\n`, { mode: 0o755 });
   const log = fs.openSync(path.join(OUT, 'app.log'), 'w');
   const env = {
     ...process.env,
     HOME,
     TMPDIR: path.join(WORK, 'tmp'),
-    PATH: `${bin}:${process.env.PATH}`,
     XDG_CONFIG_HOME: path.join(HOME, '.config'),
     XDG_DATA_HOME: path.join(HOME, '.local/share'),
     WEBKIT_DISABLE_COMPOSITING_MODE: '1',
@@ -227,15 +223,14 @@ await step('upload files from disk', async () => {
   assert.deepEqual(hashes, { '여행 사진.png': sha256(picture), '큰 파일.bin': sha256(big) });
 });
 
-await step('save a file into another folder and tell where it is', async () => {
+await step('save a file into another folder', async () => {
   await home();
   await click('[data-testid=pc-nav-download]');
   await until('the bundle', async () => (await text()).includes('ZIP으로 다운로드'));
   await choose(OTHER);
   await click('[aria-label="여행 사진.png 다운로드"]');
-  const { location } = await finished('file');
+  await finished('file');
   assert.equal(sha256(fs.readFileSync(path.join(OTHER, '여행 사진.png'))), sha256(picture));
-  await until('the place on the screen', async () => (await text()).includes(location));
   screenshot('saved');
 });
 
@@ -247,14 +242,12 @@ await step('download nothing when the dialog is closed', async () => {
   assert.equal(JSON.stringify((await state()).downloads), before);
 });
 
-await step('save all files into one folder and open it', async () => {
+await step('save all files into one folder', async () => {
   await choose(OTHER);
   await clickText('한 번에 다운로드');
   assert.equal((await finished('all')).savedCount, 2);
   assert.equal(sha256(fs.readFileSync(path.join(OTHER, '큰 파일.bin'))), sha256(big));
   assert.ok(!fs.readdirSync(OTHER).some((name) => name.endsWith('.part')));
-  await clickText('폴더 열기');
-  await until('the opened folder', () => fs.readFileSync(OPENED, 'utf8').trim() === OTHER);
 });
 
 await step('save a bundle as ZIP', async () => {

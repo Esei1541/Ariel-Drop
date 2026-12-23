@@ -89,7 +89,6 @@ function makeDownload(changes: Partial<DesktopDownload> = {}): DesktopDownload {
     total: 3,
     savedCount: 0,
     failedCount: 0,
-    location: null,
     error: null,
     ...changes,
   };
@@ -392,22 +391,11 @@ describe('desktop app files', () => {
     expect(called('cancel_download')).toEqual([{ id: 'd1' }]);
 
     await click(screen.getByTestId('panel-back-home-btn'));
-    const location = 'Downloads / ArielDrop / 내 사진.png';
-    const saved = makeDownload({ running: false, moved: 3, savedCount: 1, location });
+    const saved = makeDownload({ running: false, moved: 3, savedCount: 1 });
     await emit('state', makeState({ downloads: [saved] }));
     expect(screen.getByText('내 사진.png 저장했어요.')).toBeInTheDocument();
     await click(screen.getByTestId('pc-nav-download'));
-    expect(card().getByText(location)).toBeInTheDocument();
-    await click(card().getByText('폴더 열기'));
-    expect(called('show_download')).toEqual([{ id: 'd1' }]);
-    app.commands.show_download = () =>
-      Promise.reject({ status: 0, code: 'FILE_MISSING', message: '저장한 파일을 찾을 수 없습니다' });
-    await click(card().getByText('폴더 열기'));
-    expect(card().getByRole('alert')).toHaveTextContent('저장한 파일을 찾을 수 없습니다');
-    expect(card().getByText(location)).toBeInTheDocument();
-    app.commands.show_download = () => null;
-    await click(card().getByText('폴더 열기'));
-    expect(card().queryByRole('alert')).not.toBeInTheDocument();
+    expect(card().queryByTestId('download-status-d1')).not.toBeInTheDocument();
   });
 
   it('tells apart ZIP, several files, failures and bundles that left the list', async () => {
@@ -427,11 +415,9 @@ describe('desktop app files', () => {
       running: false,
       savedCount: 2,
       failedCount: 1,
-      location: 'D: / 받은 것',
       error: '대상을 찾을 수 없습니다 (404)',
     });
     await emit('state', makeState({ downloads: [partly] }));
-    expect(screen.getByText('D: / 받은 것')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('파일 1개대상을 찾을 수 없습니다 (404)');
     expect(screen.getByText('2개의 파일을 저장했어요.')).toBeInTheDocument();
   });

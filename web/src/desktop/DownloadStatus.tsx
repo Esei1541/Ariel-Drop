@@ -1,12 +1,9 @@
-import { useState } from 'react';
-import { Icon } from '../components/Icon';
 import { formatBytes, getStoragePercent } from '../utils/format';
-import { desktop, desktopErrorMessage, type DesktopDownload } from './bridge';
+import { desktop, type DesktopDownload } from './bridge';
 
-/** How a download goes and, once it ended, where its files are. */
+/** Progress and failure status of a desktop download. */
 export function DownloadStatus({ download }: { download: DesktopDownload }) {
-  const [openError, setOpenError] = useState<string | null>(null);
-  const { id, kind, name, fileCount, moved, total, savedCount, failedCount } = download;
+  const { id, kind, name, fileCount, moved, total, failedCount } = download;
 
   if (download.running) {
     const percent = Math.round(getStoragePercent(moved, total));
@@ -50,45 +47,14 @@ export function DownloadStatus({ download }: { download: DesktopDownload }) {
     );
   }
 
-  const showInFolder = async () => {
-    setOpenError(null);
-    try {
-      await desktop.showDownload(id);
-    } catch (err) {
-      setOpenError(desktopErrorMessage(err));
-    }
-  };
+  if (failedCount === 0) return null;
 
   return (
     <div className="dl-ended">
-      {savedCount > 0 && (
-        <div className="dl-status" data-testid={`download-status-${id}`}>
-          <span className="dl-folder">
-            <Icon name="folder" size={18} />
-          </span>
-          <div className="dl-saved">
-            <div className="dl-saved-label">저장 위치</div>
-            <div className="dl-saved-path" title={download.location ?? undefined}>
-              {download.location}
-            </div>
-          </div>
-          <button type="button" className="ariel-btn pearl" onClick={() => void showInFolder()}>
-            폴더 열기
-          </button>
-        </div>
-      )}
-      {failedCount > 0 && (
-        <div role="alert" className="notice-banner rose dl-failed">
-          <span className="dl-name">{kind === 'all' ? `파일 ${failedCount}개` : name}</span>
-          <span>{download.error}</span>
-        </div>
-      )}
-      {openError !== null && (
-        <div role="alert" className="notice-banner rose dl-failed">
-          <span className="dl-name">{name}</span>
-          <span>{openError}</span>
-        </div>
-      )}
+      <div role="alert" className="notice-banner rose dl-failed">
+        <span className="dl-name">{kind === 'all' ? `파일 ${failedCount}개` : name}</span>
+        <span>{download.error}</span>
+      </div>
     </div>
   );
 }
