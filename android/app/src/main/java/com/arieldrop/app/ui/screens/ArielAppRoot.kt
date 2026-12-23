@@ -125,10 +125,12 @@ internal fun InnerScreen(
     bottomBar: (@Composable () -> Unit)? = null,
     backIntent: ArielIntent = ArielIntent.GoHome,
     backDescription: String = "홈으로",
+    keepHeaderBottomGap: Boolean = false,
     body:@Composable (Modifier) -> Unit,
 ) {
     val insets = LocalSafeInsets.current
     val sides = Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
+    val headerBottom = if (state.errorMessage != null || keepHeaderBottomGap) 10.dp else 4.dp
     Column(modifier = modifier) {
         Column(
             modifier = Modifier
@@ -139,7 +141,7 @@ internal fun InnerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = headerBottom),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -168,7 +170,7 @@ internal fun InnerScreen(
                 RoseNotice(
                     message = it,
                     modifier = Modifier
-                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 2.dp)
                         .testTag("error_message"),
                 )
             }

@@ -49,6 +49,7 @@ import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
 import com.arieldrop.app.ui.components.toRailFiles
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ArielViewModel
@@ -131,10 +132,12 @@ fun BundleEditScreen(
         backIntent = ArielIntent.CancelBundleEdit,
         backDescription = "뒤로가기",
     ) { bodyModifier ->
+        val scrollState = rememberScrollState()
         Column(
             modifier = bodyModifier
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                .verticalEdgeFade(scrollState, fadeBottom = 12.dp)
+                .verticalScroll(scrollState)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
         ) {
             Column(
                 modifier = Modifier

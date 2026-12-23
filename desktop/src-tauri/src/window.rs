@@ -13,7 +13,7 @@ const LABEL: &str = "main";
 pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("ArielDrop")
-        .inner_size(1280.0, 820.0)
+        .inner_size(1440.0, 940.0)
         // The desktop layout does not fit into less.
         .min_inner_size(1180.0, 760.0)
         .center()

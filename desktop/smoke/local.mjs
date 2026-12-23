@@ -211,12 +211,47 @@ await step('register and get approved', async () => {
 });
 
 await step('upload files from disk', async () => {
+  const win = await command('smoke_window');
+  assert.equal(Math.round(win.width), 1440, `unexpected default width: ${win.width}`);
+  assert.equal(Math.round(win.height), 940, `unexpected default height: ${win.height}`);
   const files = { '여행 사진.png': picture, '큰 파일.bin': big };
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(WORK, name), content);
   await home();
   await click('[data-testid=pc-nav-upload]');
+  const emptyMetrics = await inPage(`const form = document.querySelector('.pc-upload-form');
+    const last = form.lastElementChild.getBoundingClientRect();
+    const box = form.getBoundingClientRect();
+    return {
+      scrollHeight: form.scrollHeight,
+      clientHeight: form.clientHeight,
+      slack: Math.round(box.bottom - last.bottom),
+    };`);
+  assert.ok(
+    emptyMetrics.scrollHeight <= emptyMetrics.clientHeight,
+    `empty upload form overflows: ${JSON.stringify(emptyMetrics)}`,
+  );
   await command('smoke_drop', { paths: Object.keys(files).map((name) => path.join(WORK, name)) });
   await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+  const filledMetrics = await inPage(`const form = document.querySelector('.pc-upload-form');
+    const last = form.lastElementChild.getBoundingClientRect();
+    const box = form.getBoundingClientRect();
+    const title = document.querySelector('[data-testid=upload-title-input]').getBoundingClientRect();
+    const footer = document.querySelector('.pc-upload-footer').getBoundingClientRect();
+    return {
+      scrollHeight: form.scrollHeight,
+      clientHeight: form.clientHeight,
+      slack: Math.round(box.bottom - last.bottom),
+      leftDiff: Math.abs(title.left - footer.left),
+      rightDiff: Math.abs(title.right - footer.right),
+    };`);
+  console.log(`  upload metrics: empty=${JSON.stringify(emptyMetrics)} filled=${JSON.stringify(filledMetrics)}`);
+  screenshot('upload-filled');
+  assert.ok(
+    filledMetrics.scrollHeight <= filledMetrics.clientHeight,
+    `filled upload form overflows: ${JSON.stringify(filledMetrics)}`,
+  );
+  assert.ok(filledMetrics.leftDiff <= 1.5, `upload left misaligned: ${JSON.stringify(filledMetrics)}`);
+  assert.ok(filledMetrics.rightDiff <= 1.5, `upload right misaligned: ${JSON.stringify(filledMetrics)}`);
   await click('[data-testid=upload-submit-btn]');
   const bundle = await until('the upload', async () => (await api('/api/v1/bundles')).items[0]);
   const hashes = Object.fromEntries(bundle.files.map((file) => [file.originalName, file.sha256]));
@@ -322,6 +357,18 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await home();
   await click('[data-testid=pc-nav-download]');
   await until('the new bundles', async () => (await shownTitles()).includes('스모크 둘'));
+  const align = await inPage(`const list = document.querySelector('.pc-panel-scroll');
+    const bar = document.querySelector('.download-search-bar').getBoundingClientRect();
+    const card = document.querySelector('[data-testid^=bundle-card-]').getBoundingClientRect();
+    return {
+      overflows: list.scrollHeight > list.clientHeight,
+      leftDiff: Math.abs(card.left - bar.left),
+      rightDiff: Math.abs(card.right - bar.right),
+    };`);
+  screenshot('download-scroll');
+  assert.ok(align.overflows, `download list should scroll to test scrollbar: ${JSON.stringify(align)}`);
+  assert.ok(align.leftDiff <= 1.5, `download card left misaligned: ${JSON.stringify(align)}`);
+  assert.ok(align.rightDiff <= 1.5, `download card right misaligned: ${JSON.stringify(align)}`);
   await typeInto('[data-testid=download-search-input]', '#바다');
   await until('the search result', async () => (await shownTitles()).join() === '스모크 하나');
 
