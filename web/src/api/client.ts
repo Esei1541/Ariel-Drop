@@ -13,6 +13,7 @@ import type {
   StorageStats,
   TagListResponse,
   ToggleBookmarkResponse,
+  UpdateBundleResponse,
   UploadBundleResponse,
 } from '../types/api';
 
@@ -53,6 +54,7 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   TAG_TOO_LONG: '태그는 50자 이하로 입력해 주세요.',
   TOO_MANY_TAGS: '태그는 최대 20개까지 추가할 수 있습니다.',
   INVALID_TAGS: '태그 형식이 올바르지 않습니다.',
+  INVALID_KEEP_FILES: '유지할 파일 목록이 올바르지 않습니다.',
   BUNDLE_NOT_FOUND: '묶음을 찾을 수 없습니다.',
   FILE_NOT_FOUND: '파일을 찾을 수 없습니다.',
   DEVICE_NOT_FOUND: '기기를 찾을 수 없습니다.',
@@ -522,6 +524,149 @@ export function uploadBundleWithProgress(input: {
 
     xhr.onabort = () => {
       failWith(new ApiClientError(0, 'UPLOAD_ABORTED', '업로드를 취소했습니다.'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+/** Saves the changes of a bundle. Empty fields are sent as well, because they clear what was there. */
+export function updateBundleWithProgress(input: {
+  bundleId: string;
+  title: string;
+  memo: string;
+  tags: string[];
+  keepFileIds: string[];
+  newFiles: (File | DesktopFile)[];
+  onProgress?: (progress: UploadProgress) => void;
+  signal?: AbortSignal;
+}): Promise<UpdateBundleResponse> {
+  return new Promise((resolve, reject) => {
+    if (input.keepFileIds.length === 0 && input.newFiles.length === 0) {
+      reject(
+        new ApiClientError(400, 'EMPTY_BUNDLE', resolveErrorMessage('EMPTY_BUNDLE', 'Empty bundle')),
+      );
+      return;
+    }
+
+    const title = input.title.trim();
+    const memo = input.memo.trim();
+
+    if (isDesktop) {
+      resolve(
+        fromDesktop(
+          desktop.updateBundle<UpdateBundleResponse>(
+            {
+              bundleId: input.bundleId,
+              title,
+              memo,
+              tags: input.tags,
+              keepFileIds: input.keepFileIds,
+              newFiles: input.newFiles,
+            },
+            { onProgress: desktopProgress(input.onProgress), signal: input.signal },
+          ),
+          '서버와 연결이 끊어졌거나 용량 제한으로 저장이 거부되었습니다.',
+        ),
+      );
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('title', title);
+    formData.append('memo', memo);
+    formData.append('tags', JSON.stringify(input.tags));
+    formData.append('keepFileIds', JSON.stringify(input.keepFileIds));
+    for (const file of input.newFiles as File[]) {
+      formData.append('files', file, file.name);
+    }
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanupSignal = () => {
+      if (input.signal) {
+        input.signal.removeEventListener('abort', onAbortSignal);
+      }
+    };
+
+    const failWith = (err: ApiClientError) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      reject(err);
+    };
+
+    const onAbortSignal = () => {
+      xhr.abort();
+    };
+
+    if (input.signal) {
+      if (input.signal.aborted) {
+        failWith(new ApiClientError(0, 'UPLOAD_ABORTED', '저장을 취소했습니다.'));
+        return;
+      }
+      input.signal.addEventListener('abort', onAbortSignal, { once: true });
+    }
+
+    xhr.open('PATCH', `/api/v1/bundles/${encodeURIComponent(input.bundleId)}`, true);
+
+    xhr.upload.onprogress = (event) => {
+      if (!input.onProgress) return;
+      const total = event.lengthComputable && event.total > 0 ? event.total : 0;
+      const percent = total > 0 ? Math.min(100, Math.round((event.loaded / total) * 100)) : 0;
+      input.onProgress({ loaded: event.loaded, total, percent });
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+
+      let parsed: unknown = null;
+      if (xhr.responseText.length > 0) {
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed !== null) {
+        resolve(parsed as UpdateBundleResponse);
+        return;
+      }
+
+      const errBody = parsed as ApiErrorBody | null;
+      const code =
+        errBody?.error?.code ??
+        (xhr.status === 413 ? 'BUNDLE_EXCEEDS_MAX_STORAGE' : `HTTP_${xhr.status}`);
+      const fallback =
+        xhr.status === 413
+          ? DEFAULT_ERROR_MESSAGES.BUNDLE_EXCEEDS_MAX_STORAGE!
+          : errBody?.error?.message ?? `저장에 실패했습니다 (${xhr.status})`;
+      reject(
+        new ApiClientError(
+          xhr.status,
+          code,
+          resolveErrorMessage(code, fallback),
+          errBody?.error?.details,
+        ),
+      );
+    };
+
+    xhr.onerror = () => {
+      failWith(
+        new ApiClientError(
+          0,
+          'NETWORK_ERROR',
+          '서버와 연결이 끊어졌거나 용량 제한으로 저장이 거부되었습니다.',
+        ),
+      );
+    };
+
+    xhr.onabort = () => {
+      failWith(new ApiClientError(0, 'UPLOAD_ABORTED', '저장을 취소했습니다.'));
     };
 
     xhr.send(formData);

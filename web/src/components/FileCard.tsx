@@ -14,6 +14,10 @@ interface FileCardProps {
   onPreview?: () => void;
   /** Shows the picture although it cannot be opened now. */
   previewLocked?: boolean;
+  /** Marks a newly picked file in the bundle edit screen. */
+  isNew?: boolean;
+  /** Marks an existing file staged for deletion until the bundle edit is saved. */
+  markedForDelete?: boolean;
   action?: ReactNode;
 }
 
@@ -26,9 +30,13 @@ export function FileCard({
   thumbnailUrl,
   onPreview,
   previewLocked = false,
+  isNew = false,
+  markedForDelete = false,
   action,
 }: FileCardProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const markedClass = !isNew && markedForDelete ? ' marked-delete' : '';
+  const newBadge = isNew ? <span className="file-badge-new">New</span> : null;
 
   const previewButton = onPreview && (
     <button
@@ -42,7 +50,10 @@ export function FileCard({
 
   if ((onPreview || previewLocked) && thumbnailUrl && thumbnailUrl !== failedUrl) {
     return (
-      <li className="file-block photo" data-testid={`${testIdPrefix}file-block-${id}`}>
+      <li
+        className={`file-block photo${markedClass}`}
+        data-testid={`${testIdPrefix}file-block-${id}`}
+      >
         <img
           src={imageSrc(thumbnailUrl)}
           alt={name}
@@ -50,6 +61,7 @@ export function FileCard({
           draggable={false}
           onError={() => setFailedUrl(thumbnailUrl)}
         />
+        {newBadge}
         {previewButton}
         <div className="photo-scrim">
           <div className="min-w-0 flex-1">
@@ -64,16 +76,30 @@ export function FileCard({
     );
   }
 
+  const extSpan = (
+    <span className="doc-ext" data-testid={`${testIdPrefix}file-ext-${id}`}>
+      {extractExtensionLabel(name)}
+    </span>
+  );
+
   return (
-    <li className="file-block doc" data-testid={`${testIdPrefix}file-block-${id}`}>
+    <li
+      className={`file-block doc${markedClass}`}
+      data-testid={`${testIdPrefix}file-block-${id}`}
+    >
       {previewButton}
       <div className="doc-top">
         <div className="doc-icon-box">
           <Icon name={fileIconName(mimeType)} size={18} />
         </div>
-        <span className="doc-ext" data-testid={`${testIdPrefix}file-ext-${id}`}>
-          {extractExtensionLabel(name)}
-        </span>
+        {newBadge ? (
+          <div className="doc-top-meta">
+            {newBadge}
+            {extSpan}
+          </div>
+        ) : (
+          extSpan
+        )}
       </div>
       <div className="doc-name" title={name}>
         {name}

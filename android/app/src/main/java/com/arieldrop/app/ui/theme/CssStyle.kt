@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -135,10 +136,12 @@ fun ArielText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     softWrap: Boolean = maxLines > 1,
+    decoration: TextDecoration? = null,
 ) {
     Text(
         text = text,
         modifier = modifier.cssLineBox(size, lineHeight),
+        textDecoration = decoration,
         maxLines = maxLines,
         overflow = overflow,
         softWrap = softWrap,

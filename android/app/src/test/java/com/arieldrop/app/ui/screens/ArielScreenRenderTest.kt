@@ -82,6 +82,7 @@ import com.arieldrop.app.ui.components.isPotentiallyAnimatedImage
 import com.arieldrop.app.ui.state.ActiveDownload
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
+import com.arieldrop.app.ui.state.BundleEditUiState
 import com.arieldrop.app.ui.state.DirectReceiveUiState
 import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
@@ -1194,6 +1195,262 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("delete_confirm_button").assertTextEquals("삭제 확인").assertIsNotEnabled()
         composeRule.onNodeWithTag("delete_bookmarked_count", useUnmergedTree = true).assertDoesNotExist()
         assertCleanText()
+    }
+
+    // Bundle edit
+
+    @Test
+    fun downloadCardOpensItsEditFromTheButtonBesideTheBookmark() {
+        val (state, intents) = renderChanging(taggedState())
+        val edit = bounds("bundle_edit_btn_alpha")
+        val bookmark = bounds("bundle_bookmark_alpha")
+        assertEquals(30f, edit.width.value, 0.5f)
+        assertEquals(30f, edit.height.value, 0.5f)
+        assertEquals(edit.right.value + 2f, bookmark.left.value, 0.5f)
+        assertEquals(edit.top.value, bookmark.top.value, 0.5f)
+        assertTrue(bounds("bundle_title_alpha").right <= edit.left)
+        assertTrue(collectTexts().contains("묶음 수정"))
+
+        composeRule.onNodeWithTag("bundle_edit_btn_alpha").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.OpenBundleEdit(state.value.bundles.first())), intents)
+
+        state.value = state.value.copy(isDeleteMode = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bundle_edit_btn_alpha").assertDoesNotExist()
+        assertCleanText()
+    }
+
+    private fun editState(change: (BundleEditUiState) -> BundleEditUiState = { it }): ArielUiState {
+        val bundle = fixtureBundles().first()
+        return baseState(ScreenRoute.BUNDLE_EDIT).copy(
+            bundles = fixtureBundles(),
+            bundleEdit = change(
+                BundleEditUiState(
+                    bundleId = bundle.id,
+                    originalTotalBytes = bundle.totalSize,
+                    existingFiles = bundle.files,
+                    titleInput = "여행 사진",
+                    memoInput = "바다 쪽 컷만",
+                    tags = listOf("여행"),
+                ),
+            ),
+        )
+    }
+
+    private val newPhoto = UploadFileDraft("content://test/new-photo", "new.png", "image/png", 1_024L)
+    private val newDocument = UploadFileDraft("content://test/new-doc", "list.xlsx", "application/zip", 1_024L)
+
+    @Test
+    fun bundleEditShowsStoredAndNewFiles() {
+        LocalDraftThumbnailCache.put(
+            newPhoto.uriString,
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap(),
+        )
+        val (_, intents) = renderChanging(
+            editState { it.copy(existingFiles = it.existingFiles.take(1), newFiles = listOf(newPhoto, newDocument)) },
+        )
+
+        assertPortraitDock()
+        composeRule.onNodeWithTag("screen_title", useUnmergedTree = true).assertTextEquals("수정하기")
+        composeRule.onNodeWithTag("edit_file_count", useUnmergedTree = true).assertTextEquals("3개")
+        composeRule.onNodeWithTag("edit_removed_count", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_title_count", useUnmergedTree = true).assertTextEquals("5 / 200")
+        composeRule.onNodeWithTag("edit_submit_button").assertIsDisplayed().assertIsEnabled().assertTextEquals("저장")
+        assertTrue(bounds("edit_submit_button").bottom <= bounds("portrait_dock").top + 2.dp)
+        composeRule.onNodeWithTag("edit_file_block_a1_new", useUnmergedTree = true).assertDoesNotExist()
+
+        composeRule.onNodeWithTag("edit_file_rail").performScrollToNode(hasTestTag("edit_new_file_block_0"))
+        composeRule.onNodeWithTag("edit_new_file_block_0_new", useUnmergedTree = true).assertTextEquals("New")
+        val photo = bounds("edit_new_file_block_0")
+        val photoBadge = bounds("edit_new_file_block_0_new")
+        assertEquals(photo.left.value + 7f, photoBadge.left.value, 0.5f)
+        assertEquals(photo.top.value + 7f, photoBadge.top.value, 0.5f)
+
+        // On a document the badge stays right of the 34dp icon that starts 13dp inside the card.
+        composeRule.onNodeWithTag("edit_file_rail").performScrollToNode(hasTestTag("edit_new_file_block_1"))
+        val document = bounds("edit_new_file_block_1")
+        val documentBadge = bounds("edit_new_file_block_1_new")
+        assertTrue(documentBadge.left >= document.left + 47.dp)
+        assertTrue(documentBadge.right <= document.right - 12.dp)
+        assertCleanText()
+        capture("bundle_edit")
+
+        composeRule.onNodeWithTag("edit_new_remove_1", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("edit_clear_button").performClick()
+        composeRule.onNodeWithTag("edit_submit_button").performClick()
+        composeRule.onNodeWithTag("back_home_button").performClick()
+        assertEquals(
+            listOf(
+                ArielIntent.RemoveNewEditFile(newDocument.uriString),
+                ArielIntent.ClearEditFiles,
+                ArielIntent.RequestSaveBundleEdit,
+                ArielIntent.CancelBundleEdit,
+            ),
+            intents,
+        )
+    }
+
+    @Test
+    fun bundleEditMarksFilesForDeletionAndRestoresThem() {
+        val (state, intents) = renderChanging(editState { it.copy(markedForDeleteIds = setOf("a1")) })
+        composeRule.onNodeWithTag("edit_file_count", useUnmergedTree = true).assertTextEquals("1개")
+        composeRule.onNodeWithTag("edit_removed_count", useUnmergedTree = true).assertTextEquals("1개 삭제 예정")
+        composeRule.onNodeWithTag("edit_file_block_a1_marked", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("edit_file_block_a2_marked", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(collectTexts().containsAll(listOf("beach.png 삭제 취소", "sunset.jpg 제거", "전체 비우기")))
+        capture("bundle_edit_marked")
+        composeRule.onNodeWithTag("edit_file_toggle_a1", useUnmergedTree = true).performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.ToggleExistingFileDelete("a1")), intents)
+
+        intents.clear()
+        state.value = editState { it.copy(markedForDeleteIds = setOf("a1", "a2")) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("edit_clear_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_restore_all_button").assertTextEquals("전체 되돌리기").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.RestoreAllEditFiles), intents)
+        assertCleanText()
+    }
+
+    @Test
+    fun bundleEditExplainsWhyItCannotBeSaved() {
+        fun storage(used: Long, bookmarked: Long) = StorageStatsDto(
+            usedBytes = used,
+            maxBytes = 2_000_000L,
+            availableBytes = 2_000_000L - used,
+            bundleCount = 2,
+            fileCount = 3,
+            bookmarkedBytes = bookmarked,
+        )
+        val (state, intents) = renderChanging(
+            editState { it.copy(newFiles = listOf(newPhoto.copy(sizeBytes = 1_000_000L)), confirmingFifoSave = true) }
+                .copy(storage = storage(used = 1_900_000L, bookmarked = 0L)),
+        )
+        composeRule.onNodeWithTag("edit_oversize_banner", useUnmergedTree = true).assertExists()
+        assertTrue(collectTexts().contains("단일 묶음 상한을 초과했습니다 (413)"))
+        composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("edit_fifo_confirm").assertDoesNotExist()
+        capture("bundle_edit_oversize")
+
+        state.value = editState { it.copy(confirmingFifoSave = true) }
+            .copy(storage = storage(used = 2_000_000L, bookmarked = 2_000_000L))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_oversize_banner", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_bookmark_banner", useUnmergedTree = true).assertExists()
+        assertTrue(collectTexts().contains("북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다"))
+        composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
+        capture("bundle_edit_bookmark_full")
+
+        state.value = editState { it.copy(newFiles = listOf(newPhoto), confirmingFifoSave = true) }
+            .copy(storage = storage(used = 2_000_000L, bookmarked = 0L))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_submit_button").assertDoesNotExist()
+        assertTrue(collectTexts().contains("용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다."))
+        capture("bundle_edit_fifo")
+        composeRule.onNodeWithTag("edit_fifo_cancel_button").assertTextEquals("취소").performClick()
+        composeRule.onNodeWithTag("edit_fifo_confirm_button").assertTextEquals("확인 후 저장").performClick()
+        assertEquals(listOf(ArielIntent.CancelFifoBundleEdit, ArielIntent.ConfirmFifoBundleEdit), intents)
+        assertCleanText()
+    }
+
+    @Test
+    fun bundleEditInProgressLocksTheForm() {
+        val (_, intents) = renderChanging(
+            editState {
+                it.copy(
+                    newFiles = listOf(newPhoto),
+                    isSaving = true,
+                    saveProgress = TransferProgress("new.png", 512L, 1_024L),
+                )
+            },
+        )
+        assertTrue(collectTexts().contains("저장 중 50%"))
+        composeRule.onNodeWithTag("edit_submit_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_file_toggle_a1", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_clear_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("edit_pick_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("edit_cancel_button").assertTextEquals("취소").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.CancelActiveBundleEditSave), intents)
+        assertCleanText()
+        capture("bundle_edit_progress")
+    }
+
+    @Test
+    fun bundleEditLightboxMarksStoredPicturesAndRemovesNewOnes() {
+        val holder = mutableStateOf(editState { it.copy(newFiles = listOf(newPhoto)) })
+        val intents = mutableListOf<ArielIntent>()
+        composeRule.setContent {
+            ArielAppRoot(
+                state = holder.value,
+                onIntent = { intent ->
+                    intents += intent
+                    val edit = holder.value.bundleEdit
+                    if (intent is ArielIntent.ToggleExistingFileDelete) {
+                        val marked = edit.markedForDeleteIds
+                        holder.value = holder.value.copy(
+                            bundleEdit = edit.copy(
+                                markedForDeleteIds = if (intent.fileId in marked) marked - intent.fileId else marked + intent.fileId,
+                            ),
+                        )
+                    } else if (intent is ArielIntent.RemoveNewEditFile) {
+                        holder.value = holder.value.copy(bundleEdit = edit.copy(newFiles = emptyList()))
+                    }
+                },
+                loadThumbnail = { null },
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("edit_file_preview_a2", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lightbox_counter", useUnmergedTree = true).assertTextEquals("2 / 3")
+        composeRule.onNodeWithTag("edit_lightbox_marked_badge", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_lightbox_action_button").assertTextEquals("삭제 예정으로 표시").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_lightbox_marked_badge", useUnmergedTree = true).assertTextEquals("삭제 예정")
+        composeRule.onNodeWithTag("lightbox_counter", useUnmergedTree = true).assertTextEquals("2 / 3")
+        composeRule.onNodeWithTag("edit_lightbox_action_button").assertTextEquals("삭제 취소")
+
+        composeRule.onNodeWithTag("lightbox_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lightbox_filename", useUnmergedTree = true).assertTextEquals("new.png")
+        composeRule.onNodeWithTag("edit_lightbox_action_button").assertTextEquals("목록에서 제거").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lightbox_counter", useUnmergedTree = true).assertTextEquals("2 / 2")
+        assertEquals(
+            listOf(ArielIntent.ToggleExistingFileDelete("a2"), ArielIntent.RemoveNewEditFile(newPhoto.uriString)),
+            intents,
+        )
+        assertCleanText()
+    }
+
+    @Test
+    fun backEndsTheSaveThenTheQuestionThenTheEdit() {
+        val holder = mutableStateOf(editState { it.copy(isSaving = true) })
+        val intents = mutableListOf<ArielIntent>()
+        lateinit var activity: ComponentActivity
+        composeRule.setContent {
+            activity = LocalActivity.current as ComponentActivity
+            ArielAppRoot(state = holder.value, onIntent = { intents += it }, loadThumbnail = { null })
+        }
+        fun back() {
+            composeRule.waitForIdle()
+            composeRule.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+        }
+        back()
+        holder.value = editState { it.copy(confirmingFifoSave = true) }
+        back()
+        holder.value = editState()
+        back()
+        assertEquals(
+            listOf(
+                ArielIntent.CancelActiveBundleEditSave,
+                ArielIntent.CancelFifoBundleEdit,
+                ArielIntent.CancelBundleEdit,
+            ),
+            intents,
+        )
     }
 
     @Test

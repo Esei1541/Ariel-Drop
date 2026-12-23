@@ -70,8 +70,10 @@ body {
   flex-shrink: 0;
 }
 
-.clear-link:disabled {
+.clear-link:disabled,
+.restore-all-link:disabled {
   opacity: 0.45;
+  cursor: default;
 }
 
 .icon-btn-frameless:disabled,
@@ -304,6 +306,10 @@ a.ariel-btn {
   flex: 1;
 }
 
+.pc-actions > .ariel-btn.cancel-edit {
+  flex: 0.85;
+}
+
 .pc-actions > .ariel-btn.danger {
   flex: 1.4;
 }
@@ -366,6 +372,10 @@ a.ariel-btn {
   flex: 1.4;
 }
 
+.screen-pc .pc-actions > .ariel-btn.submit.save-edit {
+  flex: 1.35;
+}
+
 /* Below the design's narrowest PC canvas the columns share the width instead of overflowing. */
 @media (max-width: 1099px) {
   .pc-body {
@@ -426,29 +436,37 @@ ul.file-rail {
 }
 
 .photo-scrim {
-  z-index: 2;
+  z-index: 3;
   pointer-events: none;
 }
 
+.file-block.marked-delete .photo-scrim {
+  z-index: auto;
+}
+
 .photo-scrim .remove-circle,
-.photo-scrim .dl-circle {
+.photo-scrim .dl-circle,
+.photo-scrim .restore-circle {
   pointer-events: auto;
 }
 
 .file-block.doc .remove-circle,
-.file-block.doc .dl-circle {
+.file-block.doc .dl-circle,
+.file-block.doc .restore-circle {
   position: relative;
-  z-index: 2;
+  z-index: 5;
 }
 
 /* Touch area of the small round buttons */
 .remove-circle,
-.dl-circle {
+.dl-circle,
+.restore-circle {
   position: relative;
 }
 
 .remove-circle::after,
-.dl-circle::after {
+.dl-circle::after,
+.restore-circle::after {
   content: '';
   position: absolute;
   inset: -7px;

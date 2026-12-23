@@ -503,6 +503,19 @@ class AppUpdateViewModelTest {
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse = error("unused")
 
+        override suspend fun updateBundle(
+            serverUrl: String,
+            deviceId: String,
+            bundleId: String,
+            title: String,
+            memo: String,
+            tags: List<String>,
+            keepFileIds: List<String>,
+            newFiles: List<UploadFileDraft>,
+            sourceReader: UploadSourceReader,
+            onProgress: (TransferProgress) -> Unit,
+        ): UploadBundleResponse = error("unused")
+
         override suspend fun setBundleBookmark(
             serverUrl: String,
             deviceId: String,

@@ -11,7 +11,7 @@ export interface FilePickerHandle {
 
 interface FilePickerProps {
   ref: Ref<FilePickerHandle>;
-  testIdPrefix: 'upload-' | 'direct-';
+  testIdPrefix: 'upload-' | 'direct-' | 'edit-';
   disabled: boolean;
   onFiles: (files: (File | DesktopFile)[]) => void;
 }

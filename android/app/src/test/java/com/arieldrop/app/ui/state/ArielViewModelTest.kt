@@ -1994,7 +1994,318 @@ class ArielViewModelTest {
         assertEquals(listOf("loaded-after-approve"), vm.state.value.bundles.map { it.id })
     }
 
+    // Bundle edit
+
+    private fun editable(bookmarked: Boolean = false) = bundle("b1").copy(
+        title = "여행",
+        memo = "바다",
+        tags = listOf("사진"),
+        totalSize = 300L,
+        fileCount = 2,
+        bookmarked = bookmarked,
+        files = listOf(
+            file("f2", "두 번째.png").copy(size = 200L, sortOrder = 1),
+            file("f1", "첫 번째.png").copy(size = 100L, sortOrder = 0),
+        ),
+    )
+
+    private fun newFile(name: String, size: Long) =
+        UploadFileDraft("content://new/$name", name, "application/octet-stream", size)
+
+    /** Opens the edit screen of the bundle `b1`, listed between two others. */
+    private fun TestScope.editVm(
+        storage: StorageStatsDto = stats(used = 500, max = 1_000, bundles = 3),
+        bookmarked: Boolean = false,
+    ): ArielViewModel {
+        backend.storage = storage
+        backend.bundles = listOf(bundle("newest"), editable(bookmarked), bundle("oldest"))
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenBundleEdit(vm.state.value.bundles.first { it.id == "b1" }))
+        return vm
+    }
+
+    @Test
+    fun openingAnEditCopiesTheBundleAndLeavesTheUploadAlone() = vmTest {
+        backend.bundles = listOf(editable())
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.TitleChanged("업로드 제목"))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+
+        vm.onIntent(ArielIntent.OpenBundleEdit(editable()))
+        val edit = vm.state.value.bundleEdit
+        assertEquals(ScreenRoute.BUNDLE_EDIT, vm.state.value.route)
+        assertEquals("고칠 내용 정리되면 저장 눌러요. 바로 반영해 둘게요.", vm.state.value.dialogue.text)
+        assertEquals("b1", edit.bundleId)
+        assertEquals(300L, edit.originalTotalBytes)
+        assertEquals(listOf("f1", "f2"), edit.existingFiles.map { it.id })
+        assertEquals("여행", edit.titleInput)
+        assertEquals("바다", edit.memoInput)
+        assertEquals(listOf("사진"), edit.tags)
+
+        vm.onIntent(ArielIntent.EditTitleChanged("바꾼 제목"))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(2), draft(2))))
+        assertEquals(listOf(draft(2)), vm.state.value.bundleEdit.newFiles)
+        assertEquals(listOf(draft(1)), vm.state.value.uploadFiles)
+        assertEquals("업로드 제목", vm.state.value.titleInput)
+    }
+
+    @Test
+    fun editFilesAreMarkedRestoredAddedAndCleared() = vmTest {
+        val vm = editVm()
+        fun edit() = vm.state.value.bundleEdit
+
+        vm.onIntent(ArielIntent.ToggleExistingFileDelete("f1"))
+        vm.onIntent(ArielIntent.ToggleExistingFileDelete("unknown"))
+        assertEquals(setOf("f1"), edit().markedForDeleteIds)
+        assertEquals(1, edit().activeFileCount)
+        assertEquals(1, edit().removedCount)
+        assertEquals(200L, edit().finalKnownBytes)
+        vm.onIntent(ArielIntent.ToggleExistingFileDelete("f1"))
+        assertEquals(0, edit().removedCount)
+
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("a", 50L), newFile("b", -1L))))
+        assertEquals(4, edit().activeFileCount)
+        assertEquals(350L, edit().finalKnownBytes)
+        vm.onIntent(ArielIntent.RemoveNewEditFile("content://new/b"))
+        assertEquals(listOf("content://new/a"), edit().newFiles.map { it.uriString })
+
+        vm.onIntent(ArielIntent.ClearEditFiles)
+        assertTrue(edit().newFiles.isEmpty())
+        assertEquals(0, edit().activeFileCount)
+        assertEquals(2, edit().removedCount)
+        assertFalse(vm.state.value.canSaveBundleEdit)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        advanceUntilIdle()
+        assertTrue(backend.updateRequests.isEmpty())
+
+        vm.onIntent(ArielIntent.RestoreAllEditFiles)
+        assertEquals(2, edit().activeFileCount)
+        assertTrue(vm.state.value.canSaveBundleEdit)
+    }
+
+    @Test
+    fun savingAnEditSendsEveryFieldAndReplacesTheBundleInPlace() = vmTest {
+        val vm = editVm()
+        backend.updateStorage = stats(used = 420, max = 1_000, bundles = 3)
+        vm.onIntent(ArielIntent.EditTitleChanged("  새 제목 "))
+        vm.onIntent(ArielIntent.EditMemoChanged("   "))
+        vm.onIntent(ArielIntent.RemoveEditTag("사진"))
+        // Left in the field without adding it.
+        vm.onIntent(ArielIntent.EditTagInputChanged(" #여름   바다 "))
+        vm.onIntent(ArielIntent.ToggleExistingFileDelete("f1"))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("a", 20L))))
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        runCurrent()
+
+        assertEquals(
+            listOf(UpdateRequest("b1", "새 제목", "", listOf("여름 바다"), listOf("f2"), listOf("content://new/a"))),
+            backend.updateRequests,
+        )
+        val state = vm.state.value
+        assertEquals(ScreenRoute.DOWNLOAD, state.route)
+        assertEquals(BundleEditUiState(), state.bundleEdit)
+        assertEquals(listOf("newest", "b1", "oldest"), state.bundles.map { it.id })
+        assertEquals("새 제목", state.bundles[1].title)
+        assertEquals(420L, state.storage?.usedBytes)
+        assertEquals("수정한 내용 반영해 뒀어요. 확인해 봐요.", state.dialogue.text)
+
+        advanceUntilIdle()
+        assertDialogue(vm, DialogueAction.ENTER_DOWNLOAD)
+    }
+
+    @Test
+    fun refusedEditTagStopsTheSave() = vmTest {
+        val vm = editVm()
+        vm.onIntent(ArielIntent.EditTagInputChanged("사진,바다,산"))
+        assertEquals(listOf("사진", "바다"), vm.state.value.bundleEdit.tags)
+        assertEquals("산", vm.state.value.bundleEdit.tagInput)
+        vm.onIntent(ArielIntent.CommitEditTagInput)
+        assertEquals(listOf("사진", "바다", "산"), vm.state.value.bundleEdit.tags)
+
+        vm.onIntent(ArielIntent.EditTagInputChanged("a".repeat(51)))
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        advanceUntilIdle()
+        assertEquals("태그는 50자까지 입력할 수 있습니다", vm.state.value.bundleEdit.tagError)
+        assertTrue(backend.updateRequests.isEmpty())
+    }
+
+    @Test
+    fun editThatNeedsRoomAsksFirstAndDropsEvictedBundles() = vmTest {
+        val vm = editVm(stats(used = 900, max = 1_000, bundles = 3))
+        // The old size of the edited bundle is free again, so 100 more bytes still fit.
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("fits", 100L))))
+        assertFalse(vm.state.value.editNeedsFifoEviction)
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("more", 1L))))
+        assertTrue(vm.state.value.editNeedsFifoEviction)
+
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        assertTrue(vm.state.value.bundleEdit.confirmingFifoSave)
+        vm.onIntent(ArielIntent.CancelFifoBundleEdit)
+        assertFalse(vm.state.value.bundleEdit.confirmingFifoSave)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("another", 1L))))
+        assertFalse("Other files void the answer", vm.state.value.bundleEdit.confirmingFifoSave)
+        advanceUntilIdle()
+        assertTrue(backend.updateRequests.isEmpty())
+
+        backend.updateEvicted = listOf("oldest")
+        backend.updateStorage = stats(used = 990, max = 1_000, bundles = 2)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+        runCurrent()
+        assertEquals(1, backend.updateRequests.size)
+        assertEquals(listOf("newest", "b1"), vm.state.value.bundles.map { it.id })
+        assertEquals(2, vm.state.value.bundleTotal)
+        assertEquals("수정한 내용 반영해 뒀어요. 오래된 묶음 1개를 정리했어요.", vm.state.value.dialogue.text)
+    }
+
+    @Test
+    fun editIsBlockedByOtherBookmarksAndByItsOwnSize() = vmTest {
+        val vm = editVm(stats(used = 900, max = 1_000, bundles = 3).copy(bookmarkedBytes = 600))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("a", 100L))))
+        assertFalse(vm.state.value.isEditBlockedByBookmarks)
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("b", 1L))))
+        assertTrue(vm.state.value.isEditBlockedByBookmarkCapacity)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("huge", 700L))))
+        assertFalse(vm.state.value.isEditBlockedByBookmarks)
+        assertTrue(vm.state.value.editExceedsMaxStorage)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.bundleEdit.confirmingFifoSave)
+        assertTrue(backend.updateRequests.isEmpty())
+    }
+
+    @Test
+    fun bookmarkedBundleDoesNotBlockItsOwnEdit() = vmTest {
+        val vm = editVm(stats(used = 1_000, max = 1_000, bundles = 3).copy(bookmarkedBytes = 1_000), bookmarked = true)
+        assertFalse(vm.state.value.isEditBlockedByBookmarks)
+        assertTrue(vm.state.value.canSaveBundleEdit)
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("a", 1L))))
+        assertTrue(vm.state.value.isEditBlockedByBookmarks)
+
+        // Making room inside the bundle itself is enough.
+        vm.onIntent(ArielIntent.ToggleExistingFileDelete("f1"))
+        assertFalse(vm.state.value.isEditBlockedByBookmarks)
+        assertFalse(vm.state.value.editNeedsFifoEviction)
+    }
+
+    @Test
+    fun bookmarkThatIsStillBeingSetCountsForTheOpenEdit() = vmTest {
+        backend.bundles = listOf(editable())
+        val vm = approvedVm()
+        val gate = CompletableDeferred<Unit>()
+        backend.bookmarkGate = gate
+        vm.onIntent(ArielIntent.ToggleBundleBookmark("b1"))
+        runCurrent()
+        vm.onIntent(ArielIntent.OpenBundleEdit(vm.state.value.bundles.single()))
+        assertFalse(vm.state.value.bundleEdit.originalBookmarked)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.bundleEdit.originalBookmarked)
+    }
+
+    @Test
+    fun cancellingAnEditKeepsTheDownloadFilters() = vmTest {
+        backend.bundles = listOf(editable(bookmarked = true))
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.SearchCategoryChanged(BundleSearchCategory.TITLE))
+        vm.onIntent(ArielIntent.SearchQueryChanged("여행"))
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.onIntent(ArielIntent.OpenBundleEdit(editable(bookmarked = true)))
+        vm.onIntent(ArielIntent.EditTitleChanged("버릴 제목"))
+        vm.onIntent(ArielIntent.CancelBundleEdit)
+
+        val state = vm.state.value
+        assertEquals(ScreenRoute.DOWNLOAD, state.route)
+        assertEquals("여행", state.searchQuery)
+        assertEquals(BundleSearchCategory.TITLE, state.searchCategory)
+        assertTrue(state.bookmarkOnly)
+        assertEquals(BundleEditUiState(), state.bundleEdit)
+        assertEquals("여행", state.bundles.single().title)
+        assertDialogue(vm, DialogueAction.ENTER_DOWNLOAD)
+    }
+
+    @Test
+    fun runningSaveFixesTheEditAndCanBeCancelled() = vmTest {
+        val vm = editVm()
+        backend.updateGate = CompletableDeferred()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("a", 20L))))
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        runCurrent()
+        assertTrue(vm.state.value.bundleEdit.isSaving)
+        assertEquals(TransferProgress("저장 중간", 512, 1024), vm.state.value.bundleEdit.saveProgress)
+
+        vm.onIntent(ArielIntent.EditTitleChanged("늦은 제목"))
+        vm.onIntent(ArielIntent.ClearEditFiles)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        vm.onIntent(ArielIntent.PickFiles)
+        runCurrent()
+        assertEquals("여행", vm.state.value.bundleEdit.titleInput)
+        assertEquals(3, vm.state.value.bundleEdit.activeFileCount)
+        assertEquals(1, backend.updateRequests.size)
+        assertNull(withTimeoutOrNull(100) { vm.effects.first() })
+
+        vm.onIntent(ArielIntent.CancelActiveBundleEditSave)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.BUNDLE_EDIT, vm.state.value.route)
+        assertFalse(vm.state.value.bundleEdit.isSaving)
+        assertNull(vm.state.value.bundleEdit.saveProgress)
+        assertEquals(3, vm.state.value.bundleEdit.activeFileCount)
+        assertEquals("여행", vm.state.value.bundles.first { it.id == "b1" }.title)
+    }
+
+    @Test
+    fun failedSaveKeepsTheEditAndExplainsWhy() = vmTest {
+        val vm = editVm()
+        vm.onIntent(ArielIntent.EditTitleChanged("새 제목"))
+        for ((error, message) in listOf(
+            ArielApiException(413, "BOOKMARK_STORAGE_FULL", "full") to
+                "북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다",
+            ArielApiException(400, "INVALID_KEEP_FILES", "keep") to
+                "파일 목록이 서버와 다릅니다. 새로고침한 뒤 다시 수정해 주세요",
+            IOException("reset") to "네트워크 오류가 발생했습니다",
+        )) {
+            backend.updateError = error
+            vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+            advanceUntilIdle()
+            assertEquals(ScreenRoute.BUNDLE_EDIT, vm.state.value.route)
+            assertEquals(message, vm.state.value.bundleEdit.errorMessage)
+            assertEquals("새 제목", vm.state.value.bundleEdit.titleInput)
+            assertFalse(vm.state.value.bundleEdit.isSaving)
+        }
+    }
+
+    @Test
+    fun revokedDuringSaveDropsTheEdit() = vmTest {
+        val vm = editVm()
+        backend.updateError = ArielApiException(403, "DEVICE_REVOKED", "revoked")
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.CONNECTION, vm.state.value.route)
+        assertEquals(BundleEditUiState(), vm.state.value.bundleEdit)
+    }
+
     // Fixtures and fakes
+
+    private data class UpdateRequest(
+        val bundleId: String,
+        val title: String,
+        val memo: String,
+        val tags: List<String>,
+        val keepFileIds: List<String>,
+        val newUris: List<String>,
+    )
 
     private fun registration(status: DeviceStatus) =
         StoredDeviceRegistration("device-1", "Pixel Test", "abcd1234", status)
@@ -2109,6 +2420,12 @@ class ArielViewModelTest {
         var lastUploadMemo: String? = null
         var lastUploadTags: List<String> = emptyList()
 
+        val updateRequests = mutableListOf<UpdateRequest>()
+        var updateError: Exception? = null
+        var updateGate: CompletableDeferred<Unit>? = null
+        var updateStorage = stats(used = 100, max = 1_000, bundles = 1)
+        var updateEvicted: List<String> = emptyList()
+
         val downloadedFileIds = mutableListOf<String>()
         var downloadError: Exception? = null
         val downloadErrorByUrl = mutableMapOf<String, Exception>()
@@ -2216,6 +2533,29 @@ class ArielViewModelTest {
             uploadGate?.await()
             uploadError?.let { throw it }
             return UploadBundleResponse(bundle("uploaded"), uploadEvicted, uploadStorage)
+        }
+
+        override suspend fun updateBundle(
+            serverUrl: String,
+            deviceId: String,
+            bundleId: String,
+            title: String,
+            memo: String,
+            tags: List<String>,
+            keepFileIds: List<String>,
+            newFiles: List<UploadFileDraft>,
+            sourceReader: UploadSourceReader,
+            onProgress: (TransferProgress) -> Unit,
+        ): UploadBundleResponse {
+            updateRequests += UpdateRequest(bundleId, title, memo, tags, keepFileIds, newFiles.map { it.uriString })
+            onProgress(TransferProgress("저장 중간", 512, 1024))
+            updateGate?.await()
+            updateError?.let { throw it }
+            return UploadBundleResponse(
+                bundle = bundle(bundleId).copy(title = title, memo = memo, tags = tags),
+                evictedBundleIds = updateEvicted,
+                storage = updateStorage,
+            )
         }
 
         override suspend fun deleteBundle(

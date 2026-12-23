@@ -225,7 +225,7 @@ describe('Tags on upload', () => {
       [[many.slice(0, 11).join(','), many.slice(11).join(',')], 'TOO_MANY_TAGS'],
       [['["a"'], 'INVALID_TAGS'],
       [['["a", 1]'], 'INVALID_TAGS'],
-      [['x'.repeat(64 * 1024 + 1)], 'INVALID_TAGS'],
+      [['x'.repeat(1024 * 1024 + 1)], 'INVALID_TAGS'],
     ];
     for (const [tags, code] of cases) {
       const res = await tryUpload(ctx, { tags });

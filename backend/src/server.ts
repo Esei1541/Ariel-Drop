@@ -138,7 +138,7 @@ function multipartOptions(config: AppConfig) {
       // @fastify/multipart defaults this to 1000, which would cap the file count.
       parts: Infinity,
       fields: 100,
-      fieldSize: 64 * 1024,
+      fieldSize: 1024 * 1024,
     },
   };
 }

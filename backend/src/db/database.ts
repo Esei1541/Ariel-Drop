@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_MAX_PENDING_DEVICES } from '../config.js';
-import { AppError, ForbiddenError, PayloadTooLargeError } from '../errors.js';
+import {
+  AppError,
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+  PayloadTooLargeError,
+} from '../errors.js';
 import type {
   BundleRecord,
   BundleWithFiles,
@@ -452,6 +458,145 @@ export class ArielDatabase {
       }
 
       return { bundle, evicted };
+    });
+  }
+
+  /**
+   * Splits the files of a bundle into the ones an edit keeps, in the order of keepFileIds, and
+   * the ones it removes. keepFileIds must not repeat an id.
+   */
+  splitBundleFiles(
+    bundleId: string,
+    keepFileIds: readonly string[],
+  ): { bundle: BundleWithFiles; keptFiles: FileRecord[]; removedFiles: FileRecord[] } {
+    const bundle = this.getBundleById(bundleId);
+    if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    const byId = new Map(bundle.files.map((file) => [file.id, file]));
+    const keptFiles = keepFileIds.map((id) => {
+      const file = byId.get(id);
+      if (!file) {
+        throw new BadRequestError('INVALID_KEEP_FILES', 'keepFileIds has a file not in this bundle');
+      }
+      return file;
+    });
+    const keep = new Set(keepFileIds);
+    return { bundle, keptFiles, removedFiles: bundle.files.filter((file) => !keep.has(file.id)) };
+  }
+
+  /** An edited bundle has to fit by itself and beside every other bookmarked bundle. */
+  assertBundleEditFits(
+    existing: BundleRecord,
+    finalTotalSize: number,
+    maxStorageBytes: number,
+  ): void {
+    if (finalTotalSize > maxStorageBytes) {
+      throw new PayloadTooLargeError(
+        'BUNDLE_EXCEEDS_MAX_STORAGE',
+        `Bundle size exceeds the maximum storage capacity of ${maxStorageBytes} bytes`,
+        { maxBytes: maxStorageBytes },
+      );
+    }
+    const bookmarkedBytes = this.getBookmarkedStorageBytes();
+    const otherBookmarkedBytes = bookmarkedBytes - (existing.bookmarked ? existing.totalSize : 0);
+    if (otherBookmarkedBytes + finalTotalSize > maxStorageBytes) {
+      throw new PayloadTooLargeError(
+        'BOOKMARK_STORAGE_FULL',
+        'Bookmarked bundles fill storage capacity; unbookmark or delete bundles to free space',
+        { maxBytes: maxStorageBytes, bookmarkedBytes, requiredBytes: finalTotalSize },
+      );
+    }
+  }
+
+  /**
+   * Atomically verifies device approval (if edited by a device), rewrites the metadata, tags and
+   * files of a bundle, and evicts the oldest other bundles without a bookmark FIFO if total size
+   * exceeds maxStorageBytes. The id, creation time, uploader and bookmark stay as they are.
+   */
+  updateBundleAndEvictFifo(input: {
+    bundleId: string;
+    title: string | null;
+    memo: string | null;
+    tags: readonly string[];
+    keepFileIds: readonly string[];
+    /** Appended after the kept files in this order; their sortOrder is assigned here. */
+    newFiles: FileRecord[];
+    maxStorageBytes: number;
+    requireApprovedDeviceId: string | null;
+  }): { bundle: BundleWithFiles; removedFiles: FileRecord[]; evicted: DeletedBundleKeys[] } {
+    return this.withTransaction(() => {
+      if (input.requireApprovedDeviceId !== null) {
+        const device = this.getDeviceById(input.requireApprovedDeviceId);
+        if (!device || device.status !== 'APPROVED') {
+          throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
+        }
+      }
+
+      const { bundleId, newFiles } = input;
+      const { bundle: existing, keptFiles, removedFiles } = this.splitBundleFiles(
+        bundleId,
+        input.keepFileIds,
+      );
+      const fileCount = keptFiles.length + newFiles.length;
+      if (fileCount === 0) {
+        throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
+      }
+      const totalSize = [...keptFiles, ...newFiles].reduce((sum, file) => sum + file.size, 0);
+      this.assertBundleEditFits(existing, totalSize, input.maxStorageBytes);
+
+      this.db
+        .prepare(
+          'UPDATE bundles SET title = ?, memo = ?, total_size = ?, file_count = ? WHERE id = ?',
+        )
+        .run(input.title, input.memo, totalSize, fileCount, bundleId);
+
+      this.db.prepare('DELETE FROM bundle_tags WHERE bundle_id = ?').run(bundleId);
+      const insertTag = this.db.prepare(
+        'INSERT INTO bundle_tags (bundle_id, tag, sort_order) VALUES (?, ?, ?)',
+      );
+      input.tags.forEach((tag, index) => insertTag.run(bundleId, tag, index));
+
+      const deleteFile = this.db.prepare('DELETE FROM files WHERE id = ?');
+      for (const file of removedFiles) deleteFile.run(file.id);
+      const moveKeptFile = this.db.prepare('UPDATE files SET sort_order = ? WHERE id = ?');
+      keptFiles.forEach((file, index) => moveKeptFile.run(index, file.id));
+      const insertFile = this.db.prepare(
+        `INSERT INTO files
+           (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
+            thumb_key, width, height, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      newFiles.forEach((file, index) => {
+        insertFile.run(
+          file.id,
+          bundleId,
+          file.originalName,
+          file.mimeType,
+          file.size,
+          file.sha256,
+          file.storageKey,
+          file.thumbKey,
+          file.width,
+          file.height,
+          keptFiles.length + index,
+          file.createdAt,
+        );
+      });
+
+      const evicted: DeletedBundleKeys[] = [];
+      const currentTotal = this.getTotalStorageBytes();
+      if (currentTotal > input.maxStorageBytes) {
+        let freed = 0;
+        for (const candidate of this.listOldestBundlesExcept(bundleId)) {
+          if (currentTotal - freed <= input.maxStorageBytes) break;
+          const deleted = this.deleteBundleUnsafe(candidate.id);
+          if (deleted) {
+            evicted.push(deleted);
+            freed += candidate.totalSize;
+          }
+        }
+      }
+
+      return { bundle: this.getBundleById(bundleId)!, removedFiles, evicted };
     });
   }
 

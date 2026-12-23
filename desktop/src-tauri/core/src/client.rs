@@ -152,8 +152,9 @@ impl Session {
     }
 
     /// Sends text fields, then the files straight from disk.
-    pub async fn upload(
+    pub async fn upload_with_method(
         &self,
+        method: Method,
         path: &str,
         fields: &[(&'static str, String)],
         files: &[UploadFile],
@@ -174,7 +175,7 @@ impl Session {
                 .map_err(|_| ArielError::local("INVALID_FILE", "선택한 파일을 읽을 수 없습니다"))?;
             form = form.part("files", part);
         }
-        let request = self.signed(&self.api.upload, Method::POST, path, UNSIGNED_PAYLOAD)?.multipart(form);
+        let request = self.signed(&self.api.upload, method, path, UNSIGNED_PAYLOAD)?.multipart(form);
         match request.send().await {
             Ok(response) => read_json(response).await,
             Err(_) if meter.source_failed() => {

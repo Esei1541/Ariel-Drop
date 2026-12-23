@@ -340,9 +340,28 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await until('the whole list', async () => (await shownTitles()).includes('스모크 둘'));
   await click('[data-testid=bookmark-filter-btn]');
   await until('the bookmarks', async () => (await shownTitles()).join() === '스모크 하나');
+
+  // Edit the bookmarked bundle while bookmarkOnly filter is active: mark old file, add new file, update metadata
+  await click('[data-testid^=bundle-edit-btn-]');
+  await until('the edit screen', async () => (await text()).includes('수정하기'));
+  await click('[data-testid^=edit-remove-existing-btn-]');
+  await until('marked for delete', async () => (await text()).includes('1개 삭제 예정'));
+  const extraFile = path.join(WORK, '추가된 파일.txt');
+  fs.writeFileSync(extraFile, 'edited content');
+  await command('smoke_drop', { paths: [extraFile] });
+  await until('the new badge', () => inPage(`return document.querySelectorAll('.file-badge-new').length === 1`));
+  await typeInto('[data-testid=edit-title-input]', '스모크 수정본');
+  await typeInto('[data-testid=edit-tag-input]', '수정태그');
+  await click('[data-testid=edit-submit-btn]');
+  await until('the edited bundle in filtered list', async () => (await shownTitles()).join() === '스모크 수정본');
+  const editedOnServer = (await bundles()).find((item) => item.title === '스모크 수정본');
+  assert.ok(editedOnServer);
+  assert.ok(editedOnServer.tags.includes('수정태그'));
+  assert.deepEqual(editedOnServer.files.map((f) => f.originalName), ['추가된 파일.txt']);
+
   await click('[data-testid=bookmark-filter-btn]');
   await typeInto('[data-testid=download-search-input]', '#스모크');
-  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 수정본');
 
   await click('[data-testid=bulk-delete-mode-btn]');
   await click('[data-testid=select-all-btn]');

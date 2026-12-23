@@ -21,6 +21,7 @@ enum class ScreenRoute {
     SETTINGS,
     UPLOAD,
     DOWNLOAD,
+    BUNDLE_EDIT,
     DIRECT_TRANSFER,
     DIRECT_RECEIVE,
 }
@@ -64,6 +65,45 @@ data class DirectReceiveUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
+
+/** Everything typed and picked on the edit screen. The upload screen keeps its own values. */
+data class BundleEditUiState(
+    val bundleId: String = "",
+    val originalTotalBytes: Long = 0L,
+    val originalBookmarked: Boolean = false,
+    val existingFiles: List<FileDto> = emptyList(),
+    val markedForDeleteIds: Set<String> = emptySet(),
+    val newFiles: List<UploadFileDraft> = emptyList(),
+    val titleInput: String = "",
+    val memoInput: String = "",
+    val tags: List<String> = emptyList(),
+    val tagInput: String = "",
+    val tagError: String? = null,
+    val isSaving: Boolean = false,
+    val saveProgress: TransferProgress? = null,
+    val confirmingFifoSave: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    /** Stored files that stay in the bundle. */
+    val activeExistingFiles: List<FileDto>
+        get() = existingFiles.filterNot { it.id in markedForDeleteIds }
+
+    val activeFileCount: Int
+        get() = activeExistingFiles.size + newFiles.size
+
+    val removedCount: Int
+        get() = existingFiles.count { it.id in markedForDeleteIds }
+
+    val keptExistingBytes: Long
+        get() = activeExistingFiles.sumOf { it.size }
+
+    /** Sum of the new files whose size is known. */
+    val newFilesKnownBytes: Long
+        get() = newFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
+
+    val finalKnownBytes: Long
+        get() = keptExistingBytes + newFilesKnownBytes
+}
 
 data class ActiveDownload(
     val token: Long,
@@ -139,6 +179,7 @@ data class ArielUiState(
     val directTransfer: DirectTransferUiState = DirectTransferUiState(),
     val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
     val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
+    val bundleEdit: BundleEditUiState = BundleEditUiState(),
 ) {
     /** True until a build without a default server address has registered with one. */
     val needsServerAddress: Boolean
@@ -164,6 +205,45 @@ data class ArielUiState(
     /** Nothing can be uploaded for one of the two reasons above. */
     val isBlockedByBookmarks: Boolean
         get() = isBookmarkStorageFull || isBlockedByBookmarkCapacity
+
+    /** Bookmarked bytes of the other bundles: the edited one is replaced, so its old size does not count. */
+    private val bookmarkedBytesBesideEdit: Long
+        get() = (storage?.bookmarkedBytes ?: 0L) -
+            (if (bundleEdit.originalBookmarked) bundleEdit.originalTotalBytes else 0L)
+
+    /** The other bookmarked bundles alone fill the storage. */
+    val isEditBookmarkStorageFull: Boolean
+        get() = storage != null && storage.maxBytes > 0L && bookmarkedBytesBesideEdit >= storage.maxBytes
+
+    /** The edited bundle would fit into an empty storage, but not beside the other bookmarked bundles. */
+    val isEditBlockedByBookmarkCapacity: Boolean
+        get() = !isEditBookmarkStorageFull &&
+            storage != null &&
+            storage.maxBytes > 0L &&
+            bundleEdit.finalKnownBytes in 1L..storage.maxBytes &&
+            bookmarkedBytesBesideEdit + bundleEdit.finalKnownBytes > storage.maxBytes
+
+    /** The edit cannot be saved for one of the two reasons above. */
+    val isEditBlockedByBookmarks: Boolean
+        get() = isEditBookmarkStorageFull || isEditBlockedByBookmarkCapacity
+
+    val editExceedsMaxStorage: Boolean
+        get() = !isEditBookmarkStorageFull &&
+            storage != null &&
+            storage.maxBytes > 0L &&
+            bundleEdit.finalKnownBytes > storage.maxBytes
+
+    /** Saving makes the server delete the oldest bundles without a bookmark. */
+    val editNeedsFifoEviction: Boolean
+        get() = storage != null &&
+            storage.maxBytes > 0L &&
+            storage.usedBytes - bundleEdit.originalTotalBytes + bundleEdit.finalKnownBytes > storage.maxBytes
+
+    val canSaveBundleEdit: Boolean
+        get() = !bundleEdit.isSaving &&
+            bundleEdit.activeFileCount > 0 &&
+            !editExceedsMaxStorage &&
+            !isEditBlockedByBookmarks
 
     /** The number on the download badge: every stored bundle, whatever is filtered. */
     val totalBundleCount: Int
@@ -290,6 +370,22 @@ sealed interface ArielIntent {
     data class ToggleBundleSelection(val bundleId: String) : ArielIntent
     data object ToggleSelectAllVisible : ArielIntent
     data object ConfirmBatchDelete : ArielIntent
+
+    data class OpenBundleEdit(val bundle: BundleDto) : ArielIntent
+    data object CancelBundleEdit : ArielIntent
+    data class EditTitleChanged(val value: String) : ArielIntent
+    data class EditMemoChanged(val value: String) : ArielIntent
+    data class EditTagInputChanged(val value: String) : ArielIntent
+    data object CommitEditTagInput : ArielIntent
+    data class RemoveEditTag(val tag: String) : ArielIntent
+    data class ToggleExistingFileDelete(val fileId: String) : ArielIntent
+    data class RemoveNewEditFile(val uriString: String) : ArielIntent
+    data object ClearEditFiles : ArielIntent
+    data object RestoreAllEditFiles : ArielIntent
+    data object RequestSaveBundleEdit : ArielIntent
+    data object CancelFifoBundleEdit : ArielIntent
+    data object ConfirmFifoBundleEdit : ArielIntent
+    data object CancelActiveBundleEditSave : ArielIntent
 
     data object CheckForAppUpdate : ArielIntent
     data object StartAppUpdate : ArielIntent

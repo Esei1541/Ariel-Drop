@@ -44,6 +44,7 @@ interface BundleCardProps {
   downloads: DesktopDownload[];
   /** Set while bundles are picked for deletion. The whole card then only toggles its pick. */
   picking: { selected: boolean; disabled: boolean; onToggle: () => void } | null;
+  onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
   onAnnounceStatus?: (text: string, expr?: ArielExpression) => void;
@@ -53,6 +54,7 @@ function BundleCard({
   bundle,
   downloads,
   picking,
+  onEditBundle,
   onBundleUpdated,
   onTriggerDialogue,
   onAnnounceStatus,
@@ -187,18 +189,30 @@ function BundleCard({
               </span>
             )
           ) : (
-            <button
-              type="button"
-              className={`icon-btn-frameless bookmark-btn ${bundle.bookmarked ? 'on' : ''}`}
-              data-testid={`bundle-bookmark-btn-${bundle.id}`}
-              aria-label="북마크"
-              aria-pressed={bundle.bookmarked}
-              title={bundle.bookmarked ? '북마크 해제' : '북마크'}
-              disabled={bookmarking}
-              onClick={() => void toggleBookmark()}
-            >
-              <Icon name={bundle.bookmarked ? 'bookmarkFilled' : 'bookmark'} size={17} />
-            </button>
+            <span className="bundle-corner-actions">
+              <button
+                type="button"
+                className="icon-btn-frameless edit-btn"
+                data-testid={`bundle-edit-btn-${bundle.id}`}
+                aria-label="묶음 수정"
+                title="수정"
+                onClick={() => onEditBundle?.(bundle)}
+              >
+                <Icon name="pencil" size={16} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn-frameless bookmark-btn ${bundle.bookmarked ? 'on' : ''}`}
+                data-testid={`bundle-bookmark-btn-${bundle.id}`}
+                aria-label="북마크"
+                aria-pressed={bundle.bookmarked}
+                title={bundle.bookmarked ? '북마크 해제' : '북마크'}
+                disabled={bookmarking}
+                onClick={() => void toggleBookmark()}
+              >
+                <Icon name={bundle.bookmarked ? 'bookmarkFilled' : 'bookmark'} size={17} />
+              </button>
+            </span>
           )}
         </div>
 
@@ -338,16 +352,19 @@ export function DownloadPanel({
   onAnnounceStatus,
   onRefresh,
   onLoadMore,
+  query: controlledQuery,
   onQueryChange,
   resultQuery,
   tagCounts,
+  onEditBundle,
   onBundleUpdated,
   onBundlesDeleted,
   notice,
   downloads = [],
 }: DownloadPanelProps) {
   const isMobile = useIsMobileViewport();
-  const [query, setQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const [localQuery, setLocalQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const query = controlledQuery ?? localQuery;
   const [deleteMode, setDeleteMode] = useState(false);
   /** Picked bundles with their bookmark. They stay picked while another search hides them. */
   const [selectedMap, setSelectedMap] = useState(NOTHING_SELECTED);
@@ -375,7 +392,7 @@ export function DownloadPanel({
 
   const changeQuery = (changes: Partial<BundleQuery>) => {
     const next = { ...query, ...changes };
-    setQuery(next);
+    if (controlledQuery === undefined) setLocalQuery(next);
     onQueryChange?.(next);
   };
 
@@ -611,6 +628,7 @@ export function DownloadPanel({
                 }
               : null
           }
+          onEditBundle={onEditBundle}
           onBundleUpdated={onBundleUpdated}
           onTriggerDialogue={onTriggerDialogue}
           onAnnounceStatus={onAnnounceStatus}

@@ -2100,7 +2100,8 @@
 }
 
 .screen-pc .tag-chip {
-  font-size: calc(12px * var(--pc-scale));
+  padding: calc(3px * var(--pc-scale)) calc(9px * var(--pc-scale));
+  font-size: calc(11.5px * var(--pc-scale));
 }
 
 .bundle-tags {
@@ -2127,10 +2128,17 @@
   margin-top: 8px;
 }
 
+.upload-tag-list .tag-chip {
+  padding: 3px 5px 3px 10px;
+}
+
+.screen-pc .upload-tag-list .tag-chip {
+  padding: calc(3px * var(--pc-scale)) calc(5px * var(--pc-scale)) calc(3px * var(--pc-scale)) calc(10px * var(--pc-scale));
+}
+
 .tag-remove {
   width: 18px;
   height: 18px;
-  margin-right: -5px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -2141,6 +2149,16 @@
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
+}
+
+.screen-pc .tag-remove {
+  width: calc(18px * var(--pc-scale));
+  height: calc(18px * var(--pc-scale));
+}
+
+.screen-pc .tag-remove svg {
+  width: calc(11px * var(--pc-scale));
+  height: calc(11px * var(--pc-scale));
 }
 
 .tag-remove:hover {
@@ -3250,4 +3268,157 @@
 .lightbox-bottom .progress-row,
 .lightbox-bottom .dl-failed {
   font-size: calc(12.5px * var(--pc-scale));
+}
+
+/* Bundle edit: badges, marked-for-delete card overlay, corner actions and restore controls */
+.meta-removed-note {
+  color: var(--rose);
+  font-weight: 700;
+}
+
+.restore-all-link {
+  border: none;
+  background: none;
+  color: var(--gold-deep);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.restore-circle {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  position: relative;
+  z-index: 5;
+  background: linear-gradient(180deg, #fffefb 0%, #fbf0da 100%);
+  border: 1px solid var(--gold-soft);
+  color: var(--gold-deep);
+}
+
+.file-badge-new {
+  flex-shrink: 0;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #dbaa47 0%, #9e6d17 100%);
+  color: #fffdf8;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.1;
+  box-shadow: 0 2px 6px rgba(158, 109, 23, 0.28);
+  pointer-events: none;
+}
+
+.file-block.photo .file-badge-new {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 4;
+}
+
+.doc-top-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.file-block.marked-delete {
+  border-color: rgba(200, 62, 93, 0.5);
+  border-style: dashed;
+}
+
+.file-block.marked-delete::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(200, 62, 93, 0.16) 0,
+    rgba(200, 62, 93, 0.16) 6px,
+    rgba(255, 250, 245, 0.04) 6px,
+    rgba(255, 250, 245, 0.04) 14px
+  );
+}
+
+.file-block.marked-delete img,
+.file-block.marked-delete .doc-top,
+.file-block.marked-delete .doc-name,
+.file-block.marked-delete .doc-size {
+  opacity: 0.42;
+  filter: grayscale(0.55) blur(0.6px);
+}
+
+.file-block.marked-delete .photo-scrim .name,
+.file-block.marked-delete .doc-name {
+  text-decoration: line-through;
+}
+
+.lightbox-removed-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--rose);
+  color: #fffdf8;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.bundle-corner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.icon-btn-frameless.edit-btn {
+  width: 30px;
+  height: 30px;
+  color: #948590;
+}
+
+.icon-btn-frameless.edit-btn:hover {
+  color: var(--gold-deep);
+}
+
+.screen-pc .restore-circle {
+  width: calc(32px * var(--pc-scale));
+  height: calc(32px * var(--pc-scale));
+}
+
+.screen-pc .restore-circle svg {
+  width: calc(16px * var(--pc-scale));
+  height: calc(16px * var(--pc-scale));
+}
+
+.screen-pc .restore-all-link {
+  font-size: calc(13.5px * var(--pc-scale));
+}
+
+.screen-pc .file-badge-new {
+  font-size: calc(11.5px * var(--pc-scale));
+  padding: calc(4px * var(--pc-scale)) calc(9px * var(--pc-scale));
+}
+
+.screen-pc .file-block.photo .file-badge-new {
+  top: calc(10px * var(--pc-scale));
+  left: calc(10px * var(--pc-scale));
+}
+
+.screen-pc .doc-top-meta {
+  gap: calc(6px * var(--pc-scale));
 }

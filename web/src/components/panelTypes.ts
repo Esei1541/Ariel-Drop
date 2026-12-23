@@ -7,7 +7,7 @@ import type { BundleQuery } from '../utils/bundleQuery';
 
 /** Screens only the desktop app has. */
 export type DesktopView = 'settings' | 'connection' | 'receive';
-export type ActiveView = 'lobby' | 'upload' | 'download' | 'devices' | 'direct' | DesktopView;
+export type ActiveView = 'lobby' | 'upload' | 'download' | 'edit' | 'devices' | 'direct' | DesktopView;
 
 export type DialogueEvent =
   | { kind: 'action'; action: WebDialogueAction }
@@ -32,6 +32,19 @@ export interface UploadPanelProps extends PanelCommonProps {
   }) => void;
 }
 
+export interface BundleEditPanelProps extends PanelCommonProps {
+  bundle: BundleDto;
+  storage: StorageStats | null;
+  notice?: ReactNode;
+  onDraftChange?: (hasDraft: boolean) => void;
+  onCancel: () => void;
+  onSaveComplete: (input: {
+    bundle: BundleDto;
+    evictedBundleIds: string[];
+    storage: StorageStats;
+  }) => void;
+}
+
 export interface DownloadPanelProps extends PanelCommonProps {
   /** Shown instead of the bundle list. */
   notice?: ReactNode;
@@ -47,12 +60,15 @@ export interface DownloadPanelProps extends PanelCommonProps {
   errorMessage: string | null;
   onRefresh: () => Promise<void>;
   onLoadMore: () => Promise<void>;
+  /** Controlled search query when preserved across screen transitions such as bundle edit. */
+  query?: BundleQuery;
   /** Has the server search. Without it the panel searches the bundles it was given. */
   onQueryChange?: (query: BundleQuery) => void;
   /** The search `bundles` answers, while a newer one may still be on its way. */
   resultQuery?: BundleQuery;
   /** Tags of the server for the suggestions. Without them the ones of `bundles` are counted. */
   tagCounts?: TagCountDto[] | null;
+  onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onBundlesDeleted: (bundleIds: string[], nextStorage: StorageStats) => void;
 }

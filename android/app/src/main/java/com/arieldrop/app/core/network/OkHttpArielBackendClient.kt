@@ -99,6 +99,18 @@ internal fun tagAndBookmarkErrorMessage(code: String): String? = when (code) {
     else -> null
 }
 
+/** 묶음 수정을 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
+internal fun bundleEditErrorMessage(code: String): String? = when (code) {
+    "BOOKMARK_STORAGE_FULL" -> "북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다"
+    "BUNDLE_EXCEEDS_MAX_STORAGE" -> "단일 묶음 상한을 초과했습니다 (413)"
+    "EMPTY_BUNDLE" -> "묶음에는 파일이 한 개 이상 있어야 합니다"
+    "INVALID_KEEP_FILES" -> "파일 목록이 서버와 다릅니다. 새로고침한 뒤 다시 수정해 주세요"
+    "BUNDLE_NOT_FOUND" -> "수정할 묶음을 찾을 수 없습니다 (404)"
+    "TITLE_TOO_LONG" -> "제목은 ${TITLE_MAX_LENGTH}자까지 입력할 수 있습니다"
+    "MEMO_TOO_LONG" -> "메모는 ${MEMO_MAX_LENGTH}자까지 입력할 수 있습니다"
+    else -> tagAndBookmarkErrorMessage(code)
+}
+
 internal class DestinationIOException(cause: IOException) : IOException(cause.message, cause)
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -133,7 +145,7 @@ internal class DeviceSigningInterceptor(
             request.method == "GET" || request.method == "HEAD" || body == null ->
                 RequestSigner.EMPTY_BODY_SHA256
 
-            request.method == "POST" &&
+            (request.method == "POST" || request.method == "PATCH") &&
                 tag.allowUnsignedMultipart &&
                 body.contentType().isMultipartFormData() ->
                 RequestSigner.UNSIGNED_PAYLOAD_MARKER
@@ -649,6 +661,74 @@ class OkHttpArielBackendClient(
         return requestJson(transferClient, request, UploadBundleResponse.serializer())
     }
 
+    override suspend fun updateBundle(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+        title: String,
+        memo: String,
+        tags: List<String>,
+        keepFileIds: List<String>,
+        newFiles: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit,
+    ): UploadBundleResponse {
+        val normalizedTitle = title.trim()
+        val normalizedMemo = memo.trim()
+        val refusal = when {
+            normalizedTitle.length > TITLE_MAX_LENGTH -> "TITLE_TOO_LONG"
+            normalizedMemo.length > MEMO_MAX_LENGTH -> "MEMO_TOO_LONG"
+            keepFileIds.isEmpty() && newFiles.isEmpty() -> "EMPTY_BUNDLE"
+            else -> null
+        }
+        if (refusal != null) {
+            throw ArielApiException(400, refusal, bundleEditErrorMessage(refusal).orEmpty())
+        }
+
+        val totalBytes = if (newFiles.all { it.sizeBytes >= 0L }) newFiles.sumOf { it.sizeBytes } else -1L
+        var transferred = 0L
+        val stringList = ListSerializer(String.serializer())
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply {
+                // 비운 값도 서버에 반영되도록 네 필드는 빈 값이어도 항상 보낸다.
+                addFormDataPart("title", normalizedTitle)
+                addFormDataPart("memo", normalizedMemo)
+                addFormDataPart("tags", apiJson.encodeToString(stringList, tags))
+                addFormDataPart("keepFileIds", apiJson.encodeToString(stringList, keepFileIds))
+                for (draft in newFiles) {
+                    addFormDataPart(
+                        "files",
+                        multipartFilename(draft.displayName),
+                        CountingStreamRequestBody(
+                            draft = draft,
+                            sourceReader = sourceReader,
+                            onBytesWritten = { count ->
+                                transferred += count
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                            onComplete = {
+                                onProgress(TransferProgress(draft.displayName, transferred, totalBytes))
+                            },
+                        ),
+                    )
+                }
+            }
+            .build()
+
+        val request = signedRequest(
+            apiUrl(serverUrl, "bundles", bundleId).build(),
+            deviceId,
+            allowUnsignedMultipart = true,
+        ).patch(multipart).build()
+        return requestJson(
+            transferClient,
+            request,
+            UploadBundleResponse.serializer(),
+            describeCode = ::bundleEditErrorMessage,
+        )
+    }
+
     override suspend fun setBundleBookmark(
         serverUrl: String,
         deviceId: String,
@@ -1036,8 +1116,9 @@ class OkHttpArielBackendClient(
         client: OkHttpClient,
         request: Request,
         serializer: KSerializer<T>,
+        describeCode: (String) -> String? = ::tagAndBookmarkErrorMessage,
     ): T = execute(client, request) { response ->
-        if (!response.isSuccessful) throw response.toApiException()
+        if (!response.isSuccessful) throw response.toApiException(describeCode)
         val text = response.body?.string().orEmpty()
         try {
             apiJson.decodeFromString(serializer, text)
@@ -1073,7 +1154,9 @@ class OkHttpArielBackendClient(
         }
     }
 
-    private fun Response.toApiException(): ArielApiException {
+    private fun Response.toApiException(
+        describeCode: (String) -> String? = ::tagAndBookmarkErrorMessage,
+    ): ArielApiException {
         val text = try {
             peekBody(MAX_ERROR_BODY_BYTES).string()
         } catch (_: IOException) {
@@ -1087,7 +1170,7 @@ class OkHttpArielBackendClient(
         return ArielApiException(
             statusCode = code,
             code = error?.code ?: "HTTP_$code",
-            message = error?.let { tagAndBookmarkErrorMessage(it.code) ?: it.message }
+            message = error?.let { describeCode(it.code) ?: it.message }
                 ?: "서버 요청에 실패했습니다 (HTTP $code)",
         )
     }

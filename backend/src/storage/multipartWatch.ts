@@ -48,6 +48,7 @@ export function watchMultipartCompletion(request: FastifyRequest) {
 
   const raw = request.raw;
   raw.on('data', onData);
+  raw.once('end', onTerminated);
   raw.once('close', onTerminated);
   raw.once('error', onTerminated);
 
@@ -58,6 +59,7 @@ export function watchMultipartCompletion(request: FastifyRequest) {
     },
     dispose(): void {
       raw.off('data', onData);
+      raw.off('end', onTerminated);
       raw.off('close', onTerminated);
       raw.off('error', onTerminated);
     },
