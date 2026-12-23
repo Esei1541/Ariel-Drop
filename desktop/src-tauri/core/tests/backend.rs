@@ -534,20 +534,25 @@ async fn tags_bookmarks_and_deletes_several_bundles() {
     let backend = Backend::start().await;
     let app = App::approved(&backend).await;
     let mut ids = Vec::new();
-    for (title, tags) in [("바다", vec!["#여행", "Sea, Sand"]), ("산", vec!["여행"]), ("빈 태그", vec![])]
+    for (title, tags) in [("바다", vec!["#여행", "Sea,Sand"]), ("산", vec!["여행"]), ("빈 태그", vec![])]
     {
         let tags: Vec<String> = tags.into_iter().map(str::to_owned).collect();
         let source = file(backend.dir.path(), "a.txt", b"first");
         let result = app.engine.upload_bundle("job", title, "", &tags, vec![source]).await.unwrap();
         ids.push(result["bundle"]["id"].as_str().unwrap().to_owned());
     }
+    let source = file(backend.dir.path(), "a.txt", b"first");
+    let blank = ["여름 휴가".to_owned()];
+    let refused = app.engine.upload_bundle("job", "거부", "", &blank, vec![source]).await.unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (400, "TAG_CONTAINS_WHITESPACE"));
+    assert_eq!(backend.get("/api/v1/storage").await["bundleCount"], 3);
     let page = app.engine.request("GET", "/api/v1/bundles", None).await.unwrap();
     // The newest comes first. A comma inside a tag does not split it.
-    assert_eq!(page["items"][2]["tags"], json!(["여행", "Sea, Sand"]));
+    assert_eq!(page["items"][2]["tags"], json!(["여행", "Sea,Sand"]));
     assert_eq!(page["items"][0]["tags"], json!([]));
     // A body has no place in a GET and is left out.
     let counts = app.engine.request("GET", "/api/v1/tags", Some(json!({}))).await.unwrap();
-    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 2 }, { "tag": "Sea, Sand", "count": 1 }]));
+    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 2 }, { "tag": "Sea,Sand", "count": 1 }]));
     let search = "/api/v1/bundles?category=tag&q=%23%EC%97%AC%ED%96%89";
     assert_eq!(app.engine.request("GET", search, None).await.unwrap()["total"], 2);
 
@@ -581,7 +586,7 @@ async fn edits_a_bundle_and_clears_what_is_left_empty() {
     let id = bundle["id"].as_str().unwrap();
     let kept = bundle["files"][1]["id"].as_str().unwrap().to_owned();
 
-    let tags = ["산".to_owned(), "Sea, Sand".to_owned()];
+    let tags = ["산".to_owned(), "Sea,Sand".to_owned()];
     let added = vec![file(dir, "새 파일.txt", b"third!!")];
     let keep = [kept.clone()];
     let result = app.engine.update_bundle("job", id, " 산 ", " 새 메모 ", &tags, &keep, added).await.unwrap();
@@ -589,7 +594,7 @@ async fn edits_a_bundle_and_clears_what_is_left_empty() {
     let edited = backend.get("/api/v1/bundles").await["items"][0].clone();
     assert_eq!(edited["id"], id);
     assert_eq!((&edited["title"], &edited["memo"]), (&json!("산"), &json!("새 메모")));
-    assert_eq!(edited["tags"], json!(["산", "Sea, Sand"]));
+    assert_eq!(edited["tags"], json!(["산", "Sea,Sand"]));
     assert_eq!((&edited["fileCount"], &edited["totalSize"]), (&json!(2), &json!(13)));
     assert_eq!(edited["files"][0]["id"], kept.as_str());
     assert_eq!(edited["files"][1]["originalName"], "새 파일.txt");

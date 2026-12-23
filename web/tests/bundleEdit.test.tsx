@@ -351,6 +351,51 @@ describe('BundleEditPanel & Download edit flow', () => {
     expect(screen.getByTestId('download-search-input')).toHaveValue('기존');
   });
 
+  it('brings the pills and the typed text of a tag search back from the edit screen', async () => {
+    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(baseStorage);
+    vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
+    const tagSpy = vi
+      .spyOn(apiClient, 'fetchTags')
+      .mockResolvedValue({ tags: [{ tag: '업무', count: 1 }, { tag: '여행', count: 4 }] });
+    const listSpy = vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
+      items: [editableBundle],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    window.history.replaceState({}, '', '/download');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '사진 태그로 검색' }));
+    fireEvent.click(screen.getByRole('button', { name: '여행 태그로 검색' }));
+    const editor = () => screen.getByTestId('download-search-input');
+    editor().lastChild!.textContent = '여';
+    fireEvent.input(editor());
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenLastCalledWith({
+        limit: 50,
+        offset: 0,
+        q: '사진 여행 여',
+        category: 'tag',
+      }),
+    );
+
+    tagSpy.mockClear();
+    fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
+    expect(tagSpy).toHaveBeenCalledWith({ bookmarked: false });
+    // The tags of the whole server are suggested, except those the bundle has.
+    fireEvent.change(screen.getByTestId('edit-tag-input'), { target: { value: '여' } });
+    expect(screen.queryByTestId('edit-tag-suggest-menu')).toBeNull();
+    fireEvent.change(screen.getByTestId('edit-tag-input'), { target: { value: '업' } });
+    fireEvent.click(await screen.findByTestId('edit-tag-suggest-업무'));
+    expect(screen.getByTestId('edit-tag-list')).toHaveTextContent('#여행#사진#업무');
+
+    fireEvent.click(screen.getByTestId('edit-cancel-btn'));
+    const pills = [...editor().querySelectorAll<HTMLElement>('.search-tag-pill')];
+    expect(pills.map((pill) => pill.dataset.tag)).toEqual(['사진', '여행']);
+    expect(editor().lastChild).toHaveTextContent('여');
+    expect(screen.getByTestId('search-category-btn')).toHaveTextContent('태그');
+  });
+
   it('keeps the lightbox on the next image after navigating and removing a newly added image', () => {
     const originalCreateObjectUrl = URL.createObjectURL;
     const originalRevokeObjectUrl = URL.revokeObjectURL;

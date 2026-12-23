@@ -116,7 +116,10 @@ fun DownloadScreen(
     var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     // Kept out here, so that a refresh does not lose the scroll position.
     val listState = rememberLazyListState()
-    val visible = remember(state.bundles, state.searchQuery, state.searchCategory, state.bookmarkOnly) {
+    val visible = remember(
+        state.bundles, state.searchQuery, state.searchTags, state.searchSlots, state.searchActiveSlot,
+        state.searchCategory, state.bookmarkOnly,
+    ) {
         state.visibleBundles()
     }
     val header: (@Composable RowScope.() -> Unit)? = if (state.isDeleteMode) {
@@ -350,7 +353,7 @@ private fun BundleBrowser(
                 visible.isNotEmpty() -> LazyColumn(
                     state = listState,
                     modifier = rest
-                        .verticalEdgeFade(listState, fadeBottom = if (state.isDeleteMode) 12.dp else 0.dp)
+                        .verticalEdgeFade(listState, fadeBottom = if (state.isDeleteMode) 14.dp else 0.dp)
                         .testTag("bundle_list"),
                     contentPadding = ListPadding,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -365,7 +368,8 @@ private fun BundleBrowser(
                         )
                     }
                 }
-                state.searchQuery.isBlank() && state.bookmarkOnly -> StatusCard(
+                state.searchQuery.isBlank() && state.searchTags.isEmpty() &&
+                    state.searchSlots.all { it.isBlank() } && state.bookmarkOnly -> StatusCard(
                     text = "북마크된 파일 묶음이 없어요",
                     tag = "download_bookmark_empty",
                     modifier = rest,
@@ -400,15 +404,15 @@ private fun BundleBrowser(
                 modifier = menuPlace,
             )
         } else if (state.searchSuggestOpen) {
-            val suggestions = remember(state.bundles, state.searchQuery, state.bookmarkOnly) { state.tagSuggestions() }
+            val suggestions = remember(
+                state.bundles, state.searchTags, state.searchSlots, state.searchActiveSlot, state.bookmarkOnly,
+            ) { state.tagSuggestions() }
             if (suggestions.isNotEmpty()) {
                 TagSuggestionMenu(
                     suggestions = suggestions,
-                    onPick = {
-                        onIntent(ArielIntent.PickTagSuggestion(it))
-                        focusManager.clearFocus()
-                    },
-                    modifier = menuPlace,
+                    onPick = { onIntent(ArielIntent.PickTagSuggestion(it)) },
+                    // Begins behind the category button.
+                    modifier = menuPlace.padding(start = 84.dp),
                 )
             }
         }
@@ -558,6 +562,8 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
     if (bundle.tags.isNotEmpty()) {
         TagChips(
             tags = bundle.tags,
+            // In delete mode a tap on a tag selects the card like any other part of it.
+            onTagClick = if (state.isDeleteMode) null else { tag -> onIntent(ArielIntent.ClickBundleTag(tag)) },
             modifier = Modifier
                 .padding(bottom = 10.dp)
                 .testTag("bundle_tags_${bundle.id}"),
@@ -626,7 +632,7 @@ private fun DeleteConfirmBar(state: ArielUiState, onIntent: (ArielIntent) -> Uni
         modifier = Modifier
             .testTag("delete_confirm_bar")
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
             .frostedPanel()
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -2089,19 +2089,35 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid rgba(206, 162, 78, 0.38);
   background: #fff9ec;
   color: #8a5e14;
+  font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .screen-pc .tag-chip {
   padding: calc(3px * var(--pc-scale)) calc(9px * var(--pc-scale));
   font-size: calc(11.5px * var(--pc-scale));
+}
+
+/* A tag of a bundle card searches for itself. */
+.tag-chip-btn {
+  margin: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.tag-chip-btn:hover {
+  background: #fdeecb;
+  border-color: rgba(206, 162, 78, 0.72);
 }
 
 .bundle-tags {
@@ -2165,16 +2181,16 @@
   background: rgba(206, 162, 78, 0.24);
 }
 
-/* Search of the download screen */
+/* Search of the download screen. It stays outside the scrolling list, which would cut its menus. */
 .download-search-wrap {
   position: relative;
   z-index: 30;
   flex-shrink: 0;
-  padding: 0 16px 10px;
+  padding: 0 16px 4px;
 }
 
 .screen-pc .download-search-wrap {
-  padding: 12px 0 0;
+  padding: 12px 0 calc(6px * var(--pc-scale));
 }
 
 .download-search-bar {
@@ -2190,6 +2206,8 @@
 
 .screen-pc .download-search-bar {
   --search-category-width: calc(90px * var(--pc-scale));
+  height: calc(44px * var(--pc-scale));
+  border-radius: calc(12px * var(--pc-scale));
 }
 
 .download-search-bar:focus-within {
@@ -2199,35 +2217,79 @@
 .search-category-btn {
   width: var(--search-category-width);
   height: 100%;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0;
+  padding: 0 10px 0 14px;
   border: none;
   border-right: 1px solid rgba(206, 162, 78, 0.28);
+  border-radius: 11px 0 0 11px;
   background: transparent;
-  color: var(--gold-deep);
+  color: var(--ink);
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
+}
+
+.search-category-btn:hover {
+  background: rgba(206, 162, 78, 0.1);
+}
+
+.search-category-btn svg {
+  color: var(--gold-deep);
+  transition: transform 0.15s ease;
+}
+
+.search-category-btn[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.screen-pc .search-category-btn {
+  padding: 0 calc(11px * var(--pc-scale)) 0 calc(15px * var(--pc-scale));
+  font-size: calc(13px * var(--pc-scale));
+  border-radius: calc(11px * var(--pc-scale)) 0 0 calc(11px * var(--pc-scale));
+}
+
+.screen-pc .search-category-btn svg,
+.screen-pc .search-clear-btn svg,
+.screen-pc .search-menu-item svg {
+  width: calc(14px * var(--pc-scale));
+  height: calc(14px * var(--pc-scale));
 }
 
 .search-glass {
   display: inline-flex;
-  flex-shrink: 0;
   margin-left: 12px;
   color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.screen-pc .search-glass {
+  margin-left: calc(13px * var(--pc-scale));
+}
+
+.screen-pc .search-glass svg {
+  width: calc(16px * var(--pc-scale));
+  height: calc(16px * var(--pc-scale));
+}
+
+.search-field {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
 }
 
 .search-input {
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding: 0 12px 0 8px;
+  padding: 0 10px 0 8px;
   border: none;
   background: transparent;
   outline: none;
@@ -2236,10 +2298,92 @@
   color: var(--ink);
 }
 
+.screen-pc .search-input {
+  font-size: calc(13.5px * var(--pc-scale));
+}
+
+/* Tag search: text and pills flow together in one line. The gap to the glass is no part of the
+   scrolling area. */
+.search-inline-editor {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: block;
+  margin-left: 8px;
+  padding: 0 8px 0 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 42px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  outline: none;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.search-inline-editor::-webkit-scrollbar {
+  display: none;
+}
+
+.screen-pc .search-inline-editor {
+  margin-left: calc(8px * var(--pc-scale));
+  font-size: calc(13.5px * var(--pc-scale));
+  line-height: calc(42px * var(--pc-scale));
+}
+
+/* A float without height keeps the hint from pushing the caret to the right. */
+.search-inline-editor.is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.tag-chip.search-tag-pill {
+  display: inline-flex;
+  vertical-align: middle;
+  gap: 2px;
+  max-width: 100%;
+  margin: 0 3px;
+  padding: 3px 3px 3px 8px;
+  line-height: 1.4;
+  cursor: default;
+}
+
+.screen-pc .tag-chip.search-tag-pill {
+  padding: calc(3px * var(--pc-scale)) calc(4px * var(--pc-scale)) calc(3px * var(--pc-scale)) calc(9px * var(--pc-scale));
+}
+
+.search-tag-pill .tag-remove {
+  width: 16px;
+  height: 16px;
+}
+
+.screen-pc .search-tag-pill .tag-remove {
+  width: calc(18px * var(--pc-scale));
+  height: calc(18px * var(--pc-scale));
+}
+
+.search-inline-editor:not(.has-lead-text) .search-tag-pill:first-child {
+  margin-left: 0;
+}
+
+.search-tag-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .search-clear-btn {
-  width: 28px;
-  height: 28px;
-  margin-right: 8px;
+  width: 30px;
+  height: 30px;
+  margin-right: 6px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -2256,20 +2400,31 @@
   background: rgba(206, 162, 78, 0.12);
 }
 
+.screen-pc .search-clear-btn {
+  width: calc(30px * var(--pc-scale));
+  height: calc(30px * var(--pc-scale));
+  margin-right: calc(7px * var(--pc-scale));
+}
+
 .search-menu {
   position: absolute;
   top: calc(100% + 6px);
-  z-index: 31;
+  left: 0;
   padding: 6px;
   border-radius: 14px;
-  border: 1.1px solid rgba(206, 162, 78, 0.42);
-  background: #fffefb;
-  box-shadow: 0 12px 28px rgba(150, 108, 36, 0.16);
-  overflow-y: auto;
+  background: rgba(255, 254, 250, 0.97);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(206, 162, 78, 0.44);
+  box-shadow: 0 14px 32px rgba(150, 108, 36, 0.18);
+}
+
+.screen-pc .search-menu {
+  border-radius: calc(14px * var(--pc-scale));
+  padding: calc(6px * var(--pc-scale));
 }
 
 .search-menu.category {
-  left: 0;
   width: 136px;
 }
 
@@ -2281,30 +2436,39 @@
   left: var(--search-category-width);
   right: 0;
   max-height: 246px;
+  overflow-y: auto;
 }
 
 .screen-pc .search-menu.suggest {
-  width: calc(300px * var(--pc-scale));
   right: auto;
+  width: calc(300px * var(--pc-scale));
+  max-width: calc(100% - var(--search-category-width));
+  max-height: calc(252px * var(--pc-scale));
 }
 
 .search-menu-item {
   width: 100%;
   height: 38px;
-  padding: 0 11px;
+  padding: 0 10px;
   border: none;
-  border-radius: 9px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
+  gap: 8px;
   cursor: pointer;
+}
+
+.screen-pc .search-menu-item {
+  height: calc(38px * var(--pc-scale));
+  padding: 0 calc(11px * var(--pc-scale));
+  font-size: calc(13.5px * var(--pc-scale));
+  border-radius: calc(10px * var(--pc-scale));
 }
 
 .search-menu-item:hover {
@@ -2316,7 +2480,12 @@
   font-weight: 700;
 }
 
+.search-menu-item svg {
+  color: var(--gold-deep);
+}
+
 .search-menu-label {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2324,11 +2493,34 @@
 }
 
 .search-menu-item .count {
-  flex-shrink: 0;
   font-size: 12px;
-  font-weight: 600;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.screen-pc .search-menu-item .count {
+  font-size: calc(12px * var(--pc-scale));
+}
+
+/* Suggestions of the upload and edit forms. The field is the last one of the scrolling area, so
+   they open upwards. */
+.tag-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.search-menu.suggest.tag-field-menu {
+  z-index: 20;
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 0;
+  max-height: 166px;
+}
+
+.screen-pc .search-menu.suggest.tag-field-menu {
+  max-width: 100%;
+  max-height: calc(166px * var(--pc-scale));
 }
 
 /* Bookmarks and deleting several bundles */
@@ -2456,7 +2648,7 @@
   position: relative;
   z-index: 15;
   flex-shrink: 0;
-  padding: 0 16px 4px;
+  padding: 6px 16px 6px;
 }
 
 .screen-pc .bundle-delete-bar {

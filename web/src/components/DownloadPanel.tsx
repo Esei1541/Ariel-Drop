@@ -19,7 +19,7 @@ import {
   type BundleQuery,
 } from '../utils/bundleQuery';
 import { formatBytes, formatDateTime, isImageMimeType } from '../utils/format';
-import { DownloadSearchBar } from './DownloadSearchBar';
+import { DownloadSearchBar, type DownloadSearchBarHandle } from './DownloadSearchBar';
 import { FileCard } from './FileCard';
 import { FileRail } from './FileRail';
 import { Icon } from './Icon';
@@ -44,6 +44,7 @@ interface BundleCardProps {
   downloads: DesktopDownload[];
   /** Set while bundles are picked for deletion. The whole card then only toggles its pick. */
   picking: { selected: boolean; disabled: boolean; onToggle: () => void } | null;
+  onSearchTag: (tag: string) => void;
   onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
@@ -54,6 +55,7 @@ function BundleCard({
   bundle,
   downloads,
   picking,
+  onSearchTag,
   onEditBundle,
   onBundleUpdated,
   onTriggerDialogue,
@@ -224,11 +226,23 @@ function BundleCard({
         {bundle.memo && <p className="bundle-memo">{bundle.memo}</p>}
         {bundle.tags.length > 0 && (
           <div className="bundle-tags" data-testid={`bundle-tags-${bundle.id}`}>
-            {bundle.tags.map((tag) => (
-              <span key={tag} className="tag-chip">
-                #{tag}
-              </span>
-            ))}
+            {bundle.tags.map((tag) =>
+              picking ? (
+                <span key={tag} className="tag-chip">
+                  #{tag}
+                </span>
+              ) : (
+                <button
+                  key={tag}
+                  type="button"
+                  className="tag-chip tag-chip-btn"
+                  aria-label={`${tag} 태그로 검색`}
+                  onClick={() => onSearchTag(tag)}
+                >
+                  #{tag}
+                </button>
+              ),
+            )}
           </div>
         )}
 
@@ -371,6 +385,7 @@ export function DownloadPanel({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
+  const searchBarRef = useRef<DownloadSearchBarHandle>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -556,7 +571,9 @@ export function DownloadPanel({
             type="button"
             className="ariel-btn pearl"
             data-testid="search-reset-btn"
-            onClick={() => changeQuery({ q: '', category: 'all' })}
+            onClick={() => 
+              changeQuery({ q: '', category: 'all', searchTags: [], searchSlots: [''] })
+            }
           >
             검색 초기화
           </button>
@@ -596,7 +613,12 @@ export function DownloadPanel({
         !notice &&
         !firstLoad &&
         totalBundleCount > 0 && (
-          <DownloadSearchBar query={query} tags={suggestedTags} onChange={changeQuery} />
+          <DownloadSearchBar
+            ref={searchBarRef}
+            query={query}
+            tags={suggestedTags}
+            onChange={changeQuery}
+          />
         )
       }
       mobileFooter={deleteMode && deleteBar}
@@ -628,6 +650,7 @@ export function DownloadPanel({
                 }
               : null
           }
+          onSearchTag={(tag) => searchBarRef.current?.searchTag(tag)}
           onEditBundle={onEditBundle}
           onBundleUpdated={onBundleUpdated}
           onTriggerDialogue={onTriggerDialogue}

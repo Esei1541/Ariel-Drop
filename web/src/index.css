@@ -211,10 +211,6 @@ a.ariel-btn {
   padding-bottom: 4px;
 }
 
-.screen-mobile .download-search-wrap {
-  padding-bottom: 4px;
-}
-
 .mobile-panel .inner-scroll {
   padding-top: 10px;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
@@ -226,14 +222,14 @@ a.ariel-btn {
     to bottom,
     transparent 0,
     #000 10px,
-    #000 calc(100% - 12px),
+    #000 calc(100% - 14px),
     transparent 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
     #000 10px,
-    #000 calc(100% - 12px),
+    #000 calc(100% - 14px),
     transparent 100%
   );
 }
@@ -246,7 +242,7 @@ a.ariel-btn {
 .mobile-action-bar {
   position: relative;
   z-index: 15;
-  padding: 0 16px 4px;
+  padding: 6px 16px 4px;
   flex-shrink: 0;
 }
 
@@ -312,10 +308,6 @@ a.ariel-btn {
   flex: 1;
   min-height: 0;
   display: flex;
-}
-
-.screen-pc .download-search-wrap {
-  padding-bottom: calc(6px * var(--pc-scale));
 }
 
 .pc-panel-scroll {
@@ -446,12 +438,6 @@ a.ariel-btn {
 
 .delete-mode-head {
   width: 100%;
-}
-
-/* A long tag wraps inside its chip instead of widening the card. */
-.tag-chip {
-  max-width: 100%;
-  overflow-wrap: anywhere;
 }
 
 .tag-chip > span {

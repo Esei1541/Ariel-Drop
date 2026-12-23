@@ -3,9 +3,11 @@ package com.arieldrop.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -39,12 +41,17 @@ import com.arieldrop.app.ui.components.FilePickerSheet
 import com.arieldrop.app.ui.components.FileRail
 import com.arieldrop.app.ui.components.RailAction
 import com.arieldrop.app.ui.components.TagChips
+import com.arieldrop.app.ui.components.TagSuggestionAnchor
+import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.isPreviewableImage
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
+import com.arieldrop.app.ui.components.tagSuggestionArea
+import com.arieldrop.app.ui.components.tagSuggestionField
+import com.arieldrop.app.ui.components.tagSuggestionScreen
 import com.arieldrop.app.ui.components.toRailFiles
 import com.arieldrop.app.ui.components.totalBytesOrNull
 import com.arieldrop.app.ui.components.verticalEdgeFade
@@ -67,6 +74,7 @@ fun UploadScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
+    val tagAnchor = remember { TagSuggestionAnchor() }
     var showPickerSheet by rememberSaveable { mutableStateOf(false) }
     var previewUri by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -91,117 +99,124 @@ fun UploadScreen(
         // The notice inside the card already explains this failure.
         state = if (exceedsMax || state.isBlockedByBookmarks) state.copy(errorMessage = null) else state,
         onIntent = onIntent,
-        modifier = modifier,
+        modifier = modifier.tagSuggestionScreen(tagAnchor),
         bottomBar = { UploadActionBar(state, onIntent) },
     ) { bodyModifier ->
         val scrollState = rememberScrollState()
-        Column(
-            modifier = bodyModifier
-                .verticalEdgeFade(scrollState, fadeBottom = 12.dp)
-                .verticalScroll(scrollState)
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (state.deviceStatus != DeviceStatus.APPROVED) {
-                UnapprovedCard(onIntent, buttonTag = "upload_go_connection_button")
-            }
+        Box(bodyModifier.tagSuggestionArea(tagAnchor)) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .innerCard()
-                    .padding(16.dp),
+                    .fillMaxSize()
+                    .verticalEdgeFade(scrollState, fadeBottom = 14.dp)
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (state.uploadFiles.isEmpty()) {
-                    DashedBox(
-                        icon = ArielIcon.FILE_IMAGE,
-                        text = "선택한 파일이 여기에 표시됩니다",
-                        onClick = { showPickerSheet = true },
-                        modifier = Modifier.testTag("upload_empty_file_placeholder"),
-                    )
-                } else {
-                    Column(Modifier.testTag("upload_file_list")) {
-                        FileMetaRow(
-                            count = state.uploadFiles.size,
-                            totalBytes = state.uploadFiles.totalBytesOrNull(),
-                            countTag = "upload_file_count",
-                            totalTag = "upload_file_total_size",
-                        ) {
-                            ClearFilesLink(
-                                enabled = !state.isUploading,
-                                onClick = { onIntent(ArielIntent.ClearUploadFiles) },
-                                modifier = Modifier.testTag("upload_clear_button"),
-                            )
-                        }
-                        FileRail(
-                            files = state.uploadFiles.toRailFiles("upload"),
-                            loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
-                            onPreview = { previewUri = it.key },
-                            action = if (state.isUploading) RailAction.NONE else RailAction.REMOVE,
-                            onAction = { onIntent(ArielIntent.RemoveFile(it.key)) },
-                            modifier = Modifier.testTag("upload_file_rail"),
-                        )
-                    }
+                if (state.deviceStatus != DeviceStatus.APPROVED) {
+                    UnapprovedCard(onIntent, buttonTag = "upload_go_connection_button")
                 }
-                LabeledField(
-                    label = "제목",
-                    count = state.titleInput.trim().length,
-                    max = ArielViewModel.TITLE_MAX_LENGTH,
-                    countTag = "upload_title_count",
-                ) {
-                    ArielTextField(
-                        value = state.titleInput,
-                        onValueChange = { onIntent(ArielIntent.TitleChanged(it)) },
-                        placeholder = "제목 (비워 두면 첫 파일 이름으로 지정)",
-                        enabled = !state.isUploading,
-                        modifier = Modifier.testTag("upload_title_input"),
-                    )
-                }
-                LabeledField(
-                    label = "메모",
-                    count = state.memoInput.trim().length,
-                    max = ArielViewModel.MEMO_MAX_LENGTH,
-                    countTag = "upload_memo_count",
-                ) {
-                    ArielTextField(
-                        value = state.memoInput,
-                        onValueChange = { onIntent(ArielIntent.MemoChanged(it)) },
-                        placeholder = "메모 (선택)",
-                        singleLine = false,
-                        enabled = !state.isUploading,
-                        modifier = Modifier
-                            .padding(bottom = 4.dp)
-                            .testTag("upload_memo_input"),
-                    )
-                }
-                TagField(state, onIntent)
-                if (state.isBlockedByBookmarks) {
-                    RoseNotice(
-                        message = if (state.isBookmarkStorageFull) {
-                            "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
-                        } else {
-                            "북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다"
-                        },
-                        trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
-                        modifier = Modifier.testTag("upload_bookmark_banner"),
-                    )
-                }
-                if (exceedsMax) {
-                    RoseNotice(
-                        message = "단일 묶음 상한을 초과했습니다 (413)",
-                        trailing = "${formatBytes(knownTotalBytes)} / ${formatBytes(maxBytes)}",
-                        modifier = Modifier.testTag("upload_oversize_banner"),
-                    )
-                }
-                ArielButton(
-                    text = "파일 선택",
-                    onClick = { showPickerSheet = true },
-                    enabled = !state.isUploading,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("upload_pick_button"),
-                )
+                        .innerCard()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (state.uploadFiles.isEmpty()) {
+                        DashedBox(
+                            icon = ArielIcon.FILE_IMAGE,
+                            text = "선택한 파일이 여기에 표시됩니다",
+                            onClick = { showPickerSheet = true },
+                            modifier = Modifier.testTag("upload_empty_file_placeholder"),
+                        )
+                    } else {
+                        Column(Modifier.testTag("upload_file_list")) {
+                            FileMetaRow(
+                                count = state.uploadFiles.size,
+                                totalBytes = state.uploadFiles.totalBytesOrNull(),
+                                countTag = "upload_file_count",
+                                totalTag = "upload_file_total_size",
+                            ) {
+                                ClearFilesLink(
+                                    enabled = !state.isUploading,
+                                    onClick = { onIntent(ArielIntent.ClearUploadFiles) },
+                                    modifier = Modifier.testTag("upload_clear_button"),
+                                )
+                            }
+                            FileRail(
+                                files = state.uploadFiles.toRailFiles("upload"),
+                                loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
+                                onPreview = { previewUri = it.key },
+                                action = if (state.isUploading) RailAction.NONE else RailAction.REMOVE,
+                                onAction = { onIntent(ArielIntent.RemoveFile(it.key)) },
+                                modifier = Modifier.testTag("upload_file_rail"),
+                            )
+                        }
+                    }
+                    LabeledField(
+                        label = "제목",
+                        count = state.titleInput.trim().length,
+                        max = ArielViewModel.TITLE_MAX_LENGTH,
+                        countTag = "upload_title_count",
+                    ) {
+                        ArielTextField(
+                            value = state.titleInput,
+                            onValueChange = { onIntent(ArielIntent.TitleChanged(it)) },
+                            placeholder = "제목 (비워 두면 첫 파일 이름으로 지정)",
+                            enabled = !state.isUploading,
+                            modifier = Modifier.testTag("upload_title_input"),
+                        )
+                    }
+                    LabeledField(
+                        label = "메모",
+                        count = state.memoInput.trim().length,
+                        max = ArielViewModel.MEMO_MAX_LENGTH,
+                        countTag = "upload_memo_count",
+                    ) {
+                        ArielTextField(
+                            value = state.memoInput,
+                            onValueChange = { onIntent(ArielIntent.MemoChanged(it)) },
+                            placeholder = "메모 (선택)",
+                            singleLine = false,
+                            enabled = !state.isUploading,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .testTag("upload_memo_input"),
+                        )
+                    }
+                    TagField(state, tagAnchor, onIntent)
+                    if (state.isBlockedByBookmarks) {
+                        RoseNotice(
+                            message = if (state.isBookmarkStorageFull) {
+                                "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
+                            } else {
+                                "북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다"
+                            },
+                            trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
+                            modifier = Modifier.testTag("upload_bookmark_banner"),
+                        )
+                    }
+                    if (exceedsMax) {
+                        RoseNotice(
+                            message = "단일 묶음 상한을 초과했습니다 (413)",
+                            trailing = "${formatBytes(knownTotalBytes)} / ${formatBytes(maxBytes)}",
+                            modifier = Modifier.testTag("upload_oversize_banner"),
+                        )
+                    }
+                    ArielButton(
+                        text = "파일 선택",
+                        onClick = { showPickerSheet = true },
+                        enabled = !state.isUploading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upload_pick_button"),
+                    )
+                }
             }
+            val suggestions = remember(state.bundles, state.uploadTagInput, state.uploadTags) {
+                state.allTagSuggestions(state.uploadTagInput, excluded = state.uploadTags)
+            }
+            TagSuggestionOverlay(tagAnchor, scrollState, suggestions) { onIntent(ArielIntent.PickUploadTagSuggestion(it)) }
         }
     }
 
@@ -252,7 +267,7 @@ internal fun FieldLabel(text: String) {
 
 /** Tag input with its add button, and the added tags below it. */
 @Composable
-private fun TagField(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+private fun TagField(state: ArielUiState, tagAnchor: TagSuggestionAnchor, onIntent: (ArielIntent) -> Unit) {
     Column {
         FieldLabel("태그")
         Row(
@@ -261,14 +276,23 @@ private fun TagField(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
         ) {
             ArielTextField(
                 value = state.uploadTagInput,
-                onValueChange = { onIntent(ArielIntent.UploadTagInputChanged(it)) },
+                onValueChange = {
+                    tagAnchor.isOpen = true
+                    onIntent(ArielIntent.UploadTagInputChanged(it))
+                },
                 placeholder = "태그 입력",
                 enabled = !state.isUploading,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 // Without the default action the keyboard stays open for the next tag.
-                keyboardActions = KeyboardActions(onDone = { onIntent(ArielIntent.AddUploadTag) }),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        tagAnchor.isOpen = false
+                        onIntent(ArielIntent.AddUploadTag)
+                    },
+                ),
                 modifier = Modifier
                     .weight(1f)
+                    .tagSuggestionField(tagAnchor)
                     .testTag("upload_tag_input"),
             )
             ArielButton(
@@ -331,7 +355,7 @@ private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
     val bar = Modifier
         .testTag("upload_bottom_action_bar")
         .fillMaxWidth()
-        .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
     when {
         state.isUploading -> Row(
             modifier = bar,
