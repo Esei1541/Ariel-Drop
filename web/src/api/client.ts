@@ -210,24 +210,26 @@ export function fetchDevices(signal?: AbortSignal): Promise<DeviceListResponse> 
   return requestJson<DeviceListResponse>('/api/v1/admin/devices', { signal });
 }
 
+const ADMIN_MUTATION_HEADERS = { 'X-Ariel-Admin': '1' } as const;
+
 export function approveDevice(deviceId: string): Promise<DeviceActionResponse> {
   return requestJson<DeviceActionResponse>(
     `/api/v1/admin/devices/${encodeURIComponent(deviceId)}/approve`,
-    { method: 'POST' },
+    { method: 'POST', headers: ADMIN_MUTATION_HEADERS },
   );
 }
 
 export function revokeDevice(deviceId: string): Promise<DeviceActionResponse> {
   return requestJson<DeviceActionResponse>(
     `/api/v1/admin/devices/${encodeURIComponent(deviceId)}/revoke`,
-    { method: 'POST' },
+    { method: 'POST', headers: ADMIN_MUTATION_HEADERS },
   );
 }
 
 export function deleteDevice(deviceId: string): Promise<DeleteDeviceResponse> {
   return requestJson<DeleteDeviceResponse>(
     `/api/v1/admin/devices/${encodeURIComponent(deviceId)}`,
-    { method: 'DELETE' },
+    { method: 'DELETE', headers: ADMIN_MUTATION_HEADERS },
   );
 }
 

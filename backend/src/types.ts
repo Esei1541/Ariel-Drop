@@ -65,6 +65,14 @@ export interface PublicDeviceDto {
   hasFcmToken: boolean;
 }
 
+export interface RegisteredDeviceMinimalDto {
+  id: string;
+  name: string;
+  fingerprint: string;
+  status: DeviceStatus;
+  createdAt: number;
+}
+
 export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';
 
 export type PushDispatchStatus = 'sent' | 'no_token' | 'disabled' | 'failed';
@@ -284,6 +292,16 @@ export function toPublicDeviceDto(device: DeviceRecord): PublicDeviceDto {
     lastUsedAt: device.lastUsedAt,
     directReceiveEnabled: device.directReceiveEnabled,
     hasFcmToken: device.fcmToken !== null && device.fcmToken.length > 0,
+  };
+}
+
+export function toRegisteredDeviceMinimalDto(device: DeviceRecord): RegisteredDeviceMinimalDto {
+  return {
+    id: device.id,
+    name: device.name,
+    fingerprint: device.fingerprint,
+    status: device.status,
+    createdAt: device.createdAt,
   };
 }
 

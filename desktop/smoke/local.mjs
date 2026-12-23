@@ -207,7 +207,10 @@ await step('register and get approved', async () => {
   await clickText('기기 등록');
   await until('the registration', async () => (await state()).status === 'PENDING');
   const [device] = (await api('/api/v1/admin/devices')).items;
-  await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
+  await api(`/api/v1/admin/devices/${device.id}/approve`, {
+    method: 'POST',
+    headers: { 'X-Ariel-Admin': '1' },
+  });
   await until('the approval', async () => (await state()).status === 'APPROVED');
 });
 

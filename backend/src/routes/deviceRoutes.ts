@@ -8,7 +8,7 @@ import type { NonceStore } from '../auth/nonceStore.js';
 import type { AppConfig } from '../config.js';
 import type { ArielDatabase } from '../db/database.js';
 import { ForbiddenError } from '../errors.js';
-import { toPublicDeviceDto } from '../types.js';
+import { toPublicDeviceDto, toRegisteredDeviceMinimalDto } from '../types.js';
 
 export interface DeviceRoutesDeps {
   db: ArielDatabase;
@@ -67,10 +67,14 @@ export async function registerDeviceRoutes(
           publicKeyPem,
           fingerprint,
           createdAt: Date.now(),
+          maxPendingDevices: config.maxPendingDevices,
         });
-        return reply
-          .code(alreadyRegistered ? 200 : 201)
-          .send({ device: toPublicDeviceDto(device), alreadyRegistered });
+        return reply.code(alreadyRegistered ? 200 : 201).send({
+          device: alreadyRegistered
+            ? toRegisteredDeviceMinimalDto(device)
+            : toPublicDeviceDto(device),
+          alreadyRegistered,
+        });
       },
     );
 

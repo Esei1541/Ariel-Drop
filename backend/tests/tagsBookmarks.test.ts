@@ -581,7 +581,11 @@ describe('External listener', () => {
     expect((await ctx.server.externalApp.inject({ method: 'GET', url: '/api/v1/tags' })).statusCode).toBe(401);
 
     const admin = (action: string) =>
-      ctx.server.internalApp.inject({ method: 'POST', url: `/api/v1/admin/devices/${deviceId}/${action}` });
+      ctx.server.internalApp.inject({
+        method: 'POST',
+        url: `/api/v1/admin/devices/${deviceId}/${action}`,
+        headers: { 'x-ariel-admin': '1' },
+      });
     expect((await admin('approve')).statusCode).toBe(200);
 
     const uploaded = await sendBundle();

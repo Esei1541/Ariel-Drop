@@ -127,6 +127,7 @@ describe('Desktop app update routes', () => {
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect((await get(MAC_URL)).json().available).toBe(true);
     expect((await get(`${MAC_URL}/file`)).rawPayload.equals(CONTENT)).toBe(true);
