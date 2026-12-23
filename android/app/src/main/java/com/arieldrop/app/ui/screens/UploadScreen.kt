@@ -237,7 +237,7 @@ fun UploadScreen(
 }
 
 @Composable
-private fun FieldLabel(text: String) {
+internal fun FieldLabel(text: String) {
     ArielText(
         text = text,
         size = 12f,
@@ -298,7 +298,7 @@ private fun TagField(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
 }
 
 @Composable
-private fun LabeledField(
+internal fun LabeledField(
     label: String,
     count: Int,
     max: Int,

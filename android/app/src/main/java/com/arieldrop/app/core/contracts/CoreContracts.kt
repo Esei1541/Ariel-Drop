@@ -201,6 +201,20 @@ interface ArielBackendClient {
         onProgress: (TransferProgress) -> Unit,
     ): UploadBundleResponse
 
+    /** Replaces title, memo and tags, keeps only the files of [keepFileIds] and adds [newFiles]. */
+    suspend fun updateBundle(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+        title: String,
+        memo: String,
+        tags: List<String>,
+        keepFileIds: List<String>,
+        newFiles: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit = {},
+    ): UploadBundleResponse
+
     suspend fun setBundleBookmark(
         serverUrl: String,
         deviceId: String,

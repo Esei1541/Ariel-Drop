@@ -59,6 +59,11 @@ fun ArielAppRoot(
         BackHandler(enabled = state.route != ScreenRoute.LOBBY && state.route != ScreenRoute.DIRECT_TRANSFER) {
             onIntent(
                 when {
+                    state.route == ScreenRoute.BUNDLE_EDIT -> when {
+                        state.bundleEdit.isSaving -> ArielIntent.CancelActiveBundleEditSave
+                        state.bundleEdit.confirmingFifoSave -> ArielIntent.CancelFifoBundleEdit
+                        else -> ArielIntent.CancelBundleEdit
+                    }
                     state.searchDropdownOpen -> ArielIntent.SetSearchDropdownOpen(false)
                     state.searchSuggestOpen -> ArielIntent.SetSearchSuggestOpen(false)
                     state.isDeleteMode -> ArielIntent.ExitDeleteMode
@@ -75,6 +80,7 @@ fun ArielAppRoot(
                     ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, screen)
                     ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen)
                     ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, screen, loadPreview)
+                    ScreenRoute.BUNDLE_EDIT -> BundleEditScreen(state, onIntent, loadThumbnail, screen, loadPreview)
                     ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen)
                     ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
                         state = state,
@@ -104,7 +110,8 @@ internal fun InnerTitle(text: String) {
 
 /**
  * Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock.
- * [header] takes the place of the back button, the title and the action.
+ * [header] takes the place of the back button, the title and the action. The back button sends
+ * [backIntent].
  */
 @Composable
 internal fun InnerScreen(
@@ -116,7 +123,9 @@ internal fun InnerScreen(
     headerAction: (@Composable () -> Unit)? = null,
     header: (@Composable RowScope.() -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
-    body: @Composable (Modifier) -> Unit,
+    backIntent: ArielIntent = ArielIntent.GoHome,
+    backDescription: String = "홈으로",
+    body:@Composable (Modifier) -> Unit,
 ) {
     val insets = LocalSafeInsets.current
     val sides = Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
@@ -138,8 +147,8 @@ internal fun InnerScreen(
                     header()
                 } else {
                     ArielFramelessIconButton(
-                        contentDescription = "홈으로",
-                        onClick = { onIntent(ArielIntent.GoHome) },
+                        contentDescription = backDescription,
+                        onClick = { onIntent(backIntent) },
                         modifier = Modifier.testTag("back_home_button"),
                     ) {
                         ArielIconImage(ArielIcon.ARROW_LEFT, ArielColors.GoldDeep, 20.dp)

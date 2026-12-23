@@ -383,6 +383,40 @@ async function run() {
     await waitForCards(1);
     await verifyRenderedChecks(page, 'pc-1280-bookmarks');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-bookmarks.png') });
+
+    // Verify browser back from edit screen returns to download preserving bookmark filter
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="bundle-edit-panel"]');
+    await page.goBack();
+    await page.waitForSelector('[data-testid="download-panel"]');
+    assert.equal(
+      await page.getAttribute('[data-testid="bookmark-filter-btn"]', 'aria-pressed'),
+      'true',
+      'Bookmark filter must remain active after browser back from bundle edit',
+    );
+
+    // Edit bookmarked bundle (title, tag, mark file for delete then undo, add new file, save) while preserving bookmark filter
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="bundle-edit-panel"]');
+    await page.locator('[data-testid^="edit-remove-existing-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="edit-removed-count"]');
+    await page.locator('[data-testid^="edit-restore-btn-"]').first().click();
+    await page.fill('[data-testid="edit-title-input"]', '다운로드 검수 묶음 수정');
+    await page.fill('[data-testid="edit-tag-input"]', '수정완료');
+    await page.setInputFiles('[data-testid="edit-file-input"]', [zeroPath]);
+    await verifyRenderedChecks(page, 'pc-1280-edit');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-edit.png') });
+    await page.click('[data-testid="edit-submit-btn"]');
+    await page.waitForSelector('[data-testid="download-panel"]');
+    await waitForCards(1);
+    assert.match(await cards.first().innerText(), /다운로드 검수 묶음 수정/);
+    assert.match(await cards.first().innerText(), /#수정완료/);
+    assert.equal(
+      await page.getAttribute('[data-testid="bookmark-filter-btn"]', 'aria-pressed'),
+      'true',
+      'Bookmark filter must remain active after returning from bundle edit',
+    );
+
     await page.click('[data-testid="bookmark-filter-btn"]');
     await waitForCards(2);
 

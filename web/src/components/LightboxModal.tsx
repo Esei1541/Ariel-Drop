@@ -12,14 +12,20 @@ import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
 import { Icon } from './Icon';
 
+export interface LightboxFile extends FileDto {
+  isNew?: boolean;
+  markedForDelete?: boolean;
+}
+
 interface LightboxModalProps {
-  files: FileDto[];
+  files: LightboxFile[];
   initialIndex: number;
   onClose: () => void;
-  onDownloadFile?: (file: FileDto) => void;
+  onDownloadFile?: (file: LightboxFile) => void;
   /** Shown next to the download button. */
-  renderStatus?: (file: FileDto) => ReactNode;
-  onRemoveFile?: (file: FileDto) => void;
+  renderStatus?: (file: LightboxFile) => ReactNode;
+  onRemoveFile?: (file: LightboxFile) => void;
+  onToggleDeleteFile?: (file: LightboxFile) => void;
   readOnly?: boolean;
 }
 
@@ -98,6 +104,7 @@ export function LightboxModal({
   onDownloadFile,
   renderStatus,
   onRemoveFile,
+  onToggleDeleteFile,
   readOnly = false,
 }: LightboxModalProps) {
   const [index, setIndex] = useState(initialIndex);
@@ -250,6 +257,11 @@ export function LightboxModal({
           </div>
           <div className="lightbox-counter" data-testid="lightbox-counter">
             {safeIndex + 1} / {count}
+            {file.markedForDelete && (
+              <span className="lightbox-removed-badge" data-testid="lightbox-removed-badge">
+                삭제 예정
+              </span>
+            )}
           </div>
         </div>
         <button
@@ -318,7 +330,29 @@ export function LightboxModal({
       <div className="lightbox-bottom">
         <span className="lightbox-size">{formatBytes(file.size)}</span>
         {renderStatus?.(file)}
-        {readOnly ? null : onRemoveFile ? (
+        {readOnly ? null : onToggleDeleteFile && !file.isNew ? (
+          file.markedForDelete ? (
+            <button
+              type="button"
+              className="ariel-btn pearl"
+              data-testid="edit-lightbox-restore-btn"
+              onClick={() => onToggleDeleteFile(file)}
+            >
+              <Icon name="rotateCcw" size={15} />
+              <span>삭제 취소</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ariel-btn danger"
+              data-testid="edit-lightbox-mark-delete-btn"
+              onClick={() => onToggleDeleteFile(file)}
+            >
+              <Icon name="trash" size={15} />
+              <span>삭제 예정으로 표시</span>
+            </button>
+          )
+        ) : onRemoveFile ? (
           <button
             type="button"
             className="ariel-btn danger"

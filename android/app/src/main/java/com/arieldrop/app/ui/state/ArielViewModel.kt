@@ -40,6 +40,7 @@ import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import java.io.File
+import com.arieldrop.app.core.network.bundleEditErrorMessage
 import com.arieldrop.app.core.network.tagAndBookmarkErrorMessage
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import kotlinx.coroutines.CancellationException
@@ -113,6 +114,7 @@ class ArielViewModel(
     private var pollJob: Job? = null
     private var loadJob: Job? = null
     private var uploadJob: Job? = null
+    private var editSaveJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var directTargetsJob: Job? = null
@@ -123,6 +125,7 @@ class ArielViewModel(
     private var statusDialogueRevertJob: Job? = null
     private var fallbackDialogue: DialogueLine? = null
     private var uploadToken = 0L
+    private var editSaveToken = 0L
     private var directSendToken = 0L
     private var loadGeneration = 0L
     private var downloadToken = 0L
@@ -236,10 +239,10 @@ class ArielViewModel(
             ArielIntent.RenameDevice -> renameDevice()
             ArielIntent.RefreshConnection -> refreshConnection()
             ArielIntent.PickFiles -> {
-                if (!_state.value.isUploading) effectChannel.trySend(ArielEffect.OpenFilePicker)
+                if (canPickFiles()) effectChannel.trySend(ArielEffect.OpenFilePicker)
             }
             ArielIntent.PickMedia -> {
-                if (!_state.value.isUploading) effectChannel.trySend(ArielEffect.OpenMediaPicker)
+                if (canPickFiles()) effectChannel.trySend(ArielEffect.OpenMediaPicker)
             }
             is ArielIntent.FilesPicked -> onFilesPicked(intent.files)
             is ArielIntent.OnSharedFilesReceived -> onSharedFilesReceived(intent.files)
@@ -357,6 +360,48 @@ class ArielViewModel(
                 }
             }
             ArielIntent.ConfirmBatchDelete -> confirmBatchDelete()
+
+            is ArielIntent.OpenBundleEdit -> openBundleEdit(intent.bundle)
+            ArielIntent.CancelBundleEdit -> cancelBundleEdit()
+            is ArielIntent.EditTitleChanged -> updateEdit {
+                it.copy(titleInput = limitTrimmed(intent.value, TITLE_MAX_LENGTH))
+            }
+            is ArielIntent.EditMemoChanged -> updateEdit {
+                it.copy(memoInput = limitTrimmed(intent.value, MEMO_MAX_LENGTH))
+            }
+            is ArielIntent.EditTagInputChanged -> updateEdit {
+                if (',' in intent.value) {
+                    it.withTypedTags(intent.value, keepLast = true)
+                } else {
+                    it.copy(tagInput = intent.value, tagError = null)
+                }
+            }
+            ArielIntent.CommitEditTagInput -> updateEdit { it.withTypedTags(it.tagInput, keepLast = false) }
+            is ArielIntent.RemoveEditTag -> updateEdit { it.copy(tags = it.tags - intent.tag, tagError = null) }
+            is ArielIntent.ToggleExistingFileDelete -> updateEditFiles {
+                val marked = it.markedForDeleteIds
+                it.copy(
+                    markedForDeleteIds = when {
+                        intent.fileId in marked -> marked - intent.fileId
+                        it.existingFiles.any { file -> file.id == intent.fileId } -> marked + intent.fileId
+                        else -> marked
+                    },
+                )
+            }
+            is ArielIntent.RemoveNewEditFile -> updateEditFiles {
+                it.copy(newFiles = it.newFiles.filterNot { draft -> draft.uriString == intent.uriString })
+            }
+            ArielIntent.ClearEditFiles -> updateEditFiles {
+                it.copy(
+                    newFiles = emptyList(),
+                    markedForDeleteIds = it.existingFiles.mapTo(LinkedHashSet()) { file -> file.id },
+                )
+            }
+            ArielIntent.RestoreAllEditFiles -> updateEditFiles { it.copy(markedForDeleteIds = emptySet()) }
+            ArielIntent.RequestSaveBundleEdit -> saveBundleEdit(bypassFifoConfirm = false)
+            ArielIntent.CancelFifoBundleEdit -> updateEdit { it.copy(confirmingFifoSave = false) }
+            ArielIntent.ConfirmFifoBundleEdit -> saveBundleEdit(bypassFifoConfirm = true)
+            ArielIntent.CancelActiveBundleEditSave -> cancelActiveBundleEditSave()
 
             ArielIntent.CheckForAppUpdate -> checkAppUpdate(manual = true)
             ArielIntent.StartAppUpdate -> startAppUpdate()
@@ -595,6 +640,7 @@ class ArielViewModel(
         searchQuery = "",
         searchCategory = BundleSearchCategory.ALL,
         bookmarkOnly = false,
+        bundleEdit = BundleEditUiState(),
     )
 
     /** Forgets selected bundles that are no longer stored. */
@@ -604,14 +650,37 @@ class ArielViewModel(
         return copy(selectedBundleIds = selectedBundleIds.filterTo(LinkedHashSet()) { it in storedIds })
     }
 
+    /** Keeps the numbers the edit is measured against equal to the listed bundle and the storage. */
+    private fun ArielUiState.withStoredEditBaseline(): ArielUiState {
+        val stored = bundles.find { it.id == bundleEdit.bundleId } ?: return this
+        return copy(
+            bundleEdit = bundleEdit.copy(
+                originalTotalBytes = stored.totalSize,
+                originalBookmarked = stored.bookmarked,
+            ),
+        )
+    }
+
+    private fun ArielUiState.withTypedTags(text: String, keepLast: Boolean): ArielUiState {
+        val typed = addTypedTags(uploadTags, text, keepLast)
+        return copy(uploadTags = typed.tags, uploadTagInput = typed.input, uploadTagError = typed.error)
+    }
+
+    private fun BundleEditUiState.withTypedTags(text: String, keepLast: Boolean): BundleEditUiState {
+        val typed = addTypedTags(tags, text, keepLast)
+        return copy(tags = typed.tags, tagInput = typed.input, tagError = typed.error)
+    }
+
+    private class TypedTags(val tags: List<String>, val input: String, val error: String?)
+
     /**
      * Adds the comma separated tags of [text]. With [keepLast] the part after the last comma stays in the
      * field because it is still being typed. A refused tag stays there too, together with the reason.
      */
-    private fun ArielUiState.withTypedTags(text: String, keepLast: Boolean): ArielUiState {
+    private fun addTypedTags(current: List<String>, text: String, keepLast: Boolean): TypedTags {
         val parts = text.split(',')
         val finished = if (keepLast) parts.dropLast(1) else parts
-        var tags = uploadTags
+        var tags = current
         finished.forEachIndexed { index, part ->
             val tag = normalizeTag(part)
             if (tag.isEmpty() || tags.any { it.equals(tag, ignoreCase = true) }) return@forEachIndexed
@@ -621,18 +690,18 @@ class ArielViewModel(
                 else -> null
             }
             if (refusal != null) {
-                return copy(
-                    uploadTags = tags,
-                    uploadTagInput = parts.drop(index).joinToString(","),
-                    uploadTagError = tagAndBookmarkErrorMessage(refusal),
+                return TypedTags(
+                    tags = tags,
+                    input = parts.drop(index).joinToString(","),
+                    error = tagAndBookmarkErrorMessage(refusal),
                 )
             }
             tags = tags + tag
         }
-        return copy(
-            uploadTags = tags,
-            uploadTagInput = if (keepLast) parts.last().trimStart() else "",
-            uploadTagError = null,
+        return TypedTags(
+            tags = tags,
+            input = if (keepLast) parts.last().trimStart() else "",
+            error = null,
         )
     }
 
@@ -858,6 +927,7 @@ class ArielViewModel(
         loadJob?.cancel()
         loadGeneration++
         pendingDownload = null
+        abortEditSave()
         clearStatusDialogueRevert()
         resetAppUpdate()
         cancelAndClearDirectTransferState()
@@ -932,7 +1002,7 @@ class ArielViewModel(
                         } else {
                             it.dialogue
                         },
-                    ).withStoredSelection()
+                    ).withStoredSelection().withStoredEditBaseline()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -995,6 +1065,7 @@ class ArielViewModel(
         loadJob?.cancel()
         loadGeneration++
         pendingDownload = null
+        abortEditSave()
         clearStatusDialogueRevert()
         resetAppUpdate()
         cancelAndClearDirectTransferState()
@@ -1239,9 +1310,19 @@ class ArielViewModel(
         }
     }
 
+    /** The edit screen and the upload screen share the pickers, but not what keeps them closed. */
+    private fun canPickFiles(): Boolean {
+        val current = _state.value
+        return if (current.route == ScreenRoute.BUNDLE_EDIT) !current.bundleEdit.isSaving else !current.isUploading
+    }
+
     private fun onFilesPicked(files: List<UploadFileDraft>) {
         if (files.isEmpty()) return
         val current = _state.value
+        if (current.route == ScreenRoute.BUNDLE_EDIT) {
+            updateEditFiles { it.copy(newFiles = mergeDrafts(it.newFiles, files)) }
+            return
+        }
         val merged = mergeDrafts(current.uploadFiles, files)
         val shouldSpeakMany = merged.size > current.uploadFiles.size && merged.size >= MANY_FILES_THRESHOLD
         if (shouldSpeakMany) clearStatusDialogueRevert()
@@ -1704,7 +1785,7 @@ class ArielViewModel(
                             bundleTotal = response.storage.bundleCount,
                             storage = response.storage,
                             isLoadingData = false,
-                        )
+                        ).withStoredEditBaseline()
                     }
                     if (interruptedLoad) loadData(allowStorageHighLine = false)
                     if (!_state.value.isDeleteMode) {
@@ -1802,6 +1883,205 @@ class ArielViewModel(
                 }
             } finally {
                 _state.update { it.copy(isDeleting = false) }
+            }
+        }
+    }
+
+    private fun openBundleEdit(bundle: BundleDto) {
+        val current = _state.value
+        if (current.isDeleteMode) return
+        if (current.bundleEdit.isSaving) {
+            // Another screen was opened over a running save, which has to end before the next edit.
+            setRoute(ScreenRoute.BUNDLE_EDIT)
+            return
+        }
+        clearStatusDialogueRevert()
+        _state.update {
+            it.copy(
+                bundleEdit = BundleEditUiState(
+                    bundleId = bundle.id,
+                    originalTotalBytes = bundle.totalSize,
+                    originalBookmarked = bundle.bookmarked,
+                    existingFiles = bundle.files.sortedBy { file -> file.sortOrder },
+                    titleInput = bundle.title.orEmpty(),
+                    memoInput = bundle.memo.orEmpty(),
+                    tags = bundle.tags,
+                ),
+                dialogue = DialogueLine(ArielExpression.DEFAULT, "고칠 내용 정리되면 저장 눌러요. 바로 반영해 둘게요."),
+                errorMessage = null,
+                noticeMessage = null,
+            )
+        }
+        setRoute(ScreenRoute.BUNDLE_EDIT)
+    }
+
+    /** Ends a running save first; without one it drops the edit and shows the list as it was left. */
+    private fun cancelBundleEdit() {
+        val current = _state.value
+        if (current.route != ScreenRoute.BUNDLE_EDIT) return
+        if (current.bundleEdit.isSaving) {
+            cancelActiveBundleEditSave()
+            return
+        }
+        clearStatusDialogueRevert()
+        setRoute(ScreenRoute.DOWNLOAD)
+        _state.update {
+            it.copy(bundleEdit = BundleEditUiState(), dialogue = line(DialogueAction.ENTER_DOWNLOAD))
+        }
+    }
+
+    /** The values of a running save are fixed. */
+    private fun updateEdit(change: (BundleEditUiState) -> BundleEditUiState) = _state.update {
+        if (it.bundleEdit.isSaving) it else it.copy(bundleEdit = change(it.bundleEdit))
+    }
+
+    /** Other files need another amount of storage, so an answer given for the old ones is void. */
+    private fun updateEditFiles(change: (BundleEditUiState) -> BundleEditUiState) = updateEdit {
+        change(it).copy(confirmingFifoSave = false, errorMessage = null)
+    }
+
+    private fun abortEditSave() {
+        editSaveToken++
+        editSaveJob?.cancel()
+        editSaveJob = null
+    }
+
+    private fun cancelActiveBundleEditSave() {
+        if (!_state.value.bundleEdit.isSaving) return
+        abortEditSave()
+        _state.update {
+            it.copy(
+                bundleEdit = it.bundleEdit.copy(
+                    isSaving = false,
+                    saveProgress = null,
+                    confirmingFifoSave = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    private fun saveBundleEdit(bypassFifoConfirm: Boolean) {
+        val snapshot = _state.value
+        if (snapshot.bundleEdit.isSaving || snapshot.bundleEdit.bundleId.isEmpty()) return
+        if (!snapshot.canSaveBundleEdit) {
+            // The edit screen already says why.
+            updateEdit { it.copy(confirmingFifoSave = false) }
+            return
+        }
+        val deviceId = snapshot.deviceId
+        if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            updateEdit { it.copy(confirmingFifoSave = false, errorMessage = "기기 승인이 필요합니다") }
+            return
+        }
+        // A tag typed without adding it belongs to the bundle too.
+        val edit = _state.updateAndGet {
+            it.copy(bundleEdit = it.bundleEdit.withTypedTags(it.bundleEdit.tagInput, keepLast = false))
+        }.bundleEdit
+        if (edit.tagError != null) {
+            updateEdit { it.copy(confirmingFifoSave = false) }
+            return
+        }
+        if (!bypassFifoConfirm && snapshot.editNeedsFifoEviction) {
+            updateEdit { it.copy(confirmingFifoSave = true, errorMessage = null) }
+            return
+        }
+        val newFiles = edit.newFiles
+        val keepFileIds = edit.activeExistingFiles.map { it.id }
+        val knownTotal = if (newFiles.any { it.sizeBytes < 0L }) -1L else edit.newFilesKnownBytes
+        val token = ++editSaveToken
+        updateEdit {
+            it.copy(
+                isSaving = true,
+                saveProgress = TransferProgress("저장", 0L, knownTotal),
+                confirmingFifoSave = false,
+                errorMessage = null,
+            )
+        }
+        editSaveJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            var bytesSent = 0L
+            suspend fun send(url: String) = withContext(ioDispatcher) {
+                backendClient.updateBundle(
+                    serverUrl = url,
+                    deviceId = deviceId,
+                    bundleId = edit.bundleId,
+                    title = edit.titleInput.trim(),
+                    memo = edit.memoInput.trim(),
+                    tags = edit.tags,
+                    keepFileIds = keepFileIds,
+                    newFiles = newFiles,
+                    sourceReader = uploadSourceReader,
+                ) { progress ->
+                    bytesSent = maxOf(bytesSent, progress.bytesTransferred)
+                    _state.update {
+                        if (it.bundleEdit.isSaving && editSaveToken == token) {
+                            it.copy(bundleEdit = it.bundleEdit.copy(saveProgress = progress))
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+            try {
+                val response = try {
+                    send(activeUrl)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Only retry on another port when no payload bytes were written yet.
+                    if (bytesSent > 0L) throw e
+                    activeUrl = tryFallbackServerPort(activeUrl, e) ?: throw e
+                    send(activeUrl)
+                }
+                if (editSaveToken != token || !isCurrent(activeUrl, deviceId)) return@launch
+                val interruptedLoad = _state.value.isLoadingData
+                // A list requested before the save would bring the old bundle back.
+                loadJob?.cancel()
+                loadGeneration++
+                val evicted = response.evictedBundleIds.toSet()
+                val onEditScreen = _state.value.route == ScreenRoute.BUNDLE_EDIT
+                if (onEditScreen) setRoute(ScreenRoute.DOWNLOAD)
+                _state.update {
+                    it.copy(
+                        bundles = it.bundles
+                            .filterNot { b -> b.id in evicted }
+                            .map { b -> if (b.id == response.bundle.id) response.bundle else b },
+                        bundleTotal = response.storage.bundleCount,
+                        storage = response.storage,
+                        isLoadingData = false,
+                        bundleEdit = BundleEditUiState(),
+                    ).withStoredSelection()
+                }
+                if (interruptedLoad) loadData(allowStorageHighLine = false)
+                showTemporaryStatusDialogue(
+                    text = if (evicted.isNotEmpty()) {
+                        "수정한 내용 반영해 뒀어요. 오래된 묶음 ${evicted.size}개를 정리했어요."
+                    } else {
+                        "수정한 내용 반영해 뒀어요. 확인해 봐요."
+                    },
+                    restoreTo = if (onEditScreen) line(DialogueAction.ENTER_DOWNLOAD) else null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (editSaveToken == token && isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    handlePendingForbidden(e)
+                    val message = describeError(e, FailureContext.BUNDLE_EDIT)
+                    _state.update {
+                        it.copy(
+                            bundleEdit = it.bundleEdit.copy(errorMessage = message),
+                            errorMessage = if (it.route == ScreenRoute.BUNDLE_EDIT) it.errorMessage else message,
+                        )
+                    }
+                }
+            } finally {
+                if (editSaveToken == token) {
+                    editSaveJob = null
+                    _state.update {
+                        it.copy(bundleEdit = it.bundleEdit.copy(isSaving = false, saveProgress = null))
+                    }
+                }
             }
         }
     }
@@ -2283,10 +2563,14 @@ class ArielViewModel(
         GENERAL,
         UPLOAD,
         DOWNLOAD,
+        BUNDLE_EDIT,
     }
 
+    private fun describeErrorCode(code: String, context: FailureContext): String? =
+        if (context == FailureContext.BUNDLE_EDIT) bundleEditErrorMessage(code) else tagAndBookmarkErrorMessage(code)
+
     private fun describeError(error: Throwable, context: FailureContext = FailureContext.GENERAL): String = when {
-        error is ArielApiException -> tagAndBookmarkErrorMessage(error.code) ?: when (error.statusCode) {
+        error is ArielApiException -> describeErrorCode(error.code, context) ?: when (error.statusCode) {
             401 -> if (error.code == "TIMESTAMP_EXPIRED") {
                 "기기 시간이 서버와 60초 이상 차이 나 인증이 만료됐습니다 (401)"
             } else {
@@ -2299,7 +2583,8 @@ class ArielViewModel(
             else -> "서버 오류가 발생했습니다 (${error.statusCode})"
         }
         error is SecurityException -> "파일 접근 권한이 없습니다"
-        error is FileNotFoundException && context == FailureContext.UPLOAD -> "선택한 파일을 읽을 수 없습니다"
+        error is FileNotFoundException &&
+            (context == FailureContext.UPLOAD || context == FailureContext.BUNDLE_EDIT) -> "선택한 파일을 읽을 수 없습니다"
         error is FileNotFoundException && context == FailureContext.DOWNLOAD -> "저장 위치에 접근할 수 없습니다"
         error is IOException && context == FailureContext.DOWNLOAD -> "네트워크 또는 저장 공간 오류가 발생했습니다"
         error is IOException -> "네트워크 오류가 발생했습니다"

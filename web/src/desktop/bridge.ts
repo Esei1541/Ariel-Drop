@@ -180,6 +180,20 @@ export const desktop = {
       input.files,
       options,
     ),
+  updateBundle: <T>(
+    input: {
+      bundleId: string;
+      title: string;
+      memo: string;
+      tags: string[];
+      keepFileIds: string[];
+      newFiles: (File | DesktopFile)[];
+    },
+    options: Parameters<typeof runJob>[3],
+  ) => {
+    const { newFiles, ...fields } = input;
+    return runJob<T>('update_bundle', fields, newFiles, options);
+  },
   sendDirect: <T>(
     input: { target: string; files: (File | DesktopFile)[] },
     options: Parameters<typeof runJob>[3],

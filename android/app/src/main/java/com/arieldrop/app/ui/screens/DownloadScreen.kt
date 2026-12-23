@@ -89,7 +89,7 @@ internal fun formatBundleDate(epochMillis: Long): String =
 private fun BundleDto.displayTitle(): String =
     title?.takeIf { it.isNotBlank() } ?: formatBundleDate(createdAt)
 
-private fun FileDto.isImageFile(): Boolean =
+internal fun FileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
 
 private fun FileDto.toRailFile() = RailFile(
@@ -482,7 +482,7 @@ private fun BundleCard(
     }
 }
 
-/** Title with its bookmark, date and size, memo and tags. */
+/** Title with its edit button and bookmark, date and size, memo and tags. */
 @Composable
 private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
     Row(
@@ -501,15 +501,25 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
                 .testTag("bundle_title_${bundle.id}"),
         )
         if (!state.isDeleteMode) {
-            ArielFramelessIconButton(
-                contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
-                onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
-                enabled = bundle.id !in state.bookmarkingBundleIds,
-                disabledAlpha = 1f,
-                touchSize = 30.dp,
-                modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
-            ) {
-                BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                ArielFramelessIconButton(
+                    contentDescription = "묶음 수정",
+                    onClick = { onIntent(ArielIntent.OpenBundleEdit(bundle)) },
+                    touchSize = 30.dp,
+                    modifier = Modifier.testTag("bundle_edit_btn_${bundle.id}"),
+                ) {
+                    ArielIconImage(ArielIcon.PENCIL, ArielColors.InkMuted, 16.dp)
+                }
+                ArielFramelessIconButton(
+                    contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
+                    onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
+                    enabled = bundle.id !in state.bookmarkingBundleIds,
+                    disabledAlpha = 1f,
+                    touchSize = 30.dp,
+                    modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
+                ) {
+                    BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+                }
             }
         } else if (bundle.bookmarked) {
             Box(Modifier.testTag("bundle_bookmark_mark_${bundle.id}")) {

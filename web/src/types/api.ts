@@ -140,6 +140,8 @@ export interface UploadBundleResponse {
   storage: StorageStats;
 }
 
+export type UpdateBundleResponse = UploadBundleResponse;
+
 export interface TagListResponse {
   tags: TagCountDto[];
 }

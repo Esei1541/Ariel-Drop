@@ -54,6 +54,7 @@ import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
+import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.innerCard
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -77,7 +78,7 @@ private fun Modifier.absorbTaps(): Modifier = clickable(
 
 /**
  * Full screen viewer frame: file name with position on top, arrows beside the picture, size and one
- * action at the bottom. Arrows stop at both ends.
+ * action at the bottom. Arrows stop at both ends. [counterBadge] stands right of the position.
  */
 @Composable
 private fun LightboxFrame(
@@ -88,6 +89,7 @@ private fun LightboxFrame(
     pageKey: ((Int) -> Any)?,
     onDismiss: () -> Unit,
     action: (@Composable () -> Unit)?,
+    counterBadge: (@Composable () -> Unit)? = null,
     page: @Composable (Int) -> Unit,
 ) {
     val count = pagerState.pageCount
@@ -148,13 +150,19 @@ private fun LightboxFrame(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("lightbox_filename"),
                     )
-                    ArielText(
-                        text = "${index + 1} / $count",
-                        size = 12f,
-                        color = Color(255, 244, 214).copy(alpha = 0.72f),
-                        maxLines = 1,
-                        modifier = Modifier.testTag("lightbox_counter"),
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ArielText(
+                            text = "${index + 1} / $count",
+                            size = 12f,
+                            color = Color(255, 244, 214).copy(alpha = 0.72f),
+                            maxLines = 1,
+                            modifier = Modifier.testTag("lightbox_counter"),
+                        )
+                        counterBadge?.invoke()
+                    }
                 }
                 ArielFramelessIconButton(
                     contentDescription = "닫기",
@@ -468,29 +476,163 @@ internal fun UploadDraftLightboxDialog(
         },
     ) { page ->
         val draft = drafts.getOrNull(page) ?: return@LightboxFrame
-        val loadState by produceState<LightboxLoadState>(LightboxLoadState.Loading, draft.uriString) {
-            val cachedThumb = LocalDraftThumbnailCache.get(draft.uriString)
-            if (cachedThumb != null) {
-                value = LightboxLoadState.Placeholder(cachedThumb)
-            }
-            val media = runCatching { loadMedia(draft) }.getOrNull()
-            if (media != null) {
-                value = LightboxLoadState.Ready(media)
-                return@produceState
-            }
-            val fallbackThumb = cachedThumb ?: runCatching { loadThumbnail(draft) }.getOrNull()
-            value = if (fallbackThumb != null) {
-                LightboxLoadState.Ready(LightboxMedia.Static(fallbackThumb))
-            } else {
-                LightboxLoadState.Unavailable
-            }
-        }
-        LightboxMediaStage(
-            loadState = loadState,
-            contentDescription = draft.displayName,
+        DraftLightboxPage(
+            draft = draft,
             page = page,
             isCurrentPage = page == currentIndex,
+            loadThumbnail = loadThumbnail,
+            loadMedia = loadMedia,
         )
+    }
+}
+
+@Composable
+private fun DraftLightboxPage(
+    draft: UploadFileDraft,
+    page: Int,
+    isCurrentPage: Boolean,
+    loadThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
+    loadMedia: suspend (UploadFileDraft) -> LightboxMedia?,
+) {
+    val loadState by produceState<LightboxLoadState>(LightboxLoadState.Loading, draft.uriString) {
+        val cachedThumb = LocalDraftThumbnailCache.get(draft.uriString)
+        if (cachedThumb != null) {
+            value = LightboxLoadState.Placeholder(cachedThumb)
+        }
+        val media = runCatching { loadMedia(draft) }.getOrNull()
+        if (media != null) {
+            value = LightboxLoadState.Ready(media)
+            return@produceState
+        }
+        val fallbackThumb = cachedThumb ?: runCatching { loadThumbnail(draft) }.getOrNull()
+        value = if (fallbackThumb != null) {
+            LightboxLoadState.Ready(LightboxMedia.Static(fallbackThumb))
+        } else {
+            LightboxLoadState.Unavailable
+        }
+    }
+    LightboxMediaStage(
+        loadState = loadState,
+        contentDescription = draft.displayName,
+        page = page,
+        isCurrentPage = isCurrentPage,
+    )
+}
+
+/** Picture of the edit screen: one that is stored already, or one picked just now. */
+internal sealed interface EditLightboxImage {
+    val key: String
+
+    data class Existing(val file: FileDto, val markedForDelete: Boolean) : EditLightboxImage {
+        override val key: String get() = file.id
+    }
+
+    data class New(val draft: UploadFileDraft) : EditLightboxImage {
+        override val key: String get() = draft.uriString
+    }
+}
+
+/** Shows stored and new pictures in one row. A stored one is only marked, a new one leaves the list. */
+@Composable
+internal fun BundleEditLightboxDialog(
+    images: List<EditLightboxImage>,
+    initialIndex: Int,
+    actionEnabled: Boolean,
+    onToggleDelete: (FileDto) -> Unit,
+    onRemoveNew: (UploadFileDraft) -> Unit,
+    onDismiss: () -> Unit,
+    loadPreview: suspend (FileDto) -> ByteArray?,
+    loadThumbnail: suspend (String) -> ByteArray?,
+    loadDraftThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
+    loadDraftMedia: suspend (UploadFileDraft) -> LightboxMedia?,
+) {
+    if (images.isEmpty()) return
+
+    val context = LocalContext.current
+    val cacheDir = remember(context) { context.cacheDir }
+    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, images.lastIndex)) { images.size }
+    LaunchedEffect(images.size) {
+        if (pagerState.currentPage > images.lastIndex) {
+            pagerState.scrollToPage(images.lastIndex)
+        }
+    }
+
+    val currentIndex = pagerState.currentPage.coerceIn(0, images.lastIndex)
+    val current = images[currentIndex]
+    val marked = current is EditLightboxImage.Existing && current.markedForDelete
+    LightboxFrame(
+        dialogTag = "edit_lightbox_dialog",
+        fileName = when (current) {
+            is EditLightboxImage.Existing -> current.file.originalName
+            is EditLightboxImage.New -> current.draft.displayName
+        },
+        sizeBytes = when (current) {
+            is EditLightboxImage.Existing -> current.file.size
+            is EditLightboxImage.New -> current.draft.sizeBytes
+        },
+        pagerState = pagerState,
+        pageKey = { index -> images.getOrNull(index)?.key ?: "removed_$index" },
+        onDismiss = onDismiss,
+        action = {
+            ArielButton(
+                text = when {
+                    current is EditLightboxImage.New -> "목록에서 제거"
+                    marked -> "삭제 취소"
+                    else -> "삭제 예정으로 표시"
+                },
+                onClick = {
+                    when (current) {
+                        is EditLightboxImage.Existing -> onToggleDelete(current.file)
+                        is EditLightboxImage.New -> onRemoveNew(current.draft)
+                    }
+                },
+                style = if (marked) ArielButtonStyle.PEARL else ArielButtonStyle.DANGER,
+                enabled = actionEnabled,
+                height = 38.dp,
+                fontSize = 13f,
+                icon = { ArielIconImage(if (marked) ArielIcon.ROTATE_CCW else ArielIcon.TRASH, it, 15.dp) },
+                modifier = Modifier.testTag("edit_lightbox_action_button"),
+            )
+        },
+        counterBadge = if (marked) {
+            {
+                ArielText(
+                    text = "삭제 예정",
+                    size = 10.5f,
+                    weight = FontWeight.Bold,
+                    color = ArielColors.OnRoyal,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .background(ArielColors.Rose, PillShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("edit_lightbox_marked_badge"),
+                )
+            }
+        } else {
+            null
+        },
+    ) { page ->
+        when (val image = images.getOrNull(page) ?: return@LightboxFrame) {
+            is EditLightboxImage.Existing -> LightboxPage(
+                file = image.file,
+                page = page,
+                isCurrentPage = page == currentIndex,
+                cacheDir = cacheDir,
+                fetchPreview = { file ->
+                    val key = PreviewByteCache.key(file)
+                    PreviewByteCache.get(cacheDir, key)
+                        ?: loadPreview(file)?.also { PreviewByteCache.put(cacheDir, key, it) }
+                },
+                loadThumbnail = loadThumbnail,
+            )
+            is EditLightboxImage.New -> DraftLightboxPage(
+                draft = image.draft,
+                page = page,
+                isCurrentPage = page == currentIndex,
+                loadThumbnail = loadDraftThumbnail,
+                loadMedia = loadDraftMedia,
+            )
+        }
     }
 }
 

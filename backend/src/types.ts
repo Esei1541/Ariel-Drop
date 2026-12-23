@@ -230,6 +230,15 @@ export interface StagingSession {
   cleanup(): Promise<void>;
 }
 
+/** A staging session of a shared bundle, which an edit may partly fill with stored files. */
+export interface BundleStagingSession extends StagingSession {
+  /**
+   * Counts bytes already stored for the same bundle against the staging budget, replacing any
+   * earlier value. Throws when they no longer fit beside what has been received.
+   */
+  reserveKeptBytes(bytes: number): void;
+}
+
 export interface CommitBundleResult {
   bundle: BundleWithFiles;
   evictedBundleIds: string[];

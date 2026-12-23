@@ -198,6 +198,23 @@ async fn upload_bundle(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn update_bundle(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    job: String,
+    bundle_id: String,
+    title: String,
+    memo: String,
+    tags: Vec<String>,
+    keep_file_ids: Vec<String>,
+    files: Vec<String>,
+) -> Result<Value> {
+    let files = picked.take(&files)?;
+    engine.update_bundle(&job, &bundle_id, &title, &memo, &tags, &keep_file_ids, files).await
+}
+
+#[tauri::command]
 async fn send_direct(
     engine: App<'_>,
     picked: State<'_, PickedFiles>,
@@ -352,6 +369,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         paste_files,
         forget_files,
         upload_bundle,
+        update_bundle,
         send_direct,
         cancel_job,
         download,

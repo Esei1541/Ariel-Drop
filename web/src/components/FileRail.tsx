@@ -11,6 +11,8 @@ interface FileRailProps {
   testId?: string;
   /** Pass item count or key string so fade recalculates whenever children change. */
   itemCount?: number;
+  /** Increment to scroll the rail to its end after appending new files. */
+  scrollToEndSignal?: number;
 }
 
 const FADE_THRESHOLD_PX = 6;
@@ -41,7 +43,12 @@ function computeMask(left: number, remaining: number, maxFade: number): string {
  * - Vertical wheel -> horizontal scroll translation until the rail reaches its end
  * - End spacer (::after) so the final card's right border is never clipped
  */
-export function FileRail({ children, testId, itemCount = 0 }: FileRailProps) {
+export function FileRail({
+  children,
+  testId,
+  itemCount = 0,
+  scrollToEndSignal = 0,
+}: FileRailProps) {
   const railRef = useRef<HTMLUListElement>(null);
   const [maskImage, setMaskImage] = useState<string>('none');
   const [dragging, setDragging] = useState(false);
@@ -79,6 +86,14 @@ export function FileRail({ children, testId, itemCount = 0 }: FileRailProps) {
       window.removeEventListener('resize', updateFade);
     };
   }, [updateFade, itemCount]);
+
+  useEffect(() => {
+    if (scrollToEndSignal <= 0) return;
+    const el = railRef.current;
+    if (!el) return;
+    el.scrollLeft = el.scrollWidth;
+    updateFade();
+  }, [scrollToEndSignal, updateFade]);
 
   useEffect(() => {
     const el = railRef.current;

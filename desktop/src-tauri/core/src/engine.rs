@@ -640,7 +640,33 @@ impl Engine {
         if !tags.is_empty() {
             fields.push(("tags", json!(tags).to_string()));
         }
-        self.upload(job, "/api/v1/bundles", fields, files).await
+        self.upload(job, Method::POST, "/api/v1/bundles", fields, files).await
+    }
+
+    /// Changes a shared bundle. Every field goes out even when it is empty, because leaving one out
+    /// would not clear it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_bundle(
+        self: &Arc<Self>,
+        job: &str,
+        bundle_id: &str,
+        title: &str,
+        memo: &str,
+        tags: &[String],
+        keep_file_ids: &[String],
+        files: Vec<UploadFile>,
+    ) -> Result<Value> {
+        let path = format!("/api/v1/bundles/{bundle_id}");
+        if !matches!(segments(&path).as_slice(), ["bundles", _]) {
+            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+        }
+        let fields = vec![
+            ("title", title.trim().to_owned()),
+            ("memo", memo.trim().to_owned()),
+            ("tags", json!(tags).to_string()),
+            ("keepFileIds", json!(keep_file_ids).to_string()),
+        ];
+        self.upload(job, Method::PATCH, &path, fields, files).await
     }
 
     pub async fn send_direct(
@@ -649,12 +675,14 @@ impl Engine {
         target: &str,
         files: Vec<UploadFile>,
     ) -> Result<Value> {
-        self.upload(job, "/api/v1/direct-transfers", vec![("targetDeviceId", target.to_owned())], files).await
+        let fields = vec![("targetDeviceId", target.to_owned())];
+        self.upload(job, Method::POST, "/api/v1/direct-transfers", fields, files).await
     }
 
     async fn upload(
         self: &Arc<Self>,
         job: &str,
+        method: Method,
         path: &str,
         fields: Vec<(&'static str, String)>,
         files: Vec<UploadFile>,
@@ -672,8 +700,8 @@ impl Engine {
         let work = self.call_while(
             || !sent.load(Ordering::Relaxed),
             |s| {
-                let (fields, files, progress) = (&fields, &files, progress.clone());
-                async move { s.upload(path, fields, files, progress).await }
+                let (method, fields, files, progress) = (method.clone(), &fields, &files, progress.clone());
+                async move { s.upload_with_method(method, path, fields, files, progress).await }
             },
         );
         self.cancelable(job, work).await

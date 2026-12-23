@@ -581,6 +581,111 @@ class ArielApiClientTest {
         assertEquals(0, server.requestCount)
     }
 
+    private suspend fun update(
+        title: String = "제목",
+        memo: String = "",
+        tags: List<String> = emptyList(),
+        keepFileIds: List<String> = listOf("f1"),
+        newFiles: List<UploadFileDraft> = emptyList(),
+        contents: Map<String, ByteArray> = emptyMap(),
+        onProgress: (TransferProgress) -> Unit = {},
+    ) = client.updateBundle(
+        baseUrl, deviceId, "b-1", title, memo, tags, keepFileIds, newFiles, readerOf(contents), onProgress,
+    )
+
+    private fun part(text: String, name: String): String {
+        val header = text.indexOf("name=\"$name\"")
+        assertTrue("part $name is missing", header >= 0)
+        return text.substring(text.indexOf("\r\n\r\n", header) + 4).substringBefore("\r\n--")
+    }
+
+    @Test
+    fun updateBundleStreamsPatchMultipartWithUnsignedPayloadAndProgress() = runBlocking {
+        server.enqueue(
+            json("""{"bundle":${bundleJson("b-1")},"evictedBundleIds":["old"],"storage":$STORAGE_JSON}"""),
+        )
+        val content = ByteArray(150_000) { (it % 251).toByte() }
+        val events = mutableListOf<TransferProgress>()
+        val response = update(
+            title = "  여행  ",
+            memo = " 메모 내용 ",
+            tags = listOf("여행", "따옴표\"포함"),
+            keepFileIds = listOf("f1", "f2"),
+            newFiles = listOf(draft("new", "사진.bin", content.size.toLong())),
+            contents = mapOf("new" to content),
+        ) { events += it }
+        assertEquals("b-1", response.bundle.id)
+        assertEquals(listOf("old"), response.evictedBundleIds)
+
+        val recorded = take()
+        assertEquals("PATCH", recorded.method)
+        assertEquals("/api/v1/bundles/b-1", recorded.path)
+        assertTrue(recorded.getHeader("Content-Type")!!.startsWith("multipart/form-data; boundary="))
+        assertSigned(recorded, "UNSIGNED-PAYLOAD")
+
+        val raw = recorded.body.clone().readByteString()
+        val text = raw.utf8()
+        assertEquals("여행", part(text, "title"))
+        assertEquals("메모 내용", part(text, "memo"))
+        assertEquals("[\"여행\",\"따옴표\\\"포함\"]", part(text, "tags"))
+        assertEquals("[\"f1\",\"f2\"]", part(text, "keepFileIds"))
+        assertTrue(text.contains("name=\"files\"; filename=\"사진.bin\""))
+        assertTrue(raw.indexOf(content) >= 0)
+
+        assertTrue(events.all { it.totalBytes == content.size.toLong() })
+        assertTrue(events.any { it.bytesTransferred in 1 until content.size.toLong() })
+        assertEquals(content.size.toLong(), events.last().bytesTransferred)
+    }
+
+    @Test
+    fun updateBundleAlwaysSendsEmptyFields() = runBlocking {
+        server.enqueue(uploadSuccess().setResponseCode(200))
+        update(title = "   ", memo = "", tags = emptyList(), keepFileIds = listOf("f1"))
+        val cleared = take()
+        assertSigned(cleared, "UNSIGNED-PAYLOAD")
+        val text = cleared.body.clone().readUtf8()
+        assertEquals("", part(text, "title"))
+        assertEquals("", part(text, "memo"))
+        assertEquals("[]", part(text, "tags"))
+        assertEquals("[\"f1\"]", part(text, "keepFileIds"))
+        assertFalse(text.contains("name=\"files\""))
+
+        server.enqueue(uploadSuccess().setResponseCode(200))
+        update(
+            keepFileIds = emptyList(),
+            newFiles = listOf(draft("a", "a.txt", 1L)),
+            contents = mapOf("a" to byteArrayOf(1)),
+        )
+        assertEquals("[]", part(take().body.readUtf8(), "keepFileIds"))
+    }
+
+    @Test
+    fun updateBundleRefusalsAreExplainedForSaving() = runBlocking {
+        val expected = mapOf(
+            (413 to "BOOKMARK_STORAGE_FULL") to "북마크된 묶음으로 저장 공간이 가득 차 저장할 수 없습니다",
+            (413 to "BUNDLE_EXCEEDS_MAX_STORAGE") to "단일 묶음 상한을 초과했습니다 (413)",
+            (400 to "INVALID_KEEP_FILES") to "파일 목록이 서버와 다릅니다. 새로고침한 뒤 다시 수정해 주세요",
+            (404 to "BUNDLE_NOT_FOUND") to "수정할 묶음을 찾을 수 없습니다 (404)",
+            (400 to "TOO_MANY_TAGS") to "태그는 20개까지 추가할 수 있습니다",
+        )
+        for ((refusal, message) in expected) {
+            val (status, code) = refusal
+            server.enqueue(error(status, code, "server text"))
+            val failure = apiFailure { update() }
+            assertEquals(status, failure.statusCode)
+            assertEquals(code, failure.code)
+            assertEquals(message, failure.message)
+        }
+    }
+
+    @Test
+    fun updateBundleValidatesBeforeSending() = runBlocking {
+        assertEquals("TITLE_TOO_LONG", apiFailure { update(title = "a".repeat(201)) }.code)
+        assertEquals("MEMO_TOO_LONG", apiFailure { update(memo = "a".repeat(4001)) }.code)
+        assertEquals("EMPTY_BUNDLE", apiFailure { update(keepFileIds = emptyList()) }.code)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test
     fun downloadFileDecodesUtf8ContentDisposition() = runBlocking {
         val bytes = "file-content".toByteArray()

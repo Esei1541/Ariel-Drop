@@ -20,7 +20,7 @@ import { watchMultipartCompletion } from '../storage/multipartWatch.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import { normalizeTags, parseTagsField } from '../tags.js';
-import { type StagingSession, toBundleDto } from '../types.js';
+import { type BundleStagingSession, type StagingSession, toBundleDto } from '../types.js';
 
 export interface SharedRoutesDeps {
   db: ArielDatabase;
@@ -30,6 +30,8 @@ export interface SharedRoutesDeps {
 
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
+
+const keepFileIdsSchema = z.array(z.string());
 
 const bookmarkedQuerySchema = z
   .enum(['true', 'false', '1', '0'])
@@ -82,6 +84,21 @@ function parseTextField(
     );
   }
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseKeepFileIds(value: string, truncated: boolean): string[] {
+  const invalid = () =>
+    new BadRequestError('INVALID_KEEP_FILES', 'keepFileIds must be a JSON array of file ids');
+  if (truncated) throw invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw invalid();
+  }
+  const result = keepFileIdsSchema.safeParse(parsed);
+  if (!result.success) throw invalid();
+  return [...new Set(result.data)];
 }
 
 function sendReleaseFile(
@@ -277,6 +294,124 @@ export async function registerSharedRoutes(
       watcher?.dispose();
     }
   });
+
+  app.patch<IdParams>(
+    '/api/v1/bundles/:id',
+    { config: { allowUnsignedMultipart: true } },
+    async (request, reply) => {
+      if (!request.isMultipart()) {
+        throw new BadRequestError('INVALID_CONTENT_TYPE', 'Content-Type must be multipart/form-data');
+      }
+
+      const bundleId = request.params.id;
+      const stagingSession: BundleStagingSession = await storage.createStagingSession();
+      let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
+
+      try {
+        // Refuses an unknown bundle before any file is received.
+        if (!db.getBundleById(bundleId)) {
+          throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+        }
+        if (request.raw.destroyed && !request.raw.readableEnded) {
+          throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before upload started');
+        }
+        watcher = watchMultipartCompletion(request);
+
+        // Fields that are not sent stay undefined and leave the stored value as it is.
+        let title: string | null | undefined;
+        let memo: string | null | undefined;
+        let rawTags: string[] | undefined;
+        let keepFileIds: string[] | undefined;
+
+        for await (const part of request.parts()) {
+          if (part.type === 'field') {
+            const value = String(part.value ?? '');
+            if (part.fieldname === 'title') {
+              title = parseTextField('title', value, TITLE_MAX_LENGTH, part.valueTruncated);
+            } else if (part.fieldname === 'memo') {
+              memo = parseTextField('memo', value, MEMO_MAX_LENGTH, part.valueTruncated);
+            } else if (part.fieldname === 'tags') {
+              const fieldTags = parseTagsField(value, part.valueTruncated);
+              normalizeTags(fieldTags);
+              rawTags = (rawTags ?? []).concat(fieldTags);
+            } else if (part.fieldname === 'keepFileIds') {
+              keepFileIds = parseKeepFileIds(value, part.valueTruncated);
+              const { keptFiles } = db.splitBundleFiles(bundleId, keepFileIds);
+              // Kept files use up part of the size limit of the files still to come.
+              stagingSession.reserveKeptBytes(keptFiles.reduce((sum, file) => sum + file.size, 0));
+            }
+          } else {
+            const staging = stagingSession.stageFileStream({
+              stream: part.file,
+              originalName: part.filename || 'file',
+              mimeType: part.mimetype || 'application/octet-stream',
+            });
+            try {
+              await Promise.race([staging, watcher.aborted]);
+            } catch (err) {
+              // Unblock the consumer and let it settle before the session is removed.
+              if (!part.file.destroyed) part.file.destroy(err as Error);
+              let timer: NodeJS.Timeout | undefined;
+              await Promise.race([
+                staging.catch(() => {}),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, 5_000);
+                }),
+              ]);
+              clearTimeout(timer);
+              throw err;
+            }
+            if (part.file.truncated) {
+              throw new PayloadTooLargeError(
+                'BUNDLE_EXCEEDS_MAX_STORAGE',
+                'Upload exceeds the maximum storage size',
+              );
+            }
+          }
+        }
+
+        watcher.assertComplete();
+
+        if (keepFileIds === undefined) {
+          throw new BadRequestError('INVALID_KEEP_FILES', 'keepFileIds is required');
+        }
+        if (keepFileIds.length + stagingSession.files.length === 0) {
+          throw new BadRequestError('EMPTY_BUNDLE', 'A bundle must keep or add at least one file');
+        }
+
+        const result = await storage.updateBundle({
+          bundleId,
+          stagingSession,
+          keepFileIds,
+          title,
+          memo,
+          tags: rawTags === undefined ? undefined : normalizeTags(rawTags),
+          uploadedByDeviceId: request.authenticatedDevice?.id ?? null,
+        });
+
+        return reply.code(200).send({
+          bundle: toBundleDto(result.bundle),
+          evictedBundleIds: result.evictedBundleIds,
+          storage: result.storage,
+        });
+      } catch (err) {
+        // Discard whatever the client is still sending so it can read the error response.
+        request.raw.unpipe();
+        request.raw.resume();
+        if (
+          err instanceof PayloadTooLargeError ||
+          (typeof (err as { statusCode?: unknown })?.statusCode === 'number' &&
+            (err as { statusCode: number }).statusCode === 413)
+        ) {
+          reply.header('Connection', 'close');
+        }
+        await stagingSession.cleanup();
+        throw err;
+      } finally {
+        watcher?.dispose();
+      }
+    },
+  );
 
   app.get('/api/v1/bundles', async (request) => {
     const { limit, offset, q, category, bookmarked } = listQuerySchema.parse(request.query);

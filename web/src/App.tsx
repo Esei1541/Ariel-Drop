@@ -17,6 +17,7 @@ import {
   PcCharacterStage,
 } from './components/CharacterStage';
 import { MobileRings, PcRings } from './components/Decor';
+import { BundleEditPanel } from './components/BundleEditPanel';
 import { DevicesPanel } from './components/DevicesPanel';
 import { DirectTransferPanel } from './components/DirectTransferPanel';
 import { DownloadPanel } from './components/DownloadPanel';
@@ -56,7 +57,11 @@ const DESKTOP_VIEWS: Record<string, ActiveView> = {
 /** Screens of the desktop app with the narrower speech bubble of its design. */
 const DESK_ONLY_VIEWS = new Set<ActiveView>(['lobby', 'settings', 'connection', 'receive']);
 /** Screens a missed transfer does not replace: files may be getting picked, or one is shown. */
-const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'direct', 'receive']);
+const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'edit', 'direct', 'receive']);
+
+function isDownloadOrEdit(view: ActiveView): boolean {
+  return view === 'download' || view === 'edit';
+}
 
 function viewFromPathname(pathname: string): ActiveView {
   if (isDesktop && DESKTOP_VIEWS[pathname]) return DESKTOP_VIEWS[pathname];
@@ -69,6 +74,7 @@ function viewFromPathname(pathname: string): ActiveView {
 
 function pathnameForView(view: ActiveView): string {
   if (view === 'lobby') return '/';
+  if (view === 'edit') return '/download';
   return `/${view}`;
 }
 
@@ -102,6 +108,8 @@ export function App() {
   const directSendingRef = useRef(false);
   /** Place of the current entry in the session history, so that a blocked move can be undone. */
   const historyIndexRef = useRef(historyIndex());
+  /** Skips the synthetic popstate emitted when UI cancel/save pops the edit history entry. */
+  const skipNextPopStateRef = useRef(false);
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const storageRef = useRef<StorageStats | null>(null);
   storageRef.current = storage;
@@ -112,7 +120,9 @@ export function App() {
   /** All bundles of the server, whatever is searched. */
   const [unfilteredTotal, setUnfilteredTotal] = useState(0);
   /** What the download screen looks for right now. */
+  const [downloadQuery, setDownloadQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
   const bundleQueryRef = useRef<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const [editingBundle, setEditingBundle] = useState<BundleDto | null>(null);
   /** What `bundles` is the answer to. */
   const [loadedQuery, setLoadedQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
   const loadedQueryRef = useRef(loadedQuery);
@@ -356,6 +366,7 @@ export function App() {
     (next: BundleQuery) => {
       const previous = bundleQueryRef.current;
       bundleQueryRef.current = next;
+      setDownloadQuery(next);
       const filterChanged = next.bookmarkOnly !== previous.bookmarkOnly;
       const categoryChanged = next.category !== previous.category;
       if (filterChanged) setTagCounts(null);
@@ -380,6 +391,7 @@ export function App() {
       isFilteredQuery(bundleQueryRef.current) || isFilteredQuery(loadedQueryRef.current);
     clearSearchTimer();
     bundleQueryRef.current = EMPTY_BUNDLE_QUERY;
+    setDownloadQuery(EMPTY_BUNDLE_QUERY);
     if (filtered) setTagCounts(null);
     return filtered;
   }, [clearSearchTimer]);
@@ -468,6 +480,11 @@ export function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (skipNextPopStateRef.current) {
+        skipNextPopStateRef.current = false;
+        historyIndexRef.current = historyIndex();
+        return;
+      }
       const view = viewFromPathname(window.location.pathname);
       if (directSendingRef.current) {
         const offset = historyIndexRef.current - historyIndex();
@@ -475,10 +492,19 @@ export function App() {
         return;
       }
       historyIndexRef.current = historyIndex();
-      if (view !== activeViewRef.current && resetBundleQuery()) void refreshBundles();
+      const leavingEditToDownload = activeViewRef.current === 'edit' && view === 'download';
+      const stayingInDownloadFlow =
+        isDownloadOrEdit(activeViewRef.current) && isDownloadOrEdit(view);
+      if (view !== activeViewRef.current && !stayingInDownloadFlow && resetBundleQuery()) {
+        void refreshBundles();
+      }
+      if (view !== 'edit') setEditingBundle(null);
       activeViewRef.current = view;
       setActiveView(view);
-      if (view === 'download') void refreshTags();
+      if (view === 'download') {
+        if (leavingEditToDownload) void refreshUnfoldedBundles(true);
+        void refreshTags();
+      }
       if (view === 'lobby') triggerDialogue('returnHome');
       else if (view === 'upload') {
         const currentStorage = storageRef.current;
@@ -500,7 +526,7 @@ export function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [devices, refreshBundles, refreshTags, resetBundleQuery, triggerDialogue]);
+  }, [devices, refreshBundles, refreshTags, refreshUnfoldedBundles, resetBundleQuery, triggerDialogue]);
 
   const pendingCount = useMemo(
     () => devices.filter((device) => device.status === 'PENDING').length,
@@ -511,7 +537,9 @@ export function App() {
     (nextView: ActiveView) => {
       if (nextView === activeView || directSendingRef.current) return;
       clearStatusRevert();
-      const listWasFiltered = resetBundleQuery();
+      const stayingInDownloadFlow = isDownloadOrEdit(activeView) && isDownloadOrEdit(nextView);
+      const listWasFiltered = stayingInDownloadFlow ? false : resetBundleQuery();
+      if (nextView !== 'edit') setEditingBundle(null);
       activeViewRef.current = nextView;
       setActiveView(nextView);
       // The lobby and the download screen reload the list anyway.
@@ -539,9 +567,11 @@ export function App() {
         void refreshStorage();
       } else if (nextView === 'download') {
         triggerDialogue('enterDownload');
-        void refreshBundles();
-        void refreshStorage();
-        void refreshTags();
+        if (!stayingInDownloadFlow) {
+          void refreshBundles();
+          void refreshStorage();
+          void refreshTags();
+        }
       } else if (nextView === 'direct') {
         triggerDialogue('enterUpload');
         void refreshDevices();
@@ -612,6 +642,77 @@ export function App() {
       setBundles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     },
     [applyStorage, dropBundles],
+  );
+
+  const openBundleEdit = useCallback(
+    (bundle: BundleDto) => {
+      clearStatusRevert();
+      const state = window.history.state as { view?: string } | null;
+      if (state?.view !== 'edit') {
+        historyIndexRef.current += 1;
+        window.history.pushState({ view: 'edit', index: historyIndexRef.current }, '', '/download');
+      }
+      setEditingBundle(bundle);
+      activeViewRef.current = 'edit';
+      setActiveView('edit');
+      const editLine: DialogueEntry = {
+        expr: 'default',
+        text: '고칠 내용 정리되면 저장 눌러요. 바로 반영해 둘게요.',
+      };
+      dialogueRef.current = editLine;
+      setDialogue(editLine);
+      void refreshStorage();
+    },
+    [clearStatusRevert, refreshStorage],
+  );
+
+  const popEditHistory = useCallback(() => {
+    const state = window.history.state as { view?: string } | null;
+    if (state?.view === 'edit') {
+      skipNextPopStateRef.current = true;
+      historyIndexRef.current = Math.max(0, historyIndexRef.current - 1);
+      window.history.back();
+    }
+  }, []);
+
+  const handleEditCancel = useCallback(() => {
+    setEditingBundle(null);
+    activeViewRef.current = 'download';
+    setActiveView('download');
+    popEditHistory();
+    triggerDialogue('enterDownload');
+    void refreshUnfoldedBundles(true);
+    void refreshTags();
+  }, [popEditHistory, refreshTags, refreshUnfoldedBundles, triggerDialogue]);
+
+  const handleEditComplete = useCallback(
+    (result: { bundle: BundleDto; evictedBundleIds: string[]; storage: StorageStats }) => {
+      applyStorage(result.storage);
+      const evicted = new Set(result.evictedBundleIds);
+      setBundles((prev) =>
+        prev
+          .filter((item) => !evicted.has(item.id))
+          .map((item) => (item.id === result.bundle.id ? result.bundle : item)),
+      );
+      if (!isFilteredQuery(bundleQueryRef.current)) {
+        setTotalBundles(result.storage.bundleCount);
+      }
+      // Keep the returned list synced with any changes made on other devices while editing.
+      void refreshUnfoldedBundles(true);
+      void refreshTags();
+      setEditingBundle(null);
+      activeViewRef.current = 'download';
+      setActiveView('download');
+      popEditHistory();
+      triggerDialogue('enterDownload');
+      announceStatus(
+        result.evictedBundleIds.length > 0
+          ? `수정한 내용 반영해 뒀어요. 오래된 묶음 ${result.evictedBundleIds.length}개를 정리했어요.`
+          : '수정한 내용 반영해 뒀어요. 확인해 봐요.',
+        'smile',
+      );
+    },
+    [announceStatus, applyStorage, popEditHistory, refreshTags, refreshUnfoldedBundles, triggerDialogue],
   );
 
   const refreshDownloads = useCallback(async () => {
@@ -846,7 +947,7 @@ export function App() {
               />
             )}
 
-            {activeView === 'download' && (
+            {(activeView === 'download' || (activeView === 'edit' && editingBundle === null)) && (
               <DownloadPanel
                 bundles={bundles}
                 totalBundles={totalBundles}
@@ -860,13 +961,31 @@ export function App() {
                 onAnnounceStatus={announceStatus}
                 onRefresh={refreshDownloads}
                 onLoadMore={loadMoreBundles}
+                query={downloadQuery}
                 onQueryChange={changeBundleQuery}
                 resultQuery={loadedQuery}
                 tagCounts={tagCounts}
+                onEditBundle={openBundleEdit}
                 onBundleUpdated={handleBundleUpdated}
                 onBundlesDeleted={handleBundlesDeleted}
                 notice={unapproved || undefined}
                 downloads={desktopState?.downloads}
+              />
+            )}
+
+            {activeView === 'edit' && editingBundle !== null && (
+              <BundleEditPanel
+                key={editingBundle.id}
+                bundle={editingBundle}
+                storage={storage}
+                onBackHome={handleEditCancel}
+                onCancel={handleEditCancel}
+                onTriggerDialogue={triggerDialogue}
+                onTapAmbient={tapAmbient}
+                onAnnounceStatus={announceStatus}
+                onSaveComplete={handleEditComplete}
+                notice={unapproved || undefined}
+                onDraftChange={setHasDraft}
               />
             )}
 

@@ -572,6 +572,51 @@ async fn tags_bookmarks_and_deletes_several_bundles() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn edits_a_bundle_and_clears_what_is_left_empty() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let dir = backend.dir.path();
+    let files = vec![file(dir, "a.txt", b"first"), file(dir, "b.txt", b"second")];
+    let tags = ["여행".to_owned()];
+    let bundle =
+        app.engine.upload_bundle("job", "바다", "메모", &tags, files).await.unwrap()["bundle"].clone();
+    let id = bundle["id"].as_str().unwrap();
+    let kept = bundle["files"][1]["id"].as_str().unwrap().to_owned();
+
+    let tags = ["산".to_owned(), "Sea, Sand".to_owned()];
+    let added = vec![file(dir, "새 파일.txt", b"third!!")];
+    let keep = [kept.clone()];
+    let result = app.engine.update_bundle("job", id, " 산 ", " 새 메모 ", &tags, &keep, added).await.unwrap();
+    assert_eq!(result["evictedBundleIds"], json!([]));
+    let edited = backend.get("/api/v1/bundles").await["items"][0].clone();
+    assert_eq!(edited["id"], id);
+    assert_eq!((&edited["title"], &edited["memo"]), (&json!("산"), &json!("새 메모")));
+    assert_eq!(edited["tags"], json!(["산", "Sea, Sand"]));
+    assert_eq!((&edited["fileCount"], &edited["totalSize"]), (&json!(2), &json!(13)));
+    assert_eq!(edited["files"][0]["id"], kept.as_str());
+    assert_eq!(edited["files"][1]["originalName"], "새 파일.txt");
+    assert_eq!(backend.get("/api/v1/storage").await["usedBytes"], 13);
+
+    // Without new files. Empty text and tags clear what was there.
+    app.engine.update_bundle("job", id, "", " ", &[], &keep, Vec::new()).await.unwrap();
+    let cleared = backend.get("/api/v1/bundles").await["items"][0].clone();
+    assert_eq!((&cleared["title"], &cleared["memo"]), (&Value::Null, &Value::Null));
+    assert_eq!((&cleared["tags"], &cleared["fileCount"]), (&json!([]), &json!(1)));
+
+    let empty = app.engine.update_bundle("job", id, "", "", &[], &[], Vec::new()).await.unwrap_err();
+    assert_eq!((empty.status, empty.code.as_str()), (400, "EMPTY_BUNDLE"));
+    let unknown = ["gone".to_owned()];
+    let invalid = app.engine.update_bundle("job", id, "", "", &[], &unknown, Vec::new()).await.unwrap_err();
+    assert_eq!((invalid.status, invalid.code.as_str()), (400, "INVALID_KEEP_FILES"));
+    let missing = app.engine.update_bundle("job", "gone", "", "", &[], &keep, Vec::new()).await.unwrap_err();
+    assert_eq!((missing.status, missing.code.as_str()), (404, "BUNDLE_NOT_FOUND"));
+    for id in ["", "../devices/me", "x/bookmark", "x?y"] {
+        let refused = app.engine.update_bundle("job", id, "", "", &[], &keep, Vec::new()).await.unwrap_err();
+        assert_eq!(refused.code, "FORBIDDEN", "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn downloads_leave_nothing_behind_when_they_stop() {
     let backend = Backend::start().await;
     let app = App::approved(&backend).await;

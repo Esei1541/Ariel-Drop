@@ -89,6 +89,11 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
     FILE_VIDEO(FILE_OUTLINE + "M10 11.5v6l5-3z"),
     FILE_AUDIO(FILE_OUTLINE + "M8 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 17v-6l3 1.5"),
     ROTATE("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"),
+    ROTATE_CCW("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"),
+    PENCIL(
+        "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622" +
+            "l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4",
+    ),
     TRASH(
         "M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18" +
             "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",

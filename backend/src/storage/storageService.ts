@@ -10,6 +10,7 @@ import type { ArielDatabase } from '../db/database.js';
 import { BadRequestError, ForbiddenError, PayloadTooLargeError } from '../errors.js';
 import type {
   BundleRecord,
+  BundleStagingSession,
   BundleWithFiles,
   CommitBundleResult,
   FileRecord,
@@ -55,11 +56,12 @@ function resolveInside(baseDir: string, key: string): string {
   return resolved;
 }
 
-class FileStagingSession implements StagingSession {
+class FileStagingSession implements BundleStagingSession {
   private readonly staged: StagedFileInfo[] = [];
   private committedBytes = 0;
-  // Committed bytes plus bytes of in-flight files, so concurrent stages share one budget.
+  // Committed, in-flight and kept bytes, so concurrent stages share one budget.
   private reservedBytes = 0;
+  private keptBytes = 0;
   private nextSortOrder = 0;
   private cleanedUp = false;
 
@@ -77,6 +79,12 @@ class FileStagingSession implements StagingSession {
     return this.staged;
   }
 
+  reserveKeptBytes(bytes: number): void {
+    this.reservedBytes += bytes - this.keptBytes;
+    this.keptBytes = bytes;
+    if (this.reservedBytes > this.maxBytes) throw exceedsMaxStorageError(this.maxBytes);
+  }
+
   async stageFileStream(input: {
     stream: Readable;
     originalName: string;
@@ -85,6 +93,9 @@ class FileStagingSession implements StagingSession {
     if (this.cleanedUp) {
       input.stream.destroy();
       throw new Error('Staging session has already been cleaned up');
+    }
+    if (input.stream.destroyed && !input.stream.readableEnded) {
+      throw new BadRequestError('INCOMPLETE_UPLOAD', 'Upload stream ended before the file was received');
     }
 
     const fileId = randomUUID();
@@ -284,7 +295,7 @@ export class StorageService {
     });
   }
 
-  async createStagingSession(): Promise<StagingSession> {
+  async createStagingSession(): Promise<BundleStagingSession> {
     const stagingId = randomUUID();
     const sessionDir = path.join(this.stagingDir, stagingId);
     await fs.mkdir(sessionDir, { recursive: true });
@@ -404,6 +415,128 @@ export class StorageService {
     }
   }
 
+  /**
+   * Keeps the files named in keepFileIds, removes the others and appends the staged ones.
+   * An undefined title, memo or tags leaves the stored value as it is.
+   */
+  async updateBundle(input: {
+    bundleId: string;
+    stagingSession: StagingSession;
+    keepFileIds: readonly string[];
+    title: string | null | undefined;
+    memo: string | null | undefined;
+    /** Already normalized. */
+    tags: readonly string[] | undefined;
+    /** Device that sends the edit. The bundle keeps its original uploader. */
+    uploadedByDeviceId: string | null;
+  }): Promise<CommitBundleResult> {
+    const { bundleId, stagingSession, keepFileIds } = input;
+    try {
+      // Image work happens before taking the mutex to keep the critical section short.
+      for (const file of stagingSession.files) {
+        if (!isThumbnailCandidate(file.mimeType) || file.size === 0) continue;
+        const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
+        const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
+          maxDimension: this.config.thumbnailMaxDimension,
+          quality: this.config.thumbnailQuality,
+        });
+        if (thumb.generated) {
+          file.stagedThumbPath = thumbPath;
+          file.width = thumb.width;
+          file.height = thumb.height;
+        }
+      }
+
+      return await this.commitMutex.runExclusive(async () => {
+        if (input.uploadedByDeviceId !== null) {
+          const device = this.db.getDeviceById(input.uploadedByDeviceId);
+          if (!device || device.status !== 'APPROVED') {
+            throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
+          }
+        }
+
+        const { bundle: existing, keptFiles } = this.db.splitBundleFiles(bundleId, keepFileIds);
+        if (keptFiles.length + stagingSession.files.length === 0) {
+          throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
+        }
+        const keptBytes = keptFiles.reduce((sum, file) => sum + file.size, 0);
+        // Checked again inside the transaction; here it saves moving files that cannot stay.
+        this.db.assertBundleEditFits(
+          existing,
+          keptBytes + stagingSession.totalBytes,
+          this.config.maxStorageBytes,
+        );
+
+        const now = Date.now();
+        const bundleFilesDir = path.join(this.filesDir, bundleId);
+        const bundleThumbsDir = path.join(this.thumbsDir, bundleId);
+        // The directories hold the current files, so a failure removes only what was moved here.
+        const movedPaths: string[] = [];
+
+        let updated: ReturnType<ArielDatabase['updateBundleAndEvictFifo']>;
+        try {
+          await fs.mkdir(bundleFilesDir, { recursive: true });
+          const newFiles: FileRecord[] = [];
+          for (const file of stagingSession.files) {
+            const filePath = path.join(bundleFilesDir, file.id);
+            movedPaths.push(filePath);
+            await moveFile(file.stagedFilePath, filePath);
+            let thumbKey: string | null = null;
+            if (file.stagedThumbPath !== null) {
+              const thumbPath = path.join(bundleThumbsDir, `${file.id}.webp`);
+              movedPaths.push(thumbPath);
+              await this.moveIntoSharedDir(file.stagedThumbPath, thumbPath);
+              thumbKey = `${bundleId}/${file.id}.webp`;
+            }
+            newFiles.push({
+              id: file.id,
+              bundleId,
+              originalName: file.originalName,
+              mimeType: file.mimeType,
+              size: file.size,
+              sha256: file.sha256,
+              storageKey: `${bundleId}/${file.id}`,
+              thumbKey,
+              width: file.width,
+              height: file.height,
+              sortOrder: file.sortOrder,
+              createdAt: now,
+            });
+          }
+
+          updated = this.db.updateBundleAndEvictFifo({
+            bundleId,
+            title: input.title === undefined ? existing.title : input.title,
+            memo: input.memo === undefined ? existing.memo : input.memo,
+            tags: input.tags ?? existing.tags,
+            keepFileIds,
+            newFiles,
+            maxStorageBytes: this.config.maxStorageBytes,
+            requireApprovedDeviceId: input.uploadedByDeviceId,
+          });
+        } catch (error) {
+          await Promise.allSettled(movedPaths.map((moved) => fs.rm(moved, { force: true })));
+          throw error;
+        }
+
+        await this.removeFileAssets(updated.removedFiles);
+        const evictedIds = updated.evicted.map((item) => item.bundleId);
+        for (const id of evictedIds) {
+          await this.removeBundleDirs(id);
+        }
+
+        return {
+          bundle: updated.bundle,
+          evictedBundleIds: evictedIds,
+          storage: this.getStorageStats(),
+        };
+      });
+    } finally {
+      // A cleanup failure must not mask the outcome; startup cleanup sweeps leftovers.
+      await stagingSession.cleanup().catch(() => {});
+    }
+  }
+
   async deleteBundle(bundleId: string): Promise<boolean> {
     return this.commitMutex.runExclusive(async () => {
       const deleted = this.db.deleteBundleById(bundleId);
@@ -458,6 +591,37 @@ export class StorageService {
       fs.rm(path.join(this.filesDir, bundleId), { recursive: true, force: true }),
       fs.rm(path.join(this.thumbsDir, bundleId), { recursive: true, force: true }),
     ]);
+  }
+
+  /**
+   * A preview request for another file of the bundle may remove the still empty thumbnail
+   * directory at any moment, so it is created right before the move and once more if needed.
+   */
+  private async moveIntoSharedDir(source: string, destination: string): Promise<void> {
+    const move = async () => {
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await moveFile(source, destination);
+    };
+    try {
+      await move();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      await move();
+    }
+  }
+
+  /** Best effort removal of the original, thumbnail and cached preview of each file. */
+  private async removeFileAssets(files: readonly FileRecord[]): Promise<void> {
+    await Promise.allSettled(
+      files.map(async (file) => {
+        const paths = [
+          this.resolveFilePath(file.storageKey),
+          this.resolveThumbPath(`${file.bundleId}/${file.id}.preview.webp`),
+        ];
+        if (file.thumbKey !== null) paths.push(this.resolveThumbPath(file.thumbKey));
+        await Promise.allSettled(paths.map((target) => fs.rm(target, { force: true })));
+      }),
+    );
   }
 
   private async removeInactiveEntries(dir: string, activeIds: Set<string>): Promise<number> {
