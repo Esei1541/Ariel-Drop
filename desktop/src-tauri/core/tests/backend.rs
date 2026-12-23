@@ -482,8 +482,7 @@ async fn shares_files_both_ways() {
     let one = app.download(&[(url, "여행.png", Some(900_000))], save_as(chosen.clone())).await;
     assert_eq!((&one["kind"], &one["name"]), (&json!("file"), &json!("고른 이름.png")));
     assert_eq!((&one["moved"], &one["total"]), (&json!(900_000), &json!(900_000)));
-    assert_eq!(one["location"], "Downloads / ArielDrop / 고른 이름.png");
-    assert_eq!(app.engine.downloaded_file(one["id"].as_str().unwrap()), Some(chosen));
+    assert_eq!(std::fs::read(&chosen).unwrap(), big);
 
     let archive = bundle["archiveUrl"].as_str().unwrap();
     let other = backend.dir.path().join("다른 곳");
@@ -501,7 +500,6 @@ async fn shares_files_both_ways() {
     let items = [(url, name, Some(900_000)), (url, name, Some(900_000))];
     let all = app.download(&items, DownloadTarget::Folder(app.downloads.clone())).await;
     assert_eq!((&all["kind"], &all["savedCount"], &all["fileCount"]), (&json!("all"), &json!(2), &json!(2)));
-    assert_eq!(all["location"], "Downloads / ArielDrop");
     let names: Vec<_> = app.saved().into_iter().map(|(name, content)| (name, content == big)).collect();
     let expected = ["고른 이름.png", "여행 _사진_ 1 (1).png", "여행 _사진_ 1.png"];
     assert_eq!(names, expected.map(|name| (name.to_owned(), true)));
@@ -665,7 +663,7 @@ async fn downloads_leave_nothing_behind_when_they_stop() {
 
     let nowhere = save_as(backend.dir.path().join("gone/a.bin"));
     let failed = app.download(&items[..1], nowhere).await;
-    assert_eq!((&failed["savedCount"], &failed["location"]), (&json!(0), &Value::Null));
+    assert_eq!((&failed["savedCount"], &failed["failedCount"]), (&json!(0), &json!(1)));
     assert_eq!(failed["error"], "저장 위치에 접근할 수 없습니다");
 
     // The drive goes away in the middle: what is left there is cleared once it is back.

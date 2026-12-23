@@ -15,7 +15,7 @@ export interface DesktopUpdate {
   error: string | null;
 }
 
-/** A download of shared files. It goes on whatever screen is open and stays listed after its end. */
+/** A download of shared files. It runs regardless of which screen is open. */
 export interface DesktopDownload {
   id: string;
   bundleId: string;
@@ -30,7 +30,6 @@ export interface DesktopDownload {
   total: number;
   savedCount: number;
   failedCount: number;
-  location: string | null;
   error: string | null;
 }
 
@@ -200,7 +199,6 @@ export const desktop = {
   ) => runJob<T>('send_direct', { target: input.target }, input.files, options),
   download,
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
-  showDownload: (id: string) => invoke<void>('show_download', { id }),
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),

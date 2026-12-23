@@ -94,7 +94,7 @@ enum DownloadKind {
     All,
 }
 
-/// A download the user started, kept after its end to tell where the files are.
+/// A download the user started.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Download {
@@ -111,11 +111,7 @@ struct Download {
     total: u64,
     saved_count: usize,
     failed_count: usize,
-    /// Where the files are, for the user to read.
-    location: Option<String>,
     error: Option<String>,
-    #[serde(skip)]
-    saved: Option<PathBuf>,
     #[serde(skip)]
     token: CancellationToken,
 }
@@ -758,9 +754,7 @@ impl Engine {
             total: items.iter().map(|item| item.size).sum::<Option<u64>>().unwrap_or(0),
             saved_count: 0,
             failed_count: 0,
-            location: None,
             error: None,
-            saved: None,
             token: CancellationToken::new(),
         };
         let (id, token) = (download.id.clone(), download.token.clone());
@@ -819,7 +813,10 @@ impl Engine {
             match result {
                 Ok((path, _)) => self.show_download(id, |shown| {
                     shown.saved_count += 1;
-                    shown.saved.get_or_insert(path);
+                    if matches!(shown.kind, DownloadKind::File | DownloadKind::Zip) {
+                        // It got a number when the name was taken meanwhile.
+                        shown.name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    }
                 }),
                 // The other files may still arrive.
                 Err(error) => self.show_download(id, |shown| {
@@ -831,15 +828,8 @@ impl Engine {
         self.show(|inner| {
             // A canceled download without any file leaves nothing to tell.
             inner.downloads.retain(|shown| shown.id != id || shown.saved_count + shown.failed_count > 0);
-            let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) else { return };
-            shown.running = false;
-            shown.location = shown.saved.as_deref().map(|path| match shown.kind {
-                DownloadKind::All => self.path_label(folder),
-                _ => self.path_label(path),
-            });
-            if let (Some(path), DownloadKind::File | DownloadKind::Zip) = (&shown.saved, shown.kind) {
-                // It got a number when the name was taken meanwhile.
-                shown.name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let Some(shown) = inner.downloads.iter_mut().find(|shown| shown.id == id) {
+                shown.running = false;
             }
         });
     }
@@ -857,11 +847,6 @@ impl Engine {
         if let Some(download) = self.lock().downloads.iter().find(|download| download.id == id) {
             download.token.cancel();
         }
-    }
-
-    /// The first file that a download saved.
-    pub fn downloaded_file(&self, id: &str) -> Option<PathBuf> {
-        self.lock().downloads.iter().find(|download| download.id == id)?.saved.clone()
     }
 
     // ---- receiving ----

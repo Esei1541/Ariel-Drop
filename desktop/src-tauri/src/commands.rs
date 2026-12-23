@@ -267,22 +267,6 @@ fn cancel_download(engine: App<'_>, id: String) {
     engine.cancel_download(&id);
 }
 
-/// Opens the folder of a download with its file selected.
-#[tauri::command]
-async fn show_download(engine: App<'_>, id: String) -> Result<()> {
-    let missing = || ArielError::local("FILE_MISSING", "저장한 파일을 찾을 수 없습니다");
-    let file = engine.downloaded_file(&id).ok_or_else(missing)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        if file.exists() {
-            return system::show_in_folder(&file).map_err(failed);
-        }
-        let folder = file.parent().filter(|folder| folder.is_dir()).ok_or_else(missing)?;
-        system::open_folder(folder).map_err(failed)
-    })
-    .await
-    .map_err(failed)?
-}
-
 #[tauri::command]
 async fn set_auto_receive(engine: App<'_>, enabled: bool) -> Result<()> {
     engine.set_auto_receive(enabled).await
@@ -374,7 +358,6 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         cancel_job,
         download,
         cancel_download,
-        show_download,
         set_auto_receive,
         set_launch_at_startup,
         pick_save_folder,

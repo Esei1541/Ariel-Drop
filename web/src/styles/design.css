@@ -3188,8 +3188,7 @@
   border: 1px solid rgba(206, 162, 78, 0.42);
 }
 
-.dl-status .progress-block,
-.dl-saved {
+.dl-status .progress-block {
   flex: 1;
   min-width: 0;
 }
@@ -3211,28 +3210,6 @@
 
 .dl-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dl-folder {
-  display: flex;
-  color: var(--gold-deep);
-}
-
-.dl-saved-label {
-  font-size: calc(11.5px * var(--pc-scale));
-  color: var(--ink-sub);
-  line-height: 1.3;
-}
-
-.dl-saved-path {
-  margin-top: 2px;
-  font-size: calc(13px * var(--pc-scale));
-  font-weight: 700;
-  color: var(--ink);
-  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
