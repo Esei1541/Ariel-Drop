@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
+import { AuthFailureRateLimiter } from './auth/authFailureRateLimiter.js';
 import { createDeviceAuthPreHandler, registerRawBodyHashHook } from './auth/deviceAuth.js';
 import { NonceStore } from './auth/nonceStore.js';
 import type { AppConfig } from './config.js';
 import { ArielDatabase } from './db/database.js';
-import { AppError } from './errors.js';
+import { AppError, ForbiddenError, UnauthorizedError } from './errors.js';
 import { DirectEventHub } from './push/directEventHub.js';
 import { FcmHttpV1Sender, type FcmSender } from './push/fcmSender.js';
 import { registerAdminRoutes } from './routes/adminRoutes.js';
@@ -27,6 +28,7 @@ export interface ArielDropServer {
   eventHub: DirectEventHub;
   nonceStore: NonceStore;
   deviceMeNonceStore: NonceStore;
+  authFailureRateLimiter: AuthFailureRateLimiter;
   internalApp: FastifyInstance;
   externalApp: FastifyInstance;
   start(): Promise<{ internalAddress: string; externalAddress: string }>;
@@ -34,6 +36,62 @@ export interface ArielDropServer {
 }
 
 const NOT_FOUND_BODY = { error: { code: 'NOT_FOUND', message: 'Not Found' } };
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function rejectOrigin(): never {
+  throw new ForbiddenError('ORIGIN_NOT_ALLOWED', 'Cross-origin request is not allowed');
+}
+
+/** Returns undefined when the header is absent and rejects duplicated headers. */
+function readOriginHeader(request: FastifyRequest, name: string): string | undefined {
+  const distinct = request.raw.headersDistinct?.[name];
+  const value = request.headers[name];
+  if (value === undefined && distinct === undefined) return undefined;
+  if ((distinct !== undefined && distinct.length > 1) || typeof value !== 'string') {
+    return rejectOrigin();
+  }
+  return value.trim();
+}
+
+function parseUrl(value: string): URL {
+  try {
+    return new URL(value);
+  } catch {
+    return rejectOrigin();
+  }
+}
+
+function assertSameOriginRequest(request: FastifyRequest): void {
+  const fetchSite = readOriginHeader(request, 'sec-fetch-site')?.toLowerCase();
+  if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    rejectOrigin();
+  }
+
+  const origin = readOriginHeader(request, 'origin');
+  if (origin === undefined) return;
+  if (origin === '' || origin.toLowerCase() === 'null') rejectOrigin();
+
+  const originUrl = parseUrl(origin);
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') rejectOrigin();
+  if (
+    originUrl.username !== '' ||
+    originUrl.password !== '' ||
+    originUrl.pathname !== '/' ||
+    originUrl.search !== '' ||
+    originUrl.hash !== '' ||
+    /[/?#\\]/.test(origin.slice(originUrl.protocol.length + 2))
+  ) {
+    rejectOrigin();
+  }
+  if (request.protocol.toLowerCase() === 'https' && originUrl.protocol !== 'https:') rejectOrigin();
+
+  const requestHost = request.host;
+  if (requestHost === '' || /[\s@/?#\\]/.test(requestHost)) rejectOrigin();
+  // Parsing with the origin's scheme drops default ports on both sides.
+  const requestUrl = parseUrl(`${originUrl.protocol}//${requestHost}`);
+  if (requestUrl.host.toLowerCase() !== originUrl.host.toLowerCase()) rejectOrigin();
+}
 
 function installErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError | AppError | ZodError, request, reply) => {
@@ -125,6 +183,11 @@ export async function createArielDropServer(
     // Separate replay store for /api/v1/devices/me so unapproved PENDING devices
     // cannot contend for capacity with APPROVED devices on shared endpoints.
     const deviceMeNonceStore = new NonceStore({ ttlSec: config.authNonceTtlSec, nowProvider });
+    const authFailureRateLimiter = new AuthFailureRateLimiter({
+      maxFailures: config.authFailureRateLimitMax,
+      windowMs: config.authFailureRateLimitWindowMs,
+      nowProvider,
+    });
 
     await storage.ensureDirectories();
     await storage.cleanupOrphansOnStartup();
@@ -146,6 +209,11 @@ export async function createArielDropServer(
     });
     apps.push(internalApp);
     installErrorHandler(internalApp);
+    internalApp.addHook('onRequest', async (request) => {
+      if (STATE_CHANGING_METHODS.has(request.method.toUpperCase())) {
+        assertSameOriginRequest(request);
+      }
+    });
     await internalApp.register(multipart, multipartOptions(config));
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
@@ -205,10 +273,35 @@ export async function createArielDropServer(
       await registerDeviceRoutes(scope, { db, nonceStore, deviceMeNonceStore, config, nowProvider });
     });
     await externalApp.register(async (protectedApp) => {
-      protectedApp.addHook(
-        'preHandler',
-        createDeviceAuthPreHandler({ db, nonceStore, config, allowPending: false, nowProvider }),
-      );
+      const deviceAuthPreHandler = createDeviceAuthPreHandler({
+        db,
+        nonceStore,
+        config,
+        allowPending: false,
+        nowProvider,
+      });
+      // Runs before preParsing so a blocked client cannot make the server read its body.
+      protectedApp.addHook('onRequest', async (request, reply) => {
+        const checkResult = authFailureRateLimiter.check(request.ip);
+        if (!checkResult.allowed) {
+          reply.header('Retry-After', String(checkResult.retryAfterSec));
+          throw new AppError(
+            429,
+            'AUTH_FAILURE_RATE_LIMIT_EXCEEDED',
+            'Too many failed authentication attempts',
+          );
+        }
+      });
+      protectedApp.addHook('preHandler', async (request, reply) => {
+        try {
+          await deviceAuthPreHandler(request, reply);
+        } catch (err) {
+          if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
+            authFailureRateLimiter.recordFailure(request.ip);
+          }
+          throw err;
+        }
+      });
       await registerSharedRoutes(protectedApp, { db, storage, config });
       await registerDirectTransferRoutes(protectedApp, {
         db,
@@ -264,6 +357,7 @@ export async function createArielDropServer(
       eventHub,
       nonceStore,
       deviceMeNonceStore,
+      authFailureRateLimiter,
       internalApp,
       externalApp,
       start,

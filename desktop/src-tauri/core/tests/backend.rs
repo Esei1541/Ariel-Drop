@@ -201,7 +201,8 @@ impl Backend {
         let request = match action {
             "delete" => self.http.delete(url),
             _ => self.http.post(format!("{url}/{action}")),
-        };
+        }
+        .header("X-Ariel-Admin", "1");
         assert!(request.send().await.unwrap().status().is_success());
     }
 

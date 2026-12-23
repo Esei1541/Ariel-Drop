@@ -48,6 +48,7 @@ async function registerAndApproveDevice(
   const approveRes = await ctx.server.internalApp.inject({
     method: 'POST',
     url: `/api/v1/admin/devices/${deviceId}/approve`,
+    headers: { 'x-ariel-admin': '1' },
   });
   expect(approveRes.statusCode).toBe(200);
 
@@ -566,6 +567,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
     const revokeRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${target.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(revokeRes.statusCode).toBe(200);
     await expect(fs.stat(filesDir)).rejects.toThrow();
@@ -787,6 +789,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
     const revokeRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${target.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(revokeRes.statusCode).toBe(200);
     await closedPromise;
@@ -809,6 +812,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
       ctx.server.internalApp.inject({
         method: 'DELETE',
         url: `/api/v1/admin/devices/${target2.deviceId}`,
+        headers: { 'x-ariel-admin': '1' },
       }),
     ]);
 

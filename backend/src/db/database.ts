@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ForbiddenError, PayloadTooLargeError } from '../errors.js';
+import { DEFAULT_MAX_PENDING_DEVICES } from '../config.js';
+import { AppError, ForbiddenError, PayloadTooLargeError } from '../errors.js';
 import type {
   BundleRecord,
   BundleWithFiles,
@@ -702,10 +703,23 @@ export class ArielDatabase {
     publicKeyPem: string;
     fingerprint: string;
     createdAt: number;
+    maxPendingDevices?: number;
   }): { device: DeviceRecord; alreadyRegistered: boolean } {
+    const { maxPendingDevices = DEFAULT_MAX_PENDING_DEVICES, ...newDevice } = input;
     return this.withTransaction(() => {
       const existing = this.getDeviceByFingerprint(input.fingerprint);
       if (existing) return { device: existing, alreadyRegistered: true };
+
+      const pending = this.db
+        .prepare(`SELECT COUNT(*) AS value FROM devices WHERE status = 'PENDING'`)
+        .get() as unknown as { value: number };
+      if (pending.value >= maxPendingDevices) {
+        throw new AppError(
+          429,
+          'PENDING_DEVICES_LIMIT_REACHED',
+          'Too many pending devices awaiting approval',
+        );
+      }
 
       this.db
         .prepare(
@@ -717,7 +731,7 @@ export class ArielDatabase {
 
       return {
         device: {
-          ...input,
+          ...newDevice,
           status: 'PENDING',
           approvedAt: null,
           revokedAt: null,

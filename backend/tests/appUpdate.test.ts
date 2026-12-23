@@ -177,6 +177,7 @@ describe('App update metadata and APK download routes', () => {
     const approveRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${device.id}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(approveRes.statusCode).toBe(200);
 
@@ -213,6 +214,7 @@ describe('App update metadata and APK download routes', () => {
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${device.id}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     const revokedRes = await ctx.server.externalApp.inject({
       method: 'GET',

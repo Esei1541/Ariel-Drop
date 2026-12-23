@@ -5,6 +5,7 @@ export const DEFAULT_MAX_STORAGE_BYTES = 30 * 1024 * 1024 * 1024; // 30 GiB
 export const DEFAULT_DIRECT_TRANSFER_TTL_SEC = 72 * 60 * 60; // 72 hours
 export const DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 export const DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS = 60_000;
+export const DEFAULT_MAX_PENDING_DEVICES = 50;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -71,6 +72,9 @@ const envSchema = z.object({
   REGISTER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   DEVICE_ME_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
   DEVICE_ME_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  MAX_PENDING_DEVICES: z.coerce.number().int().positive().default(DEFAULT_MAX_PENDING_DEVICES),
+  AUTH_FAILURE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  AUTH_FAILURE_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
@@ -99,6 +103,9 @@ export interface AppConfig {
   registerRateLimitWindowMs: number;
   deviceMeRateLimitMax: number;
   deviceMeRateLimitWindowMs: number;
+  maxPendingDevices: number;
+  authFailureRateLimitMax: number;
+  authFailureRateLimitWindowMs: number;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   thumbnailMaxDimension: number;
   thumbnailQuality: number;
@@ -153,6 +160,9 @@ export function loadConfig(
     registerRateLimitWindowMs: parsed.REGISTER_RATE_LIMIT_WINDOW_MS,
     deviceMeRateLimitMax: parsed.DEVICE_ME_RATE_LIMIT_MAX,
     deviceMeRateLimitWindowMs: parsed.DEVICE_ME_RATE_LIMIT_WINDOW_MS,
+    maxPendingDevices: parsed.MAX_PENDING_DEVICES,
+    authFailureRateLimitMax: parsed.AUTH_FAILURE_RATE_LIMIT_MAX,
+    authFailureRateLimitWindowMs: parsed.AUTH_FAILURE_RATE_LIMIT_WINDOW_MS,
     logLevel: parsed.LOG_LEVEL,
     thumbnailMaxDimension: parsed.THUMBNAIL_MAX_DIMENSION,
     thumbnailQuality: parsed.THUMBNAIL_QUALITY,
