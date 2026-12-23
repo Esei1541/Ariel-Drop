@@ -65,6 +65,7 @@ import com.arieldrop.app.ui.components.TagSuggestionMenu
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.loadCachedThumbnail
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.theme.ArielButton
@@ -81,7 +82,7 @@ import java.util.Locale
 
 private val BundleDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
-private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
+private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
 
 internal fun formatBundleDate(epochMillis: Long): String =
     BundleDateFormat.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
@@ -145,6 +146,7 @@ fun DownloadScreen(
         headerAction = { DownloadActions(state, onIntent) },
         header = header,
         bottomBar = bottomBar,
+        keepHeaderBottomGap = state.bundles.isNotEmpty(),
     ) { bodyModifier ->
         when {
             state.bundles.isEmpty() && state.deviceStatus != DeviceStatus.APPROVED ->
@@ -340,14 +342,16 @@ private fun BundleBrowser(
                     }
                 },
         ) {
-            Spacer(Modifier.height(SearchBarHeight + 8.dp))
+            Spacer(Modifier.height(SearchBarHeight + 2.dp))
             val rest = Modifier
                 .weight(1f)
                 .fillMaxWidth()
             when {
                 visible.isNotEmpty() -> LazyColumn(
                     state = listState,
-                    modifier = rest.testTag("bundle_list"),
+                    modifier = rest
+                        .verticalEdgeFade(listState, fadeBottom = if (state.isDeleteMode) 12.dp else 0.dp)
+                        .testTag("bundle_list"),
                     contentPadding = ListPadding,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

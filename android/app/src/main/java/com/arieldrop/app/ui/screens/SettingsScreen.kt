@@ -25,6 +25,7 @@ import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.TransferProgressView
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
@@ -51,10 +52,12 @@ fun SettingsScreen(
 ) {
     val busy = state.isRegistering || state.isRenamingDevice || state.isRefreshing
     InnerScreen(title = "설정", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
+        val scrollState = rememberScrollState()
         Column(
             modifier = bodyModifier
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                .verticalEdgeFade(scrollState)
+                .verticalScroll(scrollState)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DirectReceiveCard(state.settings, onIntent)

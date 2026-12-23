@@ -47,6 +47,7 @@ import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
 import com.arieldrop.app.ui.components.toRailFiles
 import com.arieldrop.app.ui.components.totalBytesOrNull
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ArielViewModel
@@ -93,10 +94,12 @@ fun UploadScreen(
         modifier = modifier,
         bottomBar = { UploadActionBar(state, onIntent) },
     ) { bodyModifier ->
+        val scrollState = rememberScrollState()
         Column(
             modifier = bodyModifier
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                .verticalEdgeFade(scrollState, fadeBottom = 12.dp)
+                .verticalScroll(scrollState)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.deviceStatus != DeviceStatus.APPROVED) {

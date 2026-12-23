@@ -47,6 +47,7 @@ import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.DirectReceiveUiState
@@ -91,7 +92,7 @@ fun DirectReceiveScreen(
 
     InnerScreen(title = "직접 전송 수신", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
         val screen = bodyModifier.testTag("direct_receive_screen")
-        val margin = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
+        val margin = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
         val card = Modifier
             .testTag("direct_receive_card")
             .innerCard()
@@ -104,7 +105,8 @@ fun DirectReceiveScreen(
                 }
             }
         } else {
-            Column(screen.verticalScroll(rememberScrollState()).then(margin)) {
+            val scrollState = rememberScrollState()
+            Column(screen.verticalEdgeFade(scrollState).verticalScroll(scrollState).then(margin)) {
                 Column(Modifier.fillMaxWidth().then(card)) {
                     SectionKicker("INCOMING TRANSFER", Modifier.padding(bottom = 10.dp))
                     IncomingTransfer(
