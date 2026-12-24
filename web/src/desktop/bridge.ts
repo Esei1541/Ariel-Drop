@@ -94,6 +94,25 @@ export function imageSrc(url: string): string {
   return isDesktop && url.startsWith('/api/') ? convertFileSrc(url.slice(1), 'ariel') : url;
 }
 
+/** Address a `<video>` can load. The app signs these requests as it does for pictures. */
+export const mediaSrc = imageSrc;
+
+/**
+ * Address of an HLS playlist. The slashes stay as they are, unlike in `mediaSrc`, because the
+ * segments are found relative to it.
+ */
+export function playlistSrc(url: string): string {
+  return isDesktop && url.startsWith('/api/') ? `${convertFileSrc('', 'ariel')}${url.slice(1)}` : url;
+}
+
+/** `mediaSrc` form of an address resolved against `playlistSrc`, or null for any other address. */
+export function playlistMediaSrc(address: string): string | null {
+  const base = isDesktop ? convertFileSrc('', 'ariel') : '';
+  return base && address.startsWith(`${base}api/`)
+    ? mediaSrc(`/${address.slice(base.length)}`)
+    : null;
+}
+
 export function localImageSrc(file: DesktopFile): string {
   return convertFileSrc(`local/${file.desktopId}`, 'ariel');
 }

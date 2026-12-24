@@ -39,10 +39,12 @@ import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.model.VideoManifestDto
 import java.io.File
 import com.arieldrop.app.core.network.bundleEditErrorMessage
 import com.arieldrop.app.core.network.tagAndBookmarkErrorMessage
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
+import com.arieldrop.app.core.video.VideoNetworkType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +178,8 @@ class ArielViewModel(
                     directReceiveEnabled = preferencesStore.isDirectReceiveEnabled(),
                     saveFolderTreeUri = preferencesStore.getDirectReceiveTreeUri(),
                     saveFolderLabel = preferencesStore.getDirectReceiveFolderLabel(),
+                    wifiStreamQuality = preferencesStore.getStreamQuality(VideoNetworkType.WIFI),
+                    cellularStreamQuality = preferencesStore.getStreamQuality(VideoNetworkType.CELLULAR),
                 ),
             ),
         )
@@ -432,6 +436,10 @@ class ArielViewModel(
                 effectChannel.trySend(ArielEffect.LaunchDirectReceiveFolderPicker)
             }
             is ArielIntent.DirectReceiveFolderPicked -> onDirectReceiveFolderPicked(intent.treeUriString, intent.label)
+            is ArielIntent.SetStreamQuality -> {
+                preferencesStore.setStreamQuality(intent.network, intent.quality)
+                _state.update { it.copy(settings = it.settings.withStreamQuality(intent.network, intent.quality)) }
+            }
             is ArielIntent.NotificationPermissionResult -> Unit
 
             ArielIntent.PickDirectFiles -> {
@@ -600,6 +608,22 @@ class ArielViewModel(
         return try {
             withContext(ioDispatcher) {
                 backendClient.fetchDirectPreviewBytes(snapshot.serverUrl, deviceId, transferId, file.id)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
+            null
+        }
+    }
+
+    suspend fun loadVideoManifest(manifestPath: String, preferQuality: String?): VideoManifestDto? {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return null
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return null
+        return try {
+            withContext(ioDispatcher) {
+                backendClient.fetchVideoManifest(snapshot.serverUrl, deviceId, manifestPath, preferQuality)
             }
         } catch (e: CancellationException) {
             throw e

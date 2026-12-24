@@ -1,6 +1,7 @@
 import type { Readable } from 'node:stream';
 
 import { isThumbnailCandidate } from './storage/thumbnail.js';
+import { isVideoCandidate } from './storage/videoService.js';
 
 export type DeviceStatus = 'PENDING' | 'APPROVED' | 'REVOKED';
 
@@ -15,6 +16,7 @@ export interface FileRecord {
   thumbKey: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
 }
@@ -88,6 +90,7 @@ export interface DirectTransferFileRecord {
   thumbKey: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
 }
@@ -120,11 +123,14 @@ export interface DirectTransferFileDto {
   hasThumbnail: boolean;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl: string | null;
+  videoManifestUrl: string | null;
+  videoStreamUrl: string | null;
 }
 
 export interface DirectTransferDto {
@@ -175,11 +181,14 @@ export interface FileDto {
   hasThumbnail: boolean;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl: string | null;
+  videoManifestUrl: string | null;
+  videoStreamUrl: string | null;
 }
 
 export interface BundleDto {
@@ -221,6 +230,7 @@ export interface StagedFileInfo {
   stagedThumbPath: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
 }
 
@@ -259,6 +269,9 @@ export interface OrphanCleanupReport {
 }
 
 export function toFileDto(file: FileRecord): FileDto {
+  const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  // A video without a stored thumbnail gets one on the first thumbnail request.
+  const hasThumbnail = file.thumbKey !== null || isVideo;
   return {
     id: file.id,
     bundleId: file.bundleId,
@@ -266,16 +279,19 @@ export function toFileDto(file: FileRecord): FileDto {
     mimeType: file.mimeType,
     size: file.size,
     sha256: file.sha256,
-    hasThumbnail: file.thumbKey !== null,
+    hasThumbnail,
     width: file.width,
     height: file.height,
+    durationSec: file.durationSec ?? null,
     sortOrder: file.sortOrder,
     createdAt: file.createdAt,
     downloadUrl: `/api/v1/files/${file.id}/download`,
-    thumbnailUrl: file.thumbKey !== null ? `/api/v1/files/${file.id}/thumb` : null,
+    thumbnailUrl: hasThumbnail ? `/api/v1/files/${file.id}/thumb` : null,
     previewUrl: isThumbnailCandidate(file.mimeType)
       ? `/api/v1/files/${file.id}/preview`
       : null,
+    videoManifestUrl: isVideo ? `/api/v1/files/${file.id}/video/manifest` : null,
+    videoStreamUrl: isVideo ? `/api/v1/files/${file.id}/video/stream` : null,
   };
 }
 
@@ -333,6 +349,9 @@ export function toDirectTransferTargetDto(device: DeviceRecord): DirectTransferT
 }
 
 export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectTransferFileDto {
+  const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  const hasThumbnail = file.thumbKey !== null || isVideo;
+  const baseUrl = `/api/v1/direct-transfers/${file.transferId}/files/${file.id}`;
   return {
     id: file.id,
     transferId: file.transferId,
@@ -340,19 +359,17 @@ export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectT
     mimeType: file.mimeType,
     size: file.size,
     sha256: file.sha256,
-    hasThumbnail: file.thumbKey !== null,
+    hasThumbnail,
     width: file.width,
     height: file.height,
+    durationSec: file.durationSec ?? null,
     sortOrder: file.sortOrder,
     createdAt: file.createdAt,
-    downloadUrl: `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/download`,
-    thumbnailUrl:
-      file.thumbKey !== null
-        ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/thumb`
-        : null,
-    previewUrl: isThumbnailCandidate(file.mimeType)
-      ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/preview`
-      : null,
+    downloadUrl: `${baseUrl}/download`,
+    thumbnailUrl: hasThumbnail ? `${baseUrl}/thumb` : null,
+    previewUrl: isThumbnailCandidate(file.mimeType) ? `${baseUrl}/preview` : null,
+    videoManifestUrl: isVideo ? `${baseUrl}/video/manifest` : null,
+    videoStreamUrl: isVideo ? `${baseUrl}/video/stream` : null,
   };
 }
 

@@ -13,6 +13,8 @@ import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
 
 enum class ScreenRoute {
     LOBBY,
@@ -38,7 +40,20 @@ data class SettingsUiState(
     val saveFolderLabel: String? = null,
     val isSyncingDirectReceive: Boolean = false,
     val errorMessage: String? = null,
-)
+    val wifiStreamQuality: StreamQualityPreference = VideoNetworkType.WIFI.defaultQuality,
+    val cellularStreamQuality: StreamQualityPreference = VideoNetworkType.CELLULAR.defaultQuality,
+) {
+    fun streamQuality(network: VideoNetworkType): StreamQualityPreference = when (network) {
+        VideoNetworkType.WIFI -> wifiStreamQuality
+        VideoNetworkType.CELLULAR -> cellularStreamQuality
+    }
+
+    fun withStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference): SettingsUiState =
+        when (network) {
+            VideoNetworkType.WIFI -> copy(wifiStreamQuality = quality)
+            VideoNetworkType.CELLULAR -> copy(cellularStreamQuality = quality)
+        }
+}
 
 data class DirectTransferUiState(
     val step: Int = 1,
@@ -442,6 +457,10 @@ sealed interface ArielIntent {
     data class ToggleDirectReceive(val enabled: Boolean) : ArielIntent
     data object PickDirectReceiveFolder : ArielIntent
     data class DirectReceiveFolderPicked(val treeUriString: String?, val label: String?) : ArielIntent
+    data class SetStreamQuality(
+        val network: VideoNetworkType,
+        val quality: StreamQualityPreference,
+    ) : ArielIntent
     data class NotificationPermissionResult(val granted: Boolean) : ArielIntent
 
     data object PickDirectFiles : ArielIntent

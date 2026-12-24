@@ -13,7 +13,7 @@ import {
   formatBytes,
   formatDateTime,
   getStoragePercent,
-  isImageMimeType,
+  isPreviewableMedia,
 } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopError, type DesktopState } from './bridge';
 import { RoseNotice } from './DeskFrame';
@@ -199,13 +199,13 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
   const previewTransfer = previewTarget
     ? pending.find((item) => item.id === previewTarget.transferId) ?? null
     : null;
-  const previewImages = previewTransfer
+  const previewFiles = previewTransfer
     ? [...previewTransfer.files]
         .sort((a, b) => a.sortOrder - b.sortOrder)
-        .filter((file) => isImageMimeType(file.mimeType))
+        .filter((file) => isPreviewableMedia(file.mimeType, file.originalName))
     : [];
   const previewIndex = previewTarget
-    ? previewImages.findIndex((file) => file.id === previewTarget.fileId)
+    ? previewFiles.findIndex((file) => file.id === previewTarget.fileId)
     : -1;
 
   const nowMs = Date.now();
@@ -302,8 +302,9 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
                                   size={file.size}
                                   mimeType={file.mimeType}
                                   thumbnailUrl={file.thumbnailUrl}
+                                  durationSec={file.durationSec}
                                   onPreview={
-                                    isImageMimeType(file.mimeType)
+                                    isPreviewableMedia(file.mimeType, file.originalName)
                                       ? () =>
                                           setPreviewTarget({ transferId: item.id, fileId: file.id })
                                       : undefined
@@ -457,7 +458,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
 
       {previewIndex >= 0 && (
         <LightboxModal
-          files={previewImages.map((file) => ({ ...file, bundleId: file.transferId }))}
+          files={previewFiles.map((file) => ({ ...file, bundleId: file.transferId }))}
           initialIndex={previewIndex}
           onClose={() => setPreviewTarget(null)}
           readOnly

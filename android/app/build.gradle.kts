@@ -69,9 +69,9 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 21
+val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 22
 val configuredVersionName = providers.gradleProperty("arielVersionName").orNull
-    ?.takeIf { it.isNotBlank() } ?: "1.11.0"
+    ?.takeIf { it.isNotBlank() } ?: "1.12.0"
 
 android {
     namespace = "com.arieldrop.app"
@@ -172,6 +172,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.fragment)

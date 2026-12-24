@@ -7,6 +7,9 @@ export const DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES = 10 * 1024 * 1024 * 1024
 export const DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS = 60_000;
 export const DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT = 50;
 export const DEFAULT_MAX_PENDING_DEVICES = 50;
+export const DEFAULT_VIDEO_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+export const DEFAULT_VIDEO_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS = 30_000;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -31,6 +34,13 @@ const trustProxyFromEnv = z
     }
     return trimmed;
   });
+
+/** On unless switched off by name, so a typo never silently disables the feature. */
+const enabledFromEnv = z
+  .union([z.boolean(), z.string()])
+  .transform((val) =>
+    typeof val === 'boolean' ? val : !['false', '0', 'no', 'off'].includes(val.trim().toLowerCase()),
+  );
 
 const envSchema = z.object({
   INTERNAL_HOST: z.string().min(1).default('127.0.0.1'),
@@ -87,6 +97,26 @@ const envSchema = z.object({
     .default('info'),
   THUMBNAIL_MAX_DIMENSION: z.coerce.number().int().min(32).max(2048).default(480),
   THUMBNAIL_QUALITY: z.coerce.number().int().min(10).max(100).default(80),
+  VIDEO_CACHE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_VIDEO_CACHE_MAX_BYTES),
+  VIDEO_TRANSCODE_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+  VIDEO_STREAM_CHUNK_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_VIDEO_STREAM_CHUNK_BYTES),
+  VIDEO_TRANSCODE_IDLE_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(24 * 60 * 60 * 1000)
+    .default(DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS),
+  VIDEO_PREENCODE_ENABLED: enabledFromEnv.default(true),
 });
 
 export interface AppConfig {
@@ -117,6 +147,11 @@ export interface AppConfig {
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   thumbnailMaxDimension: number;
   thumbnailQuality: number;
+  videoCacheMaxBytes: number;
+  videoTranscodeConcurrency: number;
+  videoStreamChunkBytes: number;
+  videoTranscodeIdleTimeoutMs: number;
+  videoPreencodeEnabled: boolean;
 }
 
 export function loadConfig(
@@ -175,5 +210,10 @@ export function loadConfig(
     logLevel: parsed.LOG_LEVEL,
     thumbnailMaxDimension: parsed.THUMBNAIL_MAX_DIMENSION,
     thumbnailQuality: parsed.THUMBNAIL_QUALITY,
+    videoCacheMaxBytes: parsed.VIDEO_CACHE_MAX_BYTES,
+    videoTranscodeConcurrency: parsed.VIDEO_TRANSCODE_CONCURRENCY,
+    videoStreamChunkBytes: parsed.VIDEO_STREAM_CHUNK_BYTES,
+    videoTranscodeIdleTimeoutMs: parsed.VIDEO_TRANSCODE_IDLE_TIMEOUT_MS,
+    videoPreencodeEnabled: parsed.VIDEO_PREENCODE_ENABLED,
   };
 }

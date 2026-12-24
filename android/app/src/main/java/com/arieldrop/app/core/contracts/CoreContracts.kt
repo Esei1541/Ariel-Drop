@@ -28,6 +28,10 @@ import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
+import com.arieldrop.app.core.model.VideoManifestDto
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
+import okhttp3.Call
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDateTime
@@ -63,6 +67,10 @@ interface DevicePreferencesStore {
     fun getPendingAckSenderName(transferId: String): String? = null
     fun savePendingAckSenderName(transferId: String, senderName: String) = Unit
     fun clearPendingAck(transferId: String) = Unit
+
+    /** Quality a video starts with on [network]. */
+    fun getStreamQuality(network: VideoNetworkType): StreamQualityPreference = network.defaultQuality
+    fun setStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference) = Unit
 }
 
 interface UploadSourceReader {
@@ -278,6 +286,17 @@ interface ArielBackendClient {
         maxBytes: Long = DEFAULT_PREVIEW_MAX_BYTES,
     ): ByteArray? = null
 
+    /**
+     * Qualities of a video. [manifestPath] is the `videoManifestUrl` of the file. The server starts
+     * encoding [preferQuality] when it is not ready yet.
+     */
+    suspend fun fetchVideoManifest(
+        serverUrl: String,
+        deviceId: String,
+        manifestPath: String,
+        preferQuality: String? = null,
+    ): VideoManifestDto = throw UnsupportedOperationException("Video manifest is not configured")
+
     suspend fun checkAppUpdate(
         serverUrl: String,
         deviceId: String,
@@ -337,6 +356,11 @@ interface DirectTransferWorkScheduler {
 
 object NoOpDirectTransferWorkScheduler : DirectTransferWorkScheduler
 
+/** Creates the HTTP client the video player streams with. It signs every request to the server. */
+fun interface VideoHttpClientFactory {
+    fun create(serverUrl: String, deviceId: String): Call.Factory
+}
+
 data class ArielAppDependencies(
     val keyStore: DeviceKeyStore,
     val preferencesStore: DevicePreferencesStore,
@@ -347,6 +371,7 @@ data class ArielAppDependencies(
     val appUpdateInstaller: AppUpdateInstaller = NoOpAppUpdateInstaller,
     val fcmTokenProvider: FcmTokenProvider = NoOpFcmTokenProvider,
     val directTransferScheduler: DirectTransferWorkScheduler = NoOpDirectTransferWorkScheduler,
+    val videoHttpClientFactory: VideoHttpClientFactory? = null,
 )
 
 object ArielDependenciesRegistry {

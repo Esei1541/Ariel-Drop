@@ -207,7 +207,11 @@ a.ariel-btn {
   padding-top: calc(env(safe-area-inset-top) + 4px);
 }
 
-.mobile-panel .inner-header:has(+ .inner-scroll) {
+.mobile-panel-body {
+  display: contents;
+}
+
+.mobile-panel .inner-header:has(+ .mobile-panel-body) {
   padding-bottom: 4px;
 }
 
@@ -217,7 +221,7 @@ a.ariel-btn {
   mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
 }
 
-.mobile-panel .inner-scroll:not(:last-child) {
+.mobile-panel-body:not(:last-child) > .inner-scroll {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,

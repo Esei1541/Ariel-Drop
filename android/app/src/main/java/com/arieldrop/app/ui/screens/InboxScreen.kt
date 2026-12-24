@@ -63,6 +63,7 @@ import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
@@ -107,6 +108,8 @@ private fun DirectTransferFileDto.toInboxRailFile() = RailFile(
     sizeBytes = size,
     mimeType = mimeType,
     isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    durationSec = durationSec,
     blockTag = "inbox_file_$id",
     previewTag = "inbox_preview_$id",
     actionTag = "",
@@ -247,7 +250,7 @@ fun InboxScreen(
         val transfer = inbox.pending.firstOrNull { it.id == previewPair.first }
         if (transfer != null) {
             val images = remember(transfer.files) {
-                transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() }.map { it.toFileDto() }
+                transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() || it.isVideoFile() }.map { it.toFileDto() }
             }
             val initialIndex = images.indexOfFirst { it.id == previewPair.second }
             if (initialIndex >= 0) {

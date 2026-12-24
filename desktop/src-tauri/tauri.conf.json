@@ -11,7 +11,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' ariel: http://ariel.localhost data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' ariel: http://ariel.localhost data: blob:; media-src 'self' ariel: http://ariel.localhost blob: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ariel: http://ariel.localhost; worker-src 'self' blob:"
     }
   },
   "bundle": {

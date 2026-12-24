@@ -22,6 +22,8 @@ import type {
 import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
 import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
+import type { VideoMetadata } from './videoProbe.js';
+import { type VideoService, type VideoSource, isVideoCandidate } from './videoService.js';
 
 function exceedsMaxStorageError(maxBytes: number): PayloadTooLargeError {
   return new PayloadTooLargeError(
@@ -141,6 +143,7 @@ class FileStagingSession implements BundleStagingSession {
       stagedThumbPath: null,
       width: null,
       height: null,
+      durationSec: null,
       sortOrder,
     };
     this.committedBytes += fileBytes;
@@ -168,10 +171,13 @@ export class StorageService {
   private readonly stagingDir: string;
   private readonly commitMutex = new AsyncMutex();
   private readonly inFlightPreviews = new Map<string, Promise<ResolvedPreviewFile | null>>();
+  private readonly inFlightThumbs = new Map<string, Promise<string | null>>();
 
   constructor(
     private readonly config: AppConfig,
     private readonly db: ArielDatabase,
+    /** Without it, videos are stored like any other file. */
+    private readonly video: VideoService | null = null,
   ) {
     this.filesDir = path.resolve(config.dataDir, 'files');
     this.thumbsDir = path.resolve(config.dataDir, 'thumbs');
@@ -276,6 +282,96 @@ export class StorageService {
     return originalResult;
   }
 
+  /** Makes thumbnails of images and videos. Returns what was read from each readable video. */
+  private async prepareStagedMedia(
+    stagingSession: StagingSession,
+  ): Promise<Map<string, VideoMetadata>> {
+    const videos = new Map<string, VideoMetadata>();
+    for (const file of stagingSession.files) {
+      if (file.size === 0) continue;
+      if (!isThumbnailCandidate(file.mimeType)) {
+        const metadata = await this.video?.prepareStagedVideo(file, stagingSession.sessionDir);
+        if (metadata) videos.set(file.id, metadata);
+        continue;
+      }
+      const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
+      const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
+        maxDimension: this.config.thumbnailMaxDimension,
+        quality: this.config.thumbnailQuality,
+      });
+      if (thumb.generated) {
+        file.stagedThumbPath = thumbPath;
+        file.width = thumb.width;
+        file.height = thumb.height;
+      }
+    }
+    return videos;
+  }
+
+  /** Hands the videos of a stored upload over, which starts background encoding. */
+  private registerVideos(
+    files: readonly FileRecord[],
+    videos: ReadonlyMap<string, VideoMetadata>,
+  ): void {
+    for (const file of files) {
+      const metadata = videos.get(file.id);
+      if (metadata) this.video?.registerUpload(this.videoSourceOf(file), metadata);
+    }
+  }
+
+  videoSourceOf(file: FileRecord): VideoSource {
+    return {
+      ownerScope: 'bundles',
+      ownerId: file.bundleId,
+      fileId: file.id,
+      inputPath: this.resolveFilePath(file.storageKey),
+      mimeType: file.mimeType,
+      originalName: file.originalName,
+      durationSec: file.durationSec,
+      width: file.width,
+      height: file.height,
+    };
+  }
+
+  /**
+   * Returns the thumbnail key of a file. A video stored without one gets it now, together with
+   * its size and duration, so that later deletions find the thumbnail.
+   */
+  async resolveOrCreateThumbKey(file: FileRecord): Promise<string | null> {
+    if (file.thumbKey !== null || !this.video) return file.thumbKey;
+    if (!isVideoCandidate(file.mimeType, file.originalName)) return null;
+    const existing = this.inFlightThumbs.get(file.id);
+    if (existing) return existing;
+    const task = this.createVideoThumb(file, this.video).finally(() => {
+      this.inFlightThumbs.delete(file.id);
+    });
+    this.inFlightThumbs.set(file.id, task);
+    return task;
+  }
+
+  private async createVideoThumb(file: FileRecord, video: VideoService): Promise<string | null> {
+    const stagedPath = path.join(this.stagingDir, `${randomUUID()}.webp`);
+    try {
+      const metadata = await video.createPoster(this.videoSourceOf(file), stagedPath);
+      if (!metadata) return null;
+      // Under the mutex, so that a deletion comes either before or after both steps.
+      return await this.commitMutex.runExclusive(async () => {
+        const thumbKey = `${file.bundleId}/${file.id}.webp`;
+        if (!this.db.getFileById(file.id)) return null;
+        await this.moveIntoSharedDir(stagedPath, this.resolveThumbPath(thumbKey));
+        this.db.updateFileThumbnailMetadata(file.id, {
+          thumbKey,
+          width: metadata.width,
+          height: metadata.height,
+          durationSec: metadata.durationSec,
+        });
+        return thumbKey;
+      });
+    } finally {
+      await fs.rm(stagedPath, { force: true }).catch(() => {});
+    }
+  }
+
   async cleanupOrphansOnStartup(): Promise<OrphanCleanupReport> {
     // Held under the commit mutex: a commit has files on disk before its DB row exists.
     return this.commitMutex.runExclusive(async () => {
@@ -319,22 +415,10 @@ export class StorageService {
         throw exceedsMaxStorageError(this.config.maxStorageBytes);
       }
 
-      // Image work happens before taking the mutex to keep the critical section short.
-      for (const file of stagingSession.files) {
-        if (!isThumbnailCandidate(file.mimeType) || file.size === 0) continue;
-        const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
-        const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
-          maxDimension: this.config.thumbnailMaxDimension,
-          quality: this.config.thumbnailQuality,
-        });
-        if (thumb.generated) {
-          file.stagedThumbPath = thumbPath;
-          file.width = thumb.width;
-          file.height = thumb.height;
-        }
-      }
+      // Image and video work happens before taking the mutex to keep the critical section short.
+      const videos = await this.prepareStagedMedia(stagingSession);
 
-      return await this.commitMutex.runExclusive(async () => {
+      const result = await this.commitMutex.runExclusive(async () => {
         if (input.uploadedByDeviceId !== null) {
           const device = this.db.getDeviceById(input.uploadedByDeviceId);
           if (!device || device.status !== 'APPROVED') {
@@ -374,6 +458,7 @@ export class StorageService {
               thumbKey,
               width: file.width,
               height: file.height,
+              durationSec: file.durationSec,
               sortOrder: file.sortOrder,
               createdAt: now,
             });
@@ -409,6 +494,8 @@ export class StorageService {
 
         return { bundle, evictedBundleIds: evictedIds, storage: this.getStorageStats() };
       });
+      this.registerVideos(result.bundle.files, videos);
+      return result;
     } finally {
       // A cleanup failure must not mask the outcome; startup cleanup sweeps leftovers.
       await stagingSession.cleanup().catch(() => {});
@@ -432,22 +519,10 @@ export class StorageService {
   }): Promise<CommitBundleResult> {
     const { bundleId, stagingSession, keepFileIds } = input;
     try {
-      // Image work happens before taking the mutex to keep the critical section short.
-      for (const file of stagingSession.files) {
-        if (!isThumbnailCandidate(file.mimeType) || file.size === 0) continue;
-        const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
-        const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
-          maxDimension: this.config.thumbnailMaxDimension,
-          quality: this.config.thumbnailQuality,
-        });
-        if (thumb.generated) {
-          file.stagedThumbPath = thumbPath;
-          file.width = thumb.width;
-          file.height = thumb.height;
-        }
-      }
+      // Image and video work happens before taking the mutex to keep the critical section short.
+      const videos = await this.prepareStagedMedia(stagingSession);
 
-      return await this.commitMutex.runExclusive(async () => {
+      const result = await this.commitMutex.runExclusive(async () => {
         if (input.uploadedByDeviceId !== null) {
           const device = this.db.getDeviceById(input.uploadedByDeviceId);
           if (!device || device.status !== 'APPROVED') {
@@ -499,6 +574,7 @@ export class StorageService {
               thumbKey,
               width: file.width,
               height: file.height,
+              durationSec: file.durationSec,
               sortOrder: file.sortOrder,
               createdAt: now,
             });
@@ -531,6 +607,8 @@ export class StorageService {
           storage: this.getStorageStats(),
         };
       });
+      this.registerVideos(result.bundle.files, videos);
+      return result;
     } finally {
       // A cleanup failure must not mask the outcome; startup cleanup sweeps leftovers.
       await stagingSession.cleanup().catch(() => {});
@@ -588,6 +666,7 @@ export class StorageService {
    */
   private async removeBundleDirs(bundleId: string): Promise<void> {
     await Promise.allSettled([
+      this.video?.invalidateOwner('bundles', bundleId),
       fs.rm(path.join(this.filesDir, bundleId), { recursive: true, force: true }),
       fs.rm(path.join(this.thumbsDir, bundleId), { recursive: true, force: true }),
     ]);
@@ -610,7 +689,7 @@ export class StorageService {
     }
   }
 
-  /** Best effort removal of the original, thumbnail and cached preview of each file. */
+  /** Best effort removal of the original, thumbnail and cached versions of each file. */
   private async removeFileAssets(files: readonly FileRecord[]): Promise<void> {
     await Promise.allSettled(
       files.map(async (file) => {
@@ -619,7 +698,10 @@ export class StorageService {
           this.resolveThumbPath(`${file.bundleId}/${file.id}.preview.webp`),
         ];
         if (file.thumbKey !== null) paths.push(this.resolveThumbPath(file.thumbKey));
-        await Promise.allSettled(paths.map((target) => fs.rm(target, { force: true })));
+        await Promise.allSettled([
+          this.video?.invalidateFile('bundles', file.bundleId, file.id),
+          ...paths.map((target) => fs.rm(target, { force: true })),
+        ]);
       }),
     );
   }

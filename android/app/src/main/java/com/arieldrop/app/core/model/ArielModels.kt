@@ -85,6 +85,36 @@ data class FileDto(
     val downloadUrl: String,
     val thumbnailUrl: String? = null,
     val previewUrl: String? = null,
+    val durationSec: Double? = null,
+    val videoManifestUrl: String? = null,
+    val videoStreamUrl: String? = null,
+)
+
+@Serializable
+data class VideoQualityOptionDto(
+    /** "original", "1080p", "720p", "480p" or "360p". */
+    val id: String,
+    val label: String,
+    val height: Int? = null,
+    val bitrateKbps: Int? = null,
+    /** "direct" for the uploaded file, "hls" for an encoded one. */
+    val mode: String,
+    /** "ready", "encoding" or "pending". */
+    val status: String = "ready",
+    val url: String,
+)
+
+@Serializable
+data class VideoManifestDto(
+    val fileId: String,
+    val durationSec: Double? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasAudio: Boolean = true,
+    val canStreamOriginal: Boolean = true,
+    val transcodingAvailable: Boolean = false,
+    val sourceQualityLabel: String? = null,
+    val qualities: List<VideoQualityOptionDto> = emptyList(),
 )
 
 @Serializable
@@ -201,6 +231,9 @@ data class DirectTransferFileDto(
     val downloadUrl: String = "",
     val thumbnailUrl: String? = null,
     val previewUrl: String? = null,
+    val durationSec: Double? = null,
+    val videoManifestUrl: String? = null,
+    val videoStreamUrl: String? = null,
 ) {
     fun toFileDto(): FileDto = FileDto(
         id = id,
@@ -217,6 +250,9 @@ data class DirectTransferFileDto(
         downloadUrl = downloadUrl,
         thumbnailUrl = thumbnailUrl,
         previewUrl = previewUrl,
+        durationSec = durationSec,
+        videoManifestUrl = videoManifestUrl,
+        videoStreamUrl = videoStreamUrl,
     )
 }
 

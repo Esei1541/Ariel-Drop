@@ -9,7 +9,7 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
-use reqwest::{header, multipart, redirect, Client, Method, RequestBuilder, Response, Url};
+use reqwest::{header, multipart, redirect, Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -19,6 +19,7 @@ use tokio::{
 
 use crate::{
     identity::{hex, sha256_hex, DeviceKey, EMPTY_BODY_SHA256, UNSIGNED_PAYLOAD},
+    media::{self, MediaResponse, MEDIA_CHUNK_BYTES},
     ArielError, Result,
 };
 
@@ -44,6 +45,8 @@ pub struct Api {
     /// Waits longer than the server is ever silent on the event stream, which is 25 seconds.
     events: Client,
     download: Client,
+    /// Waits for the server to encode the part of a video that a player jumped to.
+    media: Client,
     /// No read timeout: the answer to an upload only comes after the last byte.
     upload: Client,
 }
@@ -74,6 +77,7 @@ impl Api {
             json: watched().timeout(Duration::from_secs(30)).build().expect("a client builds"),
             events: watched().read_timeout(Duration::from_secs(35)).build().expect("a client builds"),
             download: watched().read_timeout(Duration::from_secs(15)).build().expect("a client builds"),
+            media: watched().read_timeout(Duration::from_secs(75)).build().expect("a client builds"),
             upload: builder().build().expect("a client builds"),
         }
     }
@@ -149,6 +153,39 @@ impl Session {
             .unwrap_or("application/octet-stream")
             .to_owned();
         Ok((media_type, response.bytes().await?))
+    }
+
+    /// A picture, or a part of a video, for a page. An original video never comes in more than
+    /// [`MEDIA_CHUNK_BYTES`] at once, whatever `range` asks for.
+    pub async fn media(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        let asked = range.and_then(media::capped_range);
+        let stream = path.ends_with("/video/stream");
+        let sent = asked.clone().or_else(|| stream.then(media::first_chunk));
+        let mut response = self.media_answer(path, sent.as_deref()).await?;
+        // A download can be a video too, which only shows once its headers are here.
+        let too_large = response.content_length().is_some_and(|length| length > MEDIA_CHUNK_BYTES);
+        if sent.is_none() && too_large && comes_in_pieces(path, &content_type(&response)) {
+            response = self.media_answer(path, Some(&media::first_chunk())).await?;
+        }
+        let mut answer = read_media(path, response).await?;
+        if asked.is_none() {
+            answer.make_whole();
+        }
+        Ok(answer)
+    }
+
+    async fn media_answer(&self, path: &str, range: Option<&str>) -> Result<Response> {
+        let client = if path.contains("/video/") { &self.api.media } else { &self.api.download };
+        let mut request = self.signed(client, Method::GET, path, EMPTY_BODY_SHA256)?;
+        if let Some(range) = range {
+            request = request.header(header::RANGE, range);
+        }
+        let response = request.send().await?;
+        // A player needs to hear how long the file is when it asked for something beyond it.
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok(response);
+        }
+        check(response).await
     }
 
     /// Sends text fields, then the files straight from disk.
@@ -250,6 +287,55 @@ impl Session {
             futures_util::stream::iter(items)
         }))
     }
+}
+
+fn header_text(response: &Response, name: header::HeaderName) -> Option<String> {
+    response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned)
+}
+
+fn content_type(response: &Response) -> String {
+    header_text(response, header::CONTENT_TYPE).unwrap_or_else(|| "application/octet-stream".into())
+}
+
+/// Whether this is an original video, of which only a piece may be held. A part of an HLS stream is
+/// small and has to arrive as a whole.
+fn comes_in_pieces(path: &str, media_type: &str) -> bool {
+    !path.contains("/video/hls/")
+        && (path.ends_with("/video/stream") || media::essence(media_type).starts_with("video/"))
+}
+
+async fn read_media(path: &str, response: Response) -> Result<MediaResponse> {
+    let mut answer = MediaResponse {
+        status: response.status().as_u16(),
+        media_type: content_type(&response),
+        content_range: header_text(&response, header::CONTENT_RANGE),
+        accept_ranges: header_text(&response, header::ACCEPT_RANGES),
+        cache_control: header_text(&response, header::CACHE_CONTROL),
+        bytes: Vec::new(),
+    };
+    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        return Ok(answer);
+    }
+    // Refused before the body is read, which could be of any size.
+    if !media::is_media_type(&answer.media_type) {
+        return Err(ArielError::local("UNSUPPORTED_MEDIA", "미리 볼 수 없는 파일입니다"));
+    }
+    let limit = if comes_in_pieces(path, &answer.media_type) { MEDIA_CHUNK_BYTES } else { u64::MAX };
+    let too_large = || ArielError::local("MEDIA_TOO_LARGE", "미리 볼 수 없는 파일입니다");
+    let length = response.content_length().unwrap_or(0);
+    if length > limit {
+        return Err(too_large());
+    }
+    answer.bytes.reserve(length.min(MEDIA_CHUNK_BYTES) as usize);
+    let mut body = response.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        if (answer.bytes.len() + chunk.len()) as u64 > limit {
+            return Err(too_large());
+        }
+        answer.bytes.extend_from_slice(&chunk);
+    }
+    Ok(answer)
 }
 
 pub fn disk_error(_: std::io::Error) -> ArielError {

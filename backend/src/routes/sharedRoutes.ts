@@ -19,17 +19,26 @@ import {
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
+import type { VideoService } from '../storage/videoService.js';
 import { normalizeTags, parseTagsField } from '../tags.js';
 import { type BundleStagingSession, type StagingSession, toBundleDto } from '../types.js';
+import {
+  sendVideoManifest,
+  sendVideoPlaylist,
+  sendVideoSegment,
+  sendVideoStream,
+} from './videoHttp.js';
 
 export interface SharedRoutesDeps {
   db: ArielDatabase;
   storage: StorageService;
+  video: VideoService;
   config: AppConfig;
 }
 
 const TITLE_MAX_LENGTH = 200;
 const MEMO_MAX_LENGTH = 4000;
+const IMMUTABLE_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 
 const keepFileIdsSchema = z.array(z.string());
 
@@ -154,7 +163,7 @@ export async function registerSharedRoutes(
   app: FastifyInstance,
   deps: SharedRoutesDeps,
 ): Promise<void> {
-  const { db, storage, config } = deps;
+  const { db, storage, video, config } = deps;
 
   app.get('/api/v1/storage', async () => storage.getStorageStats());
 
@@ -500,11 +509,12 @@ export async function registerSharedRoutes(
 
   app.get<IdParams>('/api/v1/files/:id/thumb', async (request, reply) => {
     const file = db.getFileById(request.params.id);
-    if (!file || !file.thumbKey) {
+    const thumbKey = file ? await storage.resolveOrCreateThumbKey(file) : null;
+    if (!file || !thumbKey) {
       throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
     }
 
-    const thumbPath = storage.resolveThumbPath(file.thumbKey);
+    const thumbPath = storage.resolveThumbPath(thumbKey);
     const thumbStat = await statRegularFile(thumbPath);
     if (!thumbStat) {
       throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
@@ -555,6 +565,47 @@ export async function registerSharedRoutes(
     if (resolved.size === 0) return reply.send(Buffer.alloc(0));
     return reply.send(fs.createReadStream(resolved.filePath));
   });
+
+  const findVideo = (fileId: string) => {
+    const file = db.getFileById(fileId);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    return { file, source: storage.videoSourceOf(file) };
+  };
+
+  app.get<IdParams>('/api/v1/files/:id/video/manifest', async (request, reply) => {
+    const { file, source } = findVideo(request.params.id);
+    return sendVideoManifest(request, reply, video, source, `/api/v1/files/${file.id}/video`);
+  });
+
+  app.get<IdParams>('/api/v1/files/:id/video/stream', async (request, reply) => {
+    const { file, source } = findVideo(request.params.id);
+    return sendVideoStream(request, reply, source, {
+      etag: `"video-${file.sha256}"`,
+      cacheControl: IMMUTABLE_CACHE_CONTROL,
+      chunkBytes: config.videoStreamChunkBytes,
+    });
+  });
+
+  // A HEAD request would start an encoder only to discard its output.
+  app.get<IdParams>(
+    '/api/v1/files/:id/video/hls/:quality/index.m3u8',
+    { exposeHeadRoute: false },
+    async (request, reply) =>
+      sendVideoPlaylist(request, reply, video, findVideo(request.params.id).source),
+  );
+
+  app.get<IdParams>(
+    '/api/v1/files/:id/video/hls/:quality/:segment',
+    { exposeHeadRoute: false },
+    async (request, reply) =>
+      sendVideoSegment(
+        request,
+        reply,
+        video,
+        findVideo(request.params.id).source,
+        IMMUTABLE_CACHE_CONTROL,
+      ),
+  );
 
   app.get<IdParams>(
     '/api/v1/bundles/:id/archive',

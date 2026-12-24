@@ -181,6 +181,8 @@ class MainActivity : ComponentActivity() {
                 loadPreview = vm::loadPreviewImage,
                 loadDirectThumbnail = vm::loadDirectThumbnail,
                 loadDirectPreview = vm::loadDirectPreviewImage,
+                loadVideoManifest = vm::loadVideoManifest,
+                videoHttpClientFactory = dependencies.videoHttpClientFactory,
             )
         }
 

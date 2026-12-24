@@ -16,6 +16,8 @@ import type {
   ToggleBookmarkResponse,
   UpdateBundleResponse,
   UploadBundleResponse,
+  VideoManifestDto,
+  VideoQualityId,
 } from '../types/api';
 
 export class ApiClientError extends Error {
@@ -153,6 +155,17 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
 
 export function fetchStorageStats(signal?: AbortSignal): Promise<StorageStats> {
   return requestJson<StorageStats>('/api/v1/storage', { signal });
+}
+
+/** Playable qualities of a video. `prefer` asks the server to prepare that one first. */
+export function fetchVideoManifest(
+  manifestUrl: string,
+  prefer?: VideoQualityId,
+  signal?: AbortSignal,
+): Promise<VideoManifestDto> {
+  const query =
+    prefer && prefer !== 'original' ? `${manifestUrl.includes('?') ? '&' : '?'}prefer=${prefer}` : '';
+  return requestJson<VideoManifestDto>(`${manifestUrl}${query}`, { signal });
 }
 
 export function fetchBundles(

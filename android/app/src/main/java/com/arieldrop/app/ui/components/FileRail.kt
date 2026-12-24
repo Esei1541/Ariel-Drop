@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -67,6 +69,7 @@ import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
+import com.arieldrop.app.ui.theme.cssLinearGradient
 import java.util.Locale
 import kotlin.math.sqrt
 
@@ -77,6 +80,9 @@ data class RailFile(
     val sizeBytes: Long,
     val mimeType: String,
     val isImage: Boolean,
+    val isVideo: Boolean = false,
+    /** Length of a video, once it is known. */
+    val durationSec: Double? = null,
     val blockTag: String,
     val previewTag: String,
     val actionTag: String,
@@ -87,7 +93,10 @@ data class RailFile(
     val markedForDelete: Boolean = false,
     /** Takes the place of the action that the rail gives to all of its cards. */
     val action: RailAction? = null,
-)
+) {
+    /** Pictures and videos show a thumbnail and open the lightbox. */
+    val isPreviewable: Boolean get() = isImage || isVideo
+}
 
 enum class RailAction(val verb: String) {
     NONE(""),
@@ -132,7 +141,7 @@ fun FileRail(
             FileCard(
                 file = file,
                 loadThumbnail = loadThumbnail,
-                onPreview = if (file.isImage) ({ onPreview(file) }) else null,
+                onPreview = if (file.isPreviewable) ({ onPreview(file) }) else null,
                 action = file.action ?: action,
                 actionEnabled = actionEnabled,
                 onAction = { onAction(file) },
@@ -260,8 +269,8 @@ private fun FileCard(
     actionEnabled: Boolean,
     onAction: () -> Unit,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(initialValue = null, file.key, file.isImage) {
-        value = if (file.isImage) runCatching { loadThumbnail(file) }.getOrNull() else null
+    val thumbnail by produceState<ImageBitmap?>(initialValue = null, file.key, file.isPreviewable) {
+        value = if (file.isPreviewable) runCatching { loadThumbnail(file) }.getOrNull() else null
     }
     val shape = RoundedCornerShape(16.dp)
     val sizeText = if (file.sizeBytes >= 0L) formatBytes(file.sizeBytes) else ""
@@ -284,10 +293,10 @@ private fun FileCard(
             .size(136.dp)
             .clip(shape)
             .then(
-                if (bitmap == null) {
-                    Modifier.background(ArielBrushes.DocCard)
-                } else {
-                    Modifier.background(ArielColors.NoteSurface)
+                when {
+                    bitmap == null -> Modifier.background(ArielBrushes.DocCard)
+                    file.isVideo -> Modifier.background(VideoCardSurface)
+                    else -> Modifier.background(ArielColors.NoteSurface)
                 },
             ),
     ) {
@@ -301,6 +310,7 @@ private fun FileCard(
                     .fillMaxSize()
                     .padding(1.dp),
             )
+            if (file.isVideo) VideoMarks(file)
         }
         if (onPreview != null) {
             Box(
@@ -315,6 +325,7 @@ private fun FileCard(
                 name = file.name,
                 sizeText = sizeText,
                 struckOut = marked,
+                wrapsAnywhere = file.isVideo,
                 actionButton = contentButton,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -360,11 +371,53 @@ private fun FileCard(
     }
 }
 
+private val VideoCardSurface = cssLinearGradient(
+    160f,
+    0f to ArielColors.InkSub,
+    0.56f to ArielColors.Ink,
+    1f to LightboxInk,
+)
+
+/** Design `.video-play-badge` in the middle of the picture and `.video-duration-pill` in its corner. */
+@Composable
+private fun BoxScope.VideoMarks(file: RailFile) {
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 30.dp)
+            .size(38.dp)
+            .background(LightboxInk.copy(alpha = 0.62f), CircleShape)
+            .border(1.5.dp, ArielColors.GoldLine, CircleShape)
+            .testTag("${file.blockTag}_play"),
+        contentAlignment = Alignment.Center,
+    ) {
+        ArielIconImage(ArielIcon.PLAY, ArielColors.OnRoyal, 17.dp, Modifier.offset(x = 1.dp))
+    }
+    formatVideoDuration(file.durationSec)?.let { duration ->
+        ArielText(
+            text = duration,
+            size = 10f,
+            weight = FontWeight.Bold,
+            color = ArielColors.OnRoyal,
+            lineHeight = 11f,
+            tabular = true,
+            maxLines = 1,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .background(LightboxInk.copy(alpha = 0.7f), PillShape)
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+                .testTag("${file.blockTag}_duration"),
+        )
+    }
+}
+
 @Composable
 private fun PhotoCaption(
     name: String,
     sizeText: String,
     struckOut: Boolean,
+    wrapsAnywhere: Boolean,
     actionButton: (@Composable () -> Unit)?,
     modifier: Modifier,
 ) {
@@ -379,7 +432,7 @@ private fun PhotoCaption(
     ) {
         Column(Modifier.weight(1f)) {
             // Without a CSS break opportunity (space, hyphen, CJK letter) a name stays on one line.
-            val breakable = name.any { it == ' ' || it == '-' || Character.isIdeographic(it.code) || it in '가'..'힣' || it in 'ぁ'..'ヿ' }
+            val breakable = wrapsAnywhere || name.any { it == ' ' || it == '-' || Character.isIdeographic(it.code) || it in '가'..'힣' || it in 'ぁ'..'ヿ' }
             ArielText(
                 text = name,
                 size = 11f,
@@ -429,7 +482,11 @@ private fun DocContent(
                     .background(ArielColors.GoldRoyal.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                ArielIconImage(fileKindIcon(file.mimeType), ArielColors.GoldDeep, 18.dp)
+                ArielIconImage(
+                    if (file.isVideo) ArielIcon.FILM else fileKindIcon(file.mimeType),
+                    ArielColors.GoldDeep,
+                    18.dp,
+                )
             }
             // A long extension does not fit beside the badge and moves below it.
             FlowRow(

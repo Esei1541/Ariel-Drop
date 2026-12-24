@@ -9,8 +9,9 @@ import {
 import { createPortal } from 'react-dom';
 import { imageSrc, isDesktop } from '../desktop/bridge';
 import type { FileDto } from '../types/api';
-import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
+import { canBrowserRenderImageDirectly, formatBytes, isVideoMimeType } from '../utils/format';
 import { Icon } from './Icon';
+import { VideoPlayer } from './VideoPlayer';
 
 export interface LightboxFile extends FileDto {
   isNew?: boolean;
@@ -39,6 +40,13 @@ function buildPreviewSources(file: FileDto): string[] {
     sources.push(file.thumbnailUrl);
   }
   return sources.map(imageSrc);
+}
+
+const isVideoFile = (file: FileDto) => isVideoMimeType(file.mimeType, file.originalName);
+
+/** Picture to fetch ahead for a neighbour. Videos load only once they are open. */
+function preloadSource(file: FileDto | undefined): string | undefined {
+  return file && !isVideoFile(file) ? buildPreviewSources(file)[0] : undefined;
 }
 
 function LightboxImage({
@@ -127,10 +135,8 @@ export function LightboxModal({
   const file = files[safeIndex];
   const open = file !== undefined;
 
-  const prevNeighborFile = files[safeIndex - 1];
-  const nextNeighborFile = files[safeIndex + 1];
-  const prevNeighborSrc = prevNeighborFile ? buildPreviewSources(prevNeighborFile)[0] : undefined;
-  const nextNeighborSrc = nextNeighborFile ? buildPreviewSources(nextNeighborFile)[0] : undefined;
+  const prevNeighborSrc = preloadSource(files[safeIndex - 1]);
+  const nextNeighborSrc = preloadSource(files[safeIndex + 1]);
 
   useEffect(() => {
     if (!open) return;
@@ -202,7 +208,9 @@ export function LightboxModal({
     dragMovedRef.current = false;
     setIsDragging(true);
     setDragOffsetX(0);
-    if (typeof event.pointerId === 'number') {
+    // Capturing would take the tap away from a video. Touches stay with their target anyway.
+    const onVideo = event.target instanceof Element && event.target.closest('.video-inline-stage');
+    if (typeof event.pointerId === 'number' && !onVideo) {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
   };
@@ -310,7 +318,11 @@ export function LightboxModal({
               isDragging ? '' : 'transition-transform duration-200 ease-out'
             }`}
           >
-            <LightboxImage key={file.id} file={file} onBackdropClick={closeOnBackdrop} />
+            {isVideoFile(file) ? (
+              <VideoPlayer key={file.id} file={file} />
+            ) : (
+              <LightboxImage key={file.id} file={file} onBackdropClick={closeOnBackdrop} />
+            )}
           </div>
         </div>
 

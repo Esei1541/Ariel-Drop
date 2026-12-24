@@ -46,7 +46,8 @@ import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
 import com.arieldrop.app.ui.components.formatBytes
-import com.arieldrop.app.ui.components.isPreviewableImage
+import com.arieldrop.app.ui.components.isPreviewable
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
 import com.arieldrop.app.ui.components.tagSuggestionArea
@@ -81,11 +82,11 @@ fun UploadScreen(
     LaunchedEffect(state.isUploading) {
         if (state.isUploading) showPickerSheet = false
     }
-    val previewableImages = remember(state.uploadFiles) {
-        state.uploadFiles.filter { it.isPreviewableImage() }
+    val previewableFiles = remember(state.uploadFiles) {
+        state.uploadFiles.filter { it.isPreviewable() }
     }
-    LaunchedEffect(previewableImages, previewUri) {
-        if (previewUri != null && previewableImages.none { it.uriString == previewUri }) {
+    LaunchedEffect(previewableFiles, previewUri) {
+        if (previewUri != null && previewableFiles.none { it.uriString == previewUri }) {
             previewUri = null
         }
     }
@@ -145,7 +146,7 @@ fun UploadScreen(
                             }
                             FileRail(
                                 files = state.uploadFiles.toRailFiles("upload"),
-                                loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
+                                loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
                                 onPreview = { previewUri = it.key },
                                 action = if (state.isUploading) RailAction.NONE else RailAction.REMOVE,
                                 onAction = { onIntent(ArielIntent.RemoveFile(it.key)) },
@@ -235,20 +236,20 @@ fun UploadScreen(
         )
     }
 
-    val initialIndex = previewableImages.indexOfFirst { it.uriString == previewUri }
+    val initialIndex = previewableFiles.indexOfFirst { it.uriString == previewUri }
     if (initialIndex >= 0) {
         UploadDraftLightboxDialog(
-            drafts = previewableImages,
+            drafts = previewableFiles,
             initialIndex = initialIndex,
             removeEnabled = !state.isUploading,
             onRemove = { removed ->
-                val removedIndex = previewableImages.indexOfFirst { it.uriString == removed.uriString }
-                val remaining = previewableImages.filterNot { it.uriString == removed.uriString }
+                val removedIndex = previewableFiles.indexOfFirst { it.uriString == removed.uriString }
+                val remaining = previewableFiles.filterNot { it.uriString == removed.uriString }
                 previewUri = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.uriString
                 onIntent(ArielIntent.RemoveFile(removed.uriString))
             },
             onDismiss = { previewUri = null },
-            loadThumbnail = { loadLocalDraftThumbnail(context, it.uriString) },
+            loadThumbnail = { loadLocalDraftThumbnail(context, it.uriString, isVideo = it.isVideoFile()) },
             loadMedia = { loadLocalDraftMedia(context, it.uriString) },
         )
     }

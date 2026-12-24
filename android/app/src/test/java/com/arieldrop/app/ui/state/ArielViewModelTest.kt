@@ -35,6 +35,8 @@ import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -2597,6 +2599,19 @@ class ArielViewModelTest {
         downloadUrl = "/files/$id",
     )
 
+    @Test
+    fun streamQualitiesAreReadAndStoredPerNetwork() = vmTest {
+        prefs.streamQualities[VideoNetworkType.CELLULAR] = StreamQualityPreference.P360
+        val vm = createVm()
+        assertEquals(StreamQualityPreference.ORIGINAL, vm.state.value.settings.wifiStreamQuality)
+        assertEquals(StreamQualityPreference.P360, vm.state.value.settings.cellularStreamQuality)
+
+        vm.onIntent(ArielIntent.SetStreamQuality(VideoNetworkType.WIFI, StreamQualityPreference.P1080))
+        assertEquals(StreamQualityPreference.P1080, vm.state.value.settings.wifiStreamQuality)
+        assertEquals(StreamQualityPreference.P360, vm.state.value.settings.cellularStreamQuality)
+        assertEquals(StreamQualityPreference.P1080, prefs.streamQualities[VideoNetworkType.WIFI])
+    }
+
     private class FakeKeyStore : DeviceKeyStore {
         override fun getOrCreatePublicKey() = PublicKeyInfo("spki-0", "fingerprint-0")
         override fun sign(data: ByteArray): String = "signature"
@@ -2620,6 +2635,12 @@ class ArielViewModelTest {
         }
         override fun clearDeviceRegistration(serverUrl: String) {
             registrations.remove(serverUrl)
+        }
+
+        val streamQualities = mutableMapOf<VideoNetworkType, StreamQualityPreference>()
+        override fun getStreamQuality(network: VideoNetworkType) = streamQualities[network] ?: network.defaultQuality
+        override fun setStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference) {
+            streamQualities[network] = quality
         }
     }
 

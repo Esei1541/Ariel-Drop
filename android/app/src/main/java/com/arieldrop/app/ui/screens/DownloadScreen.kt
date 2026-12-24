@@ -64,6 +64,7 @@ import com.arieldrop.app.ui.components.TagChips
 import com.arieldrop.app.ui.components.TagSuggestionMenu
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
@@ -93,12 +94,17 @@ private fun BundleDto.displayTitle(): String =
 internal fun FileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
 
+/** Files the lightbox can show. */
+internal fun FileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile()
+
 private fun FileDto.toRailFile() = RailFile(
     key = id,
     name = originalName,
     sizeBytes = size,
     mimeType = mimeType,
     isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    durationSec = durationSec,
     blockTag = "file_block_$id",
     previewTag = "file_preview_$id",
     actionTag = "file_save_$id",
@@ -182,7 +188,7 @@ fun DownloadScreen(
 
     previewTarget?.let { (bundleId, fileId) ->
         val images = state.bundles.find { it.id == bundleId }
-            ?.files?.sortedBy { it.sortOrder }?.filter { it.isImageFile() }.orEmpty()
+            ?.files?.sortedBy { it.sortOrder }?.filter { it.isPreviewable() }.orEmpty()
         val initialIndex = images.indexOfFirst { it.id == fileId }
         if (initialIndex >= 0) {
             ImageLightboxDialog(

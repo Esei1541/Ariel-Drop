@@ -6,7 +6,7 @@ import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { FileDto } from '../types/api';
-import { formatBytes, isImageMimeType } from '../utils/format';
+import { formatBytes, isPreviewableMedia } from '../utils/format';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FileCard } from './FileCard';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -164,23 +164,23 @@ export function BundleEditPanel({
     resetNotices();
   };
 
-  // Combined image list for lightbox: existing images followed by newly picked images.
+  // Combined list for the lightbox: existing pictures and videos, then the newly picked ones.
   const lightboxFiles = useMemo<LightboxFile[]>(() => {
-    const existingImages: LightboxFile[] = existingFiles
-      .filter((file: FileDto) => isImageMimeType(file.mimeType))
+    const existingMedia: LightboxFile[] = existingFiles
+      .filter((file: FileDto) => isPreviewableMedia(file.mimeType, file.originalName))
       .map((file) => ({
         ...file,
         id: `existing:${file.id}`,
         isNew: false,
         markedForDelete: markedForDeleteIds.has(file.id),
       }));
-    const newImages: LightboxFile[] = draft.lightboxFiles.map((file) => ({
+    const newMedia: LightboxFile[] = draft.lightboxFiles.map((file) => ({
       ...file,
       id: `new:${file.id}`,
       isNew: true,
       markedForDelete: false,
     }));
-    return [...existingImages, ...newImages];
+    return [...existingMedia, ...newMedia];
   }, [draft.lightboxFiles, existingFiles, markedForDeleteIds]);
 
   const removeNewFile = (id: number) => {
@@ -477,7 +477,7 @@ export function BundleEditPanel({
           >
             {existingFiles.map((file) => {
               const isMarked = markedForDeleteIds.has(file.id);
-              const isImage = isImageMimeType(file.mimeType);
+              const isMedia = isPreviewableMedia(file.mimeType, file.originalName);
               return (
                 <FileCard
                   key={`existing:${file.id}`}
@@ -487,8 +487,9 @@ export function BundleEditPanel({
                   size={file.size}
                   mimeType={file.mimeType}
                   thumbnailUrl={file.thumbnailUrl}
+                  durationSec={file.durationSec}
                   markedForDelete={isMarked}
-                  onPreview={isImage ? () => setPreviewKey(`existing:${file.id}`) : undefined}
+                  onPreview={isMedia ? () => setPreviewKey(`existing:${file.id}`) : undefined}
                   action={
                     saving ? undefined : isMarked ? (
                       <button
@@ -528,8 +529,9 @@ export function BundleEditPanel({
                 size={item.file.size}
                 mimeType={item.file.type || 'application/octet-stream'}
                 thumbnailUrl={item.previewUrl}
+                durationSec={item.durationSec}
                 isNew
-                onPreview={item.isImage ? () => setPreviewKey(`new:${item.id}`) : undefined}
+                onPreview={item.isImage || item.isVideo ? () => setPreviewKey(`new:${item.id}`) : undefined}
                 action={
                   saving ? undefined : (
                     <button
