@@ -566,6 +566,7 @@ impl Engine {
                 "/api/v1/storage"
                 | "/api/v1/bundles"
                 | "/api/v1/tags"
+                | "/api/v1/direct-transfers/inbox"
                 | "/api/v1/direct-transfers/targets"
                 | "/api/v1/direct-transfers/storage",
             ) => Method::GET,
@@ -916,7 +917,7 @@ impl Engine {
         });
     }
 
-    async fn sync_pending(self: &Arc<Self>) -> Result<()> {
+    async fn refresh_pending_only(&self) -> Result<(bool, Vec<Transfer>)> {
         let guard = self.list_lock.lock().await;
         let mut pending = self.call(|s| async move { receive::pending(&s).await }).await?;
         let (auto, fresh) = {
@@ -941,6 +942,11 @@ impl Engine {
             inner.pending_known = true;
         });
         drop(guard);
+        Ok((auto, fresh))
+    }
+
+    async fn sync_pending(self: &Arc<Self>) -> Result<()> {
+        let (auto, fresh) = self.refresh_pending_only().await?;
         for transfer in &fresh {
             self.host.incoming(transfer);
         }
@@ -1053,19 +1059,30 @@ impl Engine {
     }
 
     pub async fn accept(&self, id: &str) -> Result<u32> {
-        let transfer = self.waiting(id)?;
+        let transfer = self.waiting_or_synced(id).await?;
         let _guard = self.receive_lock.lock().await;
         self.receive(&transfer).await?;
         Ok(transfer.file_count)
     }
 
     pub async fn reject(&self, id: &str) -> Result<()> {
-        let transfer = self.waiting(id)?;
+        let transfer = self.waiting_or_synced(id).await?;
         let result = self.call(|s| async move { receive::reject(&s, id).await }).await;
         if result.as_ref().map_or_else(ArielError::is_final_for_transfer, |()| true) {
             self.show(|inner| finish(inner, &transfer.id));
         }
         result
+    }
+
+    /// Like [`Self::waiting`], but asks the server once for a transfer the inbox may have listed
+    /// before the event stream told of it without triggering auto-receive. The caller must not
+    /// hold `receive_lock`.
+    async fn waiting_or_synced(&self, id: &str) -> Result<Transfer> {
+        if let Ok(transfer) = self.waiting(id) {
+            return Ok(transfer);
+        }
+        let _ = self.refresh_pending_only().await;
+        self.waiting(id)
     }
 
     fn waiting(&self, id: &str) -> Result<Transfer> {

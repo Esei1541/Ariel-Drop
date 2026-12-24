@@ -190,6 +190,9 @@ beforeEach(() => {
       return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
     }
     if (String(path).startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
+    if (String(path).includes('/direct-transfers/inbox')) {
+      return { pending: [], history: [], historyLimit: 50 };
+    }
     if (String(path).includes('targets')) {
       return {
         items: [
@@ -840,5 +843,148 @@ describe('desktop app settings', () => {
     await emit('state', makeState({ update: { ...IDLE, release, phase: 'ready' } }));
     await click(screen.getByText('설치하기'));
     expect(called('install_update')).toHaveLength(1);
+  });
+});
+
+describe('desktop app inbox', () => {
+  it('shows three-column B-variant lobby buttons and pending badge only when approved', async () => {
+    const pending = [makeTransfer('p1'), makeTransfer('p2')];
+    await open(makeState({ pending }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    expect(screen.getByTestId('pc-nav-direct')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-nav-inbox')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-nav-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-inbox-badge')).toHaveTextContent('2');
+
+    await emit('state', makeState({ status: 'PENDING', pending }));
+    expect(screen.queryByTestId('pc-inbox-badge')).toBeNull();
+  });
+
+  it('shows empty state and does not query server while unapproved', async () => {
+    await open(makeState({ status: 'PENDING' }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-inbox'));
+    expect(screen.getByTestId('desk-inbox-empty')).toHaveTextContent('수신함이 비어 있어요');
+    expect(called('request').some(({ path }) => String(path).includes('/inbox'))).toBe(false);
+  });
+
+  it('renders pending transfers and read-only expandable history, and accepts/rejects items', async () => {
+    const now = Date.now();
+    let inboxData: {
+      pending: DirectTransferDto[];
+      history: DirectTransferDto[];
+      historyLimit: number;
+    } = {
+      pending: [
+        {
+          ...makeTransfer('p1'),
+          senderName: 'Galaxy Tab S9',
+          createdAt: now - 600_000,
+          expiresAt: now + 71 * 3600 * 1000,
+          completedAt: null,
+        },
+        {
+          ...makeTransfer('p2'),
+          senderName: 'Galaxy S25 Ultra',
+          createdAt: now - 3600_000,
+          expiresAt: now + 69 * 3600 * 1000,
+          completedAt: null,
+        },
+      ],
+      history: [
+        {
+          ...makeTransfer('h1'),
+          senderName: 'Pixel 9 Pro',
+          status: 'RECEIVED' as const,
+          fileCount: 2,
+          totalSize: 1024,
+          completedAt: now - 7200_000,
+          files: [
+            {
+              id: 'hf1',
+              transferId: 'h1',
+              originalName: 'photo.png',
+              mimeType: 'image/png',
+              size: 512,
+              sha256: '',
+              hasThumbnail: false,
+              width: null,
+              height: null,
+              sortOrder: 0,
+              createdAt: 1,
+              downloadUrl: '',
+              thumbnailUrl: null,
+            },
+            {
+              id: 'hf2',
+              transferId: 'h1',
+              originalName: 'notes.pdf',
+              mimeType: 'application/pdf',
+              size: 512,
+              sha256: '',
+              hasThumbnail: false,
+              width: null,
+              height: null,
+              sortOrder: 1,
+              createdAt: 1,
+              downloadUrl: '',
+              thumbnailUrl: null,
+            },
+          ],
+        },
+      ],
+      historyLimit: 50,
+    };
+
+    const prevRequest = app.commands.request;
+    app.commands.request = (args) => {
+      if (String(args.path).includes('/direct-transfers/inbox')) return inboxData;
+      return prevRequest?.(args);
+    };
+    app.commands.accept_transfer = ({ id }) => {
+      const target = inboxData.pending.find((it) => it.id === id)!;
+      inboxData = {
+        ...inboxData,
+        pending: inboxData.pending.filter((it) => it.id !== id),
+        history: [{ ...target, status: 'RECEIVED', completedAt: now }, ...inboxData.history],
+      };
+      return target.fileCount;
+    };
+    app.commands.reject_transfer = ({ id }) => {
+      const target = inboxData.pending.find((it) => it.id === id)!;
+      inboxData = {
+        ...inboxData,
+        pending: inboxData.pending.filter((it) => it.id !== id),
+        history: [{ ...target, status: 'REJECTED', completedAt: now }, ...inboxData.history],
+      };
+    };
+
+    await open(makeState({ pending: inboxData.pending }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-inbox'));
+
+    await waitFor(() => expect(screen.getByTestId('inbox-pending-card-p1')).toBeInTheDocument());
+    expect(screen.getByTestId('panel-count-badge')).toHaveTextContent('2');
+    expect(screen.getByTestId('inbox-save-chip')).toHaveTextContent('Downloads / ArielDrop');
+
+    // Expand read-only history card and verify no download buttons appear in history
+    const historyCard = screen.getByTestId('inbox-history-card-h1');
+    expect(historyCard).toHaveTextContent('수신 완료');
+    expect(historyCard).toHaveTextContent('photo.png');
+    expect(historyCard).toHaveTextContent('외 1개');
+    expect(within(historyCard).queryByText('수신하기')).toBeNull();
+    await click(historyCard);
+    expect(historyCard.className).toContain('open');
+    expect(historyCard).toHaveTextContent('notes.pdf');
+
+    // Accept p1 -> moves to history
+    await click(screen.getByTestId('inbox-accept-btn-p1'));
+    await waitFor(() => expect(screen.queryByTestId('inbox-pending-card-p1')).toBeNull());
+    expect(screen.getByTestId('inbox-history-card-p1')).toHaveTextContent('수신 완료');
+
+    // Reject p2 -> moves to history
+    await click(screen.getByTestId('inbox-reject-btn-p2'));
+    await waitFor(() => expect(screen.queryByTestId('inbox-pending-card-p2')).toBeNull());
+    expect(screen.getByTestId('inbox-history-card-p2')).toHaveTextContent('거절됨');
   });
 });

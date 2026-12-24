@@ -76,6 +76,8 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
     ),
     SMARTPHONE("M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM12 18h.01"),
     TABLET("M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM12 18h.01"),
+    LAPTOP("M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"),
+    INBOX("M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"),
     DOWNLOAD("M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5"),
     UPLOAD("M12 3v12M17 8l-5-5-5 5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"),
     CLOSE("M18 6L6 18M6 6l12 12"),
@@ -220,11 +222,14 @@ fun fileKindIcon(mimeType: String): ArielIcon {
     }
 }
 
+private val LaptopHint = Regex("thinkpad|ideapad|mac|windows|\\bwin\\b|\\bpc\\b|desktop|laptop|book|linux")
 private val TabletHint = Regex("tab|pad|sm-x|sm-t")
 
-fun deviceIcon(name: String, model: String?): ArielIcon =
-    if (TabletHint.containsMatchIn("$name ${model.orEmpty()}".lowercase(Locale.ROOT))) {
-        ArielIcon.TABLET
-    } else {
-        ArielIcon.SMARTPHONE
+fun deviceIcon(name: String, model: String?): ArielIcon {
+    val combined = "$name ${model.orEmpty()}".lowercase(Locale.ROOT)
+    return when {
+        LaptopHint.containsMatchIn(combined) -> ArielIcon.LAPTOP
+        TabletHint.containsMatchIn(combined) -> ArielIcon.TABLET
+        else -> ArielIcon.SMARTPHONE
     }
+}

@@ -70,6 +70,7 @@ import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.theme.ArielColors
+import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.RoseNotice
 import com.arieldrop.app.ui.theme.cssLineBox
 import com.arieldrop.app.ui.theme.cssShadow
@@ -166,13 +167,16 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
                 bubbleMaxWidth = minOf(348.dp, maxWidth - bubbleStart - 15.dp),
                 bubbleMaxHeight = maxHeight - standingHeight - 20.dp,
             )
-            LobbySettingsButton(
-                state = state,
-                onIntent = onIntent,
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = maxOf(34.dp, bottomInset + 14.dp)),
-            )
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                LobbyInboxButton(state = state, onIntent = onIntent)
+                LobbySettingsButton(state = state, onIntent = onIntent)
+            }
         }
     }
 }
@@ -289,6 +293,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                             .weight(1f)
                             .padding(top = 8.dp),
                     )
+                    LobbyInboxButton(state, onIntent, Modifier.align(Alignment.Bottom))
                     LobbySettingsButton(state, onIntent, Modifier.align(Alignment.Bottom))
                 }
             }
@@ -352,10 +357,16 @@ private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Uni
                 ) {
                     LobbyTiles(state, onIntent, spacing = 8.dp)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LobbyDirectButton(onIntent)
+                        LobbyDirectButton(
+                            onIntent = onIntent,
+                            modifier = Modifier.weight(1f),
+                            scale = 0.85f,
+                        )
+                        LobbyInboxButton(state, onIntent)
                         LobbySettingsButton(state, onIntent)
                     }
                 }
@@ -478,6 +489,27 @@ private fun LobbyDirectButton(
 }
 
 @Composable
+private fun LobbyInboxButton(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = if (state.deviceStatus == com.arieldrop.app.core.model.DeviceStatus.APPROVED) {
+        state.pendingIncomingTransfers.size
+    } else {
+        0
+    }
+    LobbySideButton(
+        label = "수신함",
+        icon = ArielIcon.INBOX,
+        onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.INBOX)) },
+        countBadge = count,
+        countBadgeTag = "lobby_inbox_badge",
+        modifier = modifier.testTag("lobby_inbox_button"),
+    )
+}
+
+@Composable
 private fun LobbySettingsButton(
     state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
@@ -513,6 +545,8 @@ private fun LobbySideButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showUpdateBadge: Boolean = false,
+    countBadge: Int = 0,
+    countBadgeTag: String? = null,
 ) {
     Column(
         modifier = modifier.clickable(
@@ -558,6 +592,33 @@ private fun LobbySideButton(
                         .background(ArielColors.Rose, CircleShape)
                         .border(1.33f.dp, ArielColors.OnRoyal, CircleShape),
                 )
+            }
+            if (countBadge > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-5).dp)
+                        .height(18.dp)
+                        .widthIn(min = 18.dp)
+                        .then(if (countBadgeTag != null) Modifier.testTag(countBadgeTag) else Modifier)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "아직 안 받은 전송 ${countBadge}건"
+                        }
+                        .cssShadow(CircleShape, 2.dp, 6.dp, ArielColors.Ink.copy(alpha = 0.24f))
+                        .background(ArielColors.Rose, CircleShape)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArielText(
+                        text = countBadge.toString(),
+                        size = 10.5f,
+                        weight = FontWeight.Bold,
+                        color = ArielColors.OnRoyal,
+                        lineHeight = 10.5f,
+                        tabular = true,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         val density = LocalDensity.current

@@ -138,7 +138,14 @@ export interface DirectTransferDto {
   fileCount: number;
   createdAt: number;
   expiresAt: number;
+  completedAt: number | null;
   files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferInboxResponse {
+  pending: DirectTransferDto[];
+  history: DirectTransferDto[];
+  historyLimit: number;
 }
 
 export interface DirectTransferTargetDto {
@@ -361,6 +368,7 @@ export function toDirectTransferDto(transfer: DirectTransferWithFiles): DirectTr
     fileCount: transfer.fileCount,
     createdAt: transfer.createdAt,
     expiresAt: transfer.expiresAt,
+    completedAt: transfer.completedAt,
     files: transfer.files.map(toDirectTransferFileDto),
   };
 }

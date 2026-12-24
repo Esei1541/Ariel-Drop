@@ -12,6 +12,7 @@ import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferFileDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.DownloadedCacheFile
 import com.arieldrop.app.core.model.PublicDeviceDto
@@ -79,6 +80,7 @@ class DirectTransferReceiveExecutorTest {
     private open class StubBackendClient : ArielBackendClient {
         override suspend fun registerDevice(serverUrl: String, deviceName: String, model: String?, publicKeyBase64: String): PublicDeviceDto = error("unused")
         override suspend fun getDeviceMe(serverUrl: String, deviceId: String): PublicDeviceDto = error("unused")
+        override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse = error("unused")
         override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto = error("unused")
         override suspend fun listBundles(serverUrl: String, deviceId: String, limit: Int, offset: Int): BundleListResponse = error("unused")
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto = error("unused")

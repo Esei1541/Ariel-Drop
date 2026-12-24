@@ -480,7 +480,7 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await openUpload();
 });
 
-await step('receive a direct transfer', async () => {
+await step('receive a direct transfer via inbox and check read-only history', async () => {
   const [device] = (await api('/api/v1/admin/devices')).items;
   const form = new FormData();
   form.append('targetDeviceId', device.id);
@@ -490,8 +490,25 @@ await step('receive a direct transfer', async () => {
     const { pending } = await state();
     return pending.length === 1 && pending;
   });
-  await command('accept_transfer', { id: transfer.id });
+  await home();
+  await until('the inbox button and badge on lobby', async () =>
+    inPage(`return document.querySelector('[data-testid=pc-nav-inbox]') !== null && document.querySelector('[data-testid=pc-inbox-badge]')?.textContent === '1'`),
+  );
+  await click('[data-testid=pc-nav-inbox]');
+  await until('the pending inbox card', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-pending-card-${transfer.id}"]') !== null`),
+  );
+  screenshot('inbox-pending');
+  await click(`[data-testid="inbox-accept-btn-${transfer.id}"]`);
+  await until('the received history card', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-history-card-${transfer.id}"]') !== null && (document.body.innerText || '').includes('수신 완료')`),
+  );
   assert.equal(fs.readFileSync(path.join(HOME, 'Downloads/ArielDrop/직접.txt'), 'utf8'), 'hello');
+  await click(`[data-testid="inbox-history-card-${transfer.id}"]`);
+  await until('the expanded history file row', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-history-card-${transfer.id}"].open .inbox-file-row')?.textContent?.includes('직접.txt')`),
+  );
+  screenshot('inbox-history');
 });
 
 await step('recover connection automatically after network outage', async () => {

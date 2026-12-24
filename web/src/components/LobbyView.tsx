@@ -9,6 +9,8 @@ interface LobbyViewProps {
   bundleCount: number;
   pendingCount: number;
   storage: StorageStats | null;
+  /** Desktop app: pending direct transfers waiting in the inbox. */
+  inboxPendingCount?: number;
   /** Desktop app: a new version can be installed. */
   updateAvailable?: boolean;
   onNavigate: (view: Exclude<ActiveView, 'lobby'>) => void;
@@ -63,6 +65,7 @@ function PcRectButton({
 export function PcLobbyPanel({
   bundleCount,
   pendingCount,
+  inboxPendingCount = 0,
   updateAvailable = false,
   onNavigate,
 }: Omit<LobbyViewProps, 'storage'>) {
@@ -103,7 +106,7 @@ export function PcLobbyPanel({
         </div>
       </div>
 
-      <div className="pc-secondary-row">
+      <div className={`pc-secondary-row${isDesktop ? ' pc-secondary-three' : ''}`}>
         <div className="pc-rect-btn-wrap">
           <PcRectButton
             testId="pc-nav-direct"
@@ -114,22 +117,42 @@ export function PcLobbyPanel({
           />
         </div>
         {isDesktop ? (
-          <div className="pc-rect-btn-wrap">
-            <PcRectButton
-              testId="pc-nav-settings"
-              icon="settings"
-              caption="SETTINGS"
-              title="설정"
-              onClick={() => onNavigate('settings')}
-            />
-            {updateAvailable && (
-              <span
-                className="desk-update-dot"
-                aria-label="새 업데이트 있음"
-                data-testid="pc-update-dot"
+          <>
+            <div className="pc-rect-btn-wrap">
+              <PcRectButton
+                testId="pc-nav-inbox"
+                icon="inbox"
+                caption="INBOX"
+                title="수신함"
+                onClick={() => onNavigate('inbox')}
               />
-            )}
-          </div>
+              {inboxPendingCount > 0 && (
+                <span
+                  className="badge-rose badge-float pc-rect-count pointer-events-none"
+                  aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
+                  data-testid="pc-inbox-badge"
+                >
+                  {inboxPendingCount}
+                </span>
+              )}
+            </div>
+            <div className="pc-rect-btn-wrap">
+              <PcRectButton
+                testId="pc-nav-settings"
+                icon="settings"
+                caption="SETTINGS"
+                title="설정"
+                onClick={() => onNavigate('settings')}
+              />
+              {updateAvailable && (
+                <span
+                  className="desk-update-dot"
+                  aria-label="새 업데이트 있음"
+                  data-testid="pc-update-dot"
+                />
+              )}
+            </div>
+          </>
         ) : (
           <div className="pc-rect-btn-wrap">
             <PcRectButton

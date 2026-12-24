@@ -3591,3 +3591,328 @@
 .screen-pc .doc-top-meta {
   gap: calc(6px * var(--pc-scale));
 }
+
+/* 데스크톱 앱 로비: 직접 전송, 수신함, 설정 3개 사각 버튼 한 줄 균등 배치 */
+.pc-secondary-row.pc-secondary-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(14px * var(--pc-scale));
+}
+.pc-secondary-row.pc-secondary-three .pc-rect-btn-wrap {
+  min-width: 0;
+}
+.pc-secondary-row.pc-secondary-three .pc-rect-btn {
+  width: 100%;
+  min-width: 0;
+  padding: 0 calc(16px * var(--pc-scale)) 0 calc(14px * var(--pc-scale));
+  gap: calc(13px * var(--pc-scale));
+}
+.pc-secondary-row.pc-secondary-three .pc-rect-texts {
+  min-width: 0;
+}
+.pc-secondary-row.pc-secondary-three .pc-rect-title {
+  white-space: nowrap;
+}
+.screen-pc .pc-rect-btn-wrap .badge-float.pc-rect-count {
+  top: calc(-7px * var(--pc-scale));
+  right: calc(-6px * var(--pc-scale));
+  min-width: calc(22px * var(--pc-scale));
+  height: calc(22px * var(--pc-scale));
+  padding: 0 calc(6px * var(--pc-scale));
+  font-size: calc(11.5px * var(--pc-scale));
+}
+
+/* 수신함 화면: 모바일은 --inbox-scale 1, 데스크톱 앱은 --pc-scale을 그대로 따른다 */
+.inbox-list {
+  --inbox-scale: 1;
+}
+.screen-pc .inbox-list {
+  --inbox-scale: var(--pc-scale);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(12px * var(--pc-scale));
+}
+.inbox-list > * {
+  flex-shrink: 0;
+}
+.inbox-section-head {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--inbox-scale));
+  min-height: calc(28px * var(--inbox-scale));
+}
+.inbox-section-head:not(:first-child) {
+  margin-top: calc(8px * var(--inbox-scale));
+}
+.inbox-section-head .section-kicker {
+  margin: 0;
+  font-size: calc(10.5px * var(--inbox-scale));
+  line-height: 1;
+}
+.inbox-section-label {
+  font-size: calc(13.5px * var(--inbox-scale));
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.inbox-save-chip {
+  margin-left: auto;
+  min-width: 0;
+  height: calc(28px * var(--inbox-scale));
+  padding: 0 calc(11px * var(--inbox-scale)) 0 calc(9px * var(--inbox-scale));
+  border-radius: 999px;
+  border: 1px solid rgba(206, 162, 78, 0.32);
+  background: #fffaf0;
+  color: #5c4d58;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--inbox-scale));
+  font-size: calc(11.5px * var(--inbox-scale));
+  font-weight: 600;
+}
+.inbox-save-chip svg {
+  width: calc(13px * var(--inbox-scale));
+  height: calc(13px * var(--inbox-scale));
+  color: var(--gold-deep);
+}
+.inbox-save-chip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-list .inbox-pending-card,
+.inbox-list .inbox-history-card {
+  padding: calc(14px * var(--inbox-scale)) calc(16px * var(--inbox-scale));
+  border-radius: calc(18px * var(--inbox-scale));
+}
+.inbox-top {
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--inbox-scale));
+}
+.inbox-info {
+  flex: 1;
+  min-width: 0;
+}
+.inbox-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--inbox-scale));
+}
+.inbox-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(15.5px * var(--inbox-scale));
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.inbox-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: calc(8px * var(--inbox-scale));
+  row-gap: 2px;
+  margin-top: calc(3px * var(--inbox-scale));
+  font-size: calc(12px * var(--inbox-scale));
+  line-height: 1.4;
+  color: var(--ink-sub);
+  font-variant-numeric: tabular-nums;
+}
+.inbox-meta > span {
+  white-space: nowrap;
+}
+.inbox-left-time {
+  padding: calc(2px * var(--inbox-scale)) calc(8px * var(--inbox-scale));
+  border-radius: 999px;
+  background: rgba(206, 162, 78, 0.16);
+  color: var(--gold-deep);
+  font-size: calc(11px * var(--inbox-scale));
+  font-weight: 700;
+}
+.inbox-state {
+  height: calc(24px * var(--inbox-scale));
+  padding: 0 calc(9px * var(--inbox-scale));
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--inbox-scale));
+  flex-shrink: 0;
+  font-size: calc(11.5px * var(--inbox-scale));
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.inbox-state .status-dot {
+  width: calc(6px * var(--inbox-scale));
+  height: calc(6px * var(--inbox-scale));
+}
+.inbox-state.pending {
+  background: rgba(206, 162, 78, 0.16);
+  color: var(--gold-deep);
+}
+.inbox-state.received {
+  background: rgba(47, 158, 102, 0.12);
+  color: #217a4d;
+}
+.inbox-state.rejected {
+  background: rgba(200, 62, 93, 0.1);
+  color: var(--rose);
+}
+.inbox-state.expired {
+  background: rgba(148, 133, 144, 0.16);
+  color: var(--ink-sub);
+}
+.inbox-files-line {
+  margin: calc(12px * var(--inbox-scale)) 0 calc(8px * var(--inbox-scale));
+  font-size: calc(12.5px * var(--inbox-scale));
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink-sub);
+  font-variant-numeric: tabular-nums;
+}
+.inbox-actions {
+  display: flex;
+  gap: calc(10px * var(--inbox-scale));
+  margin-top: calc(12px * var(--inbox-scale));
+}
+.inbox-actions .ariel-btn {
+  flex: 1;
+  height: calc(42px * var(--inbox-scale));
+  font-size: calc(13.5px * var(--inbox-scale));
+}
+.inbox-actions .ariel-btn.royal {
+  flex: 1.5;
+}
+.inbox-actions .ariel-btn svg {
+  width: calc(15px * var(--inbox-scale));
+  height: calc(15px * var(--inbox-scale));
+}
+.inbox-history-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+.inbox-history-card:hover {
+  border-color: rgba(206, 162, 78, 0.6);
+}
+.inbox-list .inbox-history-card .device-icon-tile {
+  width: calc(36px * var(--inbox-scale));
+  height: calc(36px * var(--inbox-scale));
+  border-radius: calc(11px * var(--inbox-scale));
+}
+.inbox-list .inbox-history-card .device-icon-tile svg {
+  width: calc(18px * var(--inbox-scale));
+  height: calc(18px * var(--inbox-scale));
+}
+.inbox-history-card.muted .device-icon-tile {
+  background: rgba(148, 133, 144, 0.14);
+  color: var(--ink-muted);
+}
+.inbox-history-card .inbox-name {
+  font-size: calc(14.5px * var(--inbox-scale));
+}
+.inbox-summary {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--inbox-scale));
+  margin-top: calc(8px * var(--inbox-scale));
+}
+.inbox-summary-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: calc(5px * var(--inbox-scale));
+  font-size: calc(12.5px * var(--inbox-scale));
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.inbox-summary-text span {
+  white-space: nowrap;
+}
+.inbox-summary-text .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.icon-btn-frameless.inbox-fold-btn {
+  width: calc(30px * var(--inbox-scale));
+  height: calc(30px * var(--inbox-scale));
+  margin-right: calc(-4px * var(--inbox-scale));
+}
+.inbox-fold-btn svg {
+  width: calc(17px * var(--inbox-scale));
+  height: calc(17px * var(--inbox-scale));
+  transition: transform 0.24s ease;
+}
+.inbox-history-card.open .inbox-fold-btn svg {
+  transform: rotate(180deg);
+}
+.inbox-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 0.24s ease, visibility 0.24s;
+}
+.inbox-history-card.open .inbox-fold {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+.inbox-fold-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.inbox-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--inbox-scale));
+  padding: calc(9px * var(--inbox-scale)) calc(2px * var(--inbox-scale));
+  border-top: 1px solid #f1eae0;
+  font-size: calc(12.5px * var(--inbox-scale));
+  line-height: 1.4;
+}
+.inbox-file-row:first-child {
+  margin-top: calc(8px * var(--inbox-scale));
+}
+.inbox-file-row:last-child {
+  padding-bottom: 0;
+}
+.inbox-file-row .name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  color: var(--ink);
+}
+.inbox-file-row .size {
+  flex-shrink: 0;
+  color: var(--ink-sub);
+  font-variant-numeric: tabular-nums;
+}
+.pc-panel-body > .pc-panel-scroll.inbox-list {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+}
+.inbox-progress-wrap {
+  margin-top: calc(10px * var(--inbox-scale));
+}
+.inbox-error-wrap {
+  margin-top: calc(10px * var(--inbox-scale));
+}

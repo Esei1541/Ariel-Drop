@@ -23,6 +23,7 @@ import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
@@ -482,6 +483,8 @@ class AppUpdateViewModelTest {
             meError?.let { throw it }
             return PublicDeviceDto(deviceId, "Pixel", "Pixel", "fp-1", DeviceStatus.APPROVED, 0L)
         }
+
+        override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String) = DirectTransferInboxResponse()
 
         override suspend fun getStorageStats(serverUrl: String, deviceId: String) =
             StorageStatsDto(0L, 1000L, 1000L, 0, 0)

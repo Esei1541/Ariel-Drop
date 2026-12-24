@@ -23,6 +23,7 @@ enum class ScreenRoute {
     BUNDLE_EDIT,
     DIRECT_TRANSFER,
     DIRECT_RECEIVE,
+    INBOX,
 }
 
 enum class DirectTransferPhase {
@@ -62,6 +63,21 @@ data class DirectReceiveUiState(
     val isProcessing: Boolean = false,
     val progress: TransferProgress? = null,
     val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
+
+data class DirectInboxUiState(
+    val pending: List<DirectTransferDto> = emptyList(),
+    val history: List<DirectTransferDto> = emptyList(),
+    val expandedHistoryIds: Set<String> = emptySet(),
+    val effectiveSaveLocationLabel: String = "Download/ArielDrop",
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val activeTransferId: String? = null,
+    val isAccepting: Boolean = false,
+    val isRejecting: Boolean = false,
+    val progress: TransferProgress? = null,
+    val cardErrors: Map<String, String> = emptyMap(),
     val errorMessage: String? = null,
 )
 
@@ -186,6 +202,7 @@ data class ArielUiState(
     val settings: SettingsUiState = SettingsUiState(),
     val directTransfer: DirectTransferUiState = DirectTransferUiState(),
     val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
+    val directInbox: DirectInboxUiState = DirectInboxUiState(),
     val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
     val bundleEdit: BundleEditUiState = BundleEditUiState(),
 ) {
@@ -444,6 +461,11 @@ sealed interface ArielIntent {
     data object AcceptIncomingDirectTransfer : ArielIntent
     data object RejectIncomingDirectTransfer : ArielIntent
     data object RefreshIncomingDirectTransfer : ArielIntent
+
+    data object RefreshInbox : ArielIntent
+    data class AcceptInboxTransfer(val transferId: String) : ArielIntent
+    data class RejectInboxTransfer(val transferId: String) : ArielIntent
+    data class ToggleInboxHistoryExpand(val transferId: String) : ArielIntent
 }
 
 sealed interface ArielEffect {

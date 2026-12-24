@@ -5,6 +5,7 @@ export const DEFAULT_MAX_STORAGE_BYTES = 30 * 1024 * 1024 * 1024; // 30 GiB
 export const DEFAULT_DIRECT_TRANSFER_TTL_SEC = 72 * 60 * 60; // 72 hours
 export const DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 export const DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS = 60_000;
+export const DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT = 50;
 export const DEFAULT_MAX_PENDING_DEVICES = 50;
 
 export type TrustProxyConfig = boolean | number | string | string[];
@@ -64,6 +65,12 @@ const envSchema = z.object({
     .min(0)
     .max(24 * 60 * 60 * 1000)
     .default(DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS),
+  DIRECT_TRANSFER_HISTORY_LIMIT: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT),
   FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
   WEB_DIST_DIR: z.string().optional().default('../web/dist'),
   AUTH_TIMESTAMP_WINDOW_SEC: z.coerce.number().int().positive().default(60),
@@ -95,6 +102,7 @@ export interface AppConfig {
   directTransferTtlSec: number;
   directTransferMaxStorageBytes: number;
   directTransferCleanupIntervalMs: number;
+  directTransferHistoryLimit: number;
   fcmServiceAccountPath: string | null;
   webDistDir: string | null;
   authTimestampWindowSec: number;
@@ -152,6 +160,7 @@ export function loadConfig(
     directTransferTtlSec: parsed.DIRECT_TRANSFER_TTL_SEC,
     directTransferMaxStorageBytes: parsed.DIRECT_TRANSFER_MAX_STORAGE_BYTES,
     directTransferCleanupIntervalMs: parsed.DIRECT_TRANSFER_CLEANUP_INTERVAL_MS,
+    directTransferHistoryLimit: parsed.DIRECT_TRANSFER_HISTORY_LIMIT,
     fcmServiceAccountPath,
     webDistDir,
     authTimestampWindowSec: parsed.AUTH_TIMESTAMP_WINDOW_SEC,

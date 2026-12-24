@@ -102,6 +102,7 @@ import com.arieldrop.app.ui.state.ActiveDownload
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.BundleEditUiState
+import com.arieldrop.app.ui.state.DirectInboxUiState
 import com.arieldrop.app.ui.state.DirectReceiveUiState
 import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
@@ -228,7 +229,7 @@ class ArielScreenRenderTest {
     private fun bounds(tag: String): DpRect =
         composeRule.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
 
-    private fun assertPortraitDock() {
+    private fun assertPortraitDock(expectedText: String = line.text) {
         composeRule.onNodeWithTag("back_home_button").assertIsDisplayed()
         composeRule.onNodeWithTag("portrait_dock", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("portrait_image", useUnmergedTree = true)
@@ -246,7 +247,7 @@ class ArielScreenRenderTest {
         assertTrue(bubble.right <= dock.right)
         assertTrue(bubble.top >= dock.top && bubble.bottom <= dock.bottom)
         composeRule.onNodeWithTag("speech_bubble_label", useUnmergedTree = true).assertTextEquals("ARIEL")
-        composeRule.onNodeWithTag("speech_bubble_text", useUnmergedTree = true).assertTextEquals(line.text)
+        composeRule.onNodeWithTag("speech_bubble_text", useUnmergedTree = true).assertTextEquals(expectedText)
     }
 
     // Assets
@@ -457,6 +458,7 @@ class ArielScreenRenderTest {
         val upload = bounds("upload_tile")
         val download = bounds("download_tile")
         val direct = bounds("lobby_direct_button")
+        val inbox = bounds("lobby_inbox_button")
         val settings = bounds("lobby_settings_button")
         assertTrue("$standing $upload", standing.right <= upload.left)
         assertTrue("$bubble $standing", bubble.bottom <= standing.top)
@@ -466,8 +468,9 @@ class ArielScreenRenderTest {
         assertTrue("$upload", upload.top >= bounds("storage_bar").bottom)
         assertTrue("$direct $download", direct.top >= download.bottom)
         assertTrue("$settings $direct", settings.top >= direct.bottom || settings.left >= direct.right)
-        assertTrue("$settings", settings.height >= 60.dp)
-        listOf(standing, bubble, upload, download, direct, settings).forEach {
+        assertTrue("$inbox", inbox.width >= 44.dp && inbox.height >= 60.dp)
+        assertTrue("$settings", settings.width >= 44.dp && settings.height >= 60.dp)
+        listOf(standing, bubble, upload, download, direct, inbox, settings).forEach {
             assertTrue("$it $root", it.left >= root.left && it.right <= root.right && it.bottom <= root.bottom + 0.5.dp)
         }
         assertCleanText()
@@ -2863,6 +2866,135 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("direct_submit_button").assertIsEnabled()
         assertCleanText()
         capture("direct_targets_loading")
+    }
+
+    @Test
+    fun lobbyShowsInboxCircularButtonAboveSettingsWithRoseCountBadge() {
+        val pendingTransfer = DirectTransferDto(
+            id = "tr-1",
+            senderName = "Galaxy Tab S9",
+            targetDeviceId = "device-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 1024L,
+            fileCount = 1,
+            createdAt = 1_797_553_800_000L,
+            expiresAt = 1_797_813_000_000L,
+        )
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.LOBBY).copy(
+                pendingIncomingTransfers = listOf(pendingTransfer, pendingTransfer.copy(id = "tr-2")),
+            ),
+        )
+        composeRule.onNodeWithTag("lobby_inbox_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("lobby_inbox_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+        val inboxBounds = bounds("lobby_inbox_button")
+        val settingsBounds = bounds("lobby_settings_button")
+        assertTrue(
+            "Inbox circular button must sit above settings: inbox=$inboxBounds settings=$settingsBounds",
+            inboxBounds.bottom < settingsBounds.top,
+        )
+        assertEquals(settingsBounds.left.value, inboxBounds.left.value, 2f)
+        assertCleanText()
+        capture("lobby_inbox_badge")
+
+        composeRule.onNodeWithTag("lobby_inbox_button").performClick()
+        assertTrue(intents.contains(ArielIntent.Navigate(ScreenRoute.INBOX)))
+
+        state.value = state.value.copy(deviceStatus = DeviceStatus.PENDING)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lobby_inbox_badge").assertDoesNotExist()
+        capture("lobby_inbox_unapproved")
+    }
+
+    @Test
+    fun inboxScreenRendersAllFourStatesAndReadOnlyHistoryExpand() {
+        val pendingItem = DirectTransferDto(
+            id = "in-1",
+            senderName = "Galaxy Tab S9",
+            targetDeviceId = "device-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 6_400_000L,
+            fileCount = 2,
+            createdAt = 1_798_074_300_000L,
+            expiresAt = System.currentTimeMillis() + 71L * 3_600_000L,
+            files = listOf(
+                DirectTransferFileDto("f1", "in-1", "photo.jpg", "image/jpeg", 4_000_000L, "a".repeat(64), sortOrder = 0),
+                DirectTransferFileDto("f2", "in-1", "schedule.pdf", "application/pdf", 2_400_000L, "b".repeat(64), sortOrder = 1),
+            ),
+        )
+        val receivedItem = DirectTransferDto(
+            id = "hi-1",
+            senderName = "Pixel 9 Pro",
+            targetDeviceId = "device-1",
+            status = DirectTransferStatus.RECEIVED,
+            totalSize = 14_200_000L,
+            fileCount = 2,
+            createdAt = 1_798_000_000_000L,
+            expiresAt = 1_798_259_200_000L,
+            completedAt = 1_798_031_700_000L,
+            files = listOf(
+                DirectTransferFileDto("hf1", "hi-1", "IMG_20261223_2210.png", "image/png", 8_000_000L, "c".repeat(64), sortOrder = 0),
+                DirectTransferFileDto("hf2", "hi-1", "receipt_scan.pdf", "application/pdf", 6_200_000L, "d".repeat(64), sortOrder = 1),
+            ),
+        )
+        val rejectedItem = receivedItem.copy(
+            id = "hi-2",
+            senderName = "MacBook Pro",
+            status = DirectTransferStatus.REJECTED,
+        )
+        val (state, intents) = renderChanging(
+            baseState(ScreenRoute.INBOX).copy(
+                dialogue = DialogueLine(ArielExpression.SURPRISED, "아직 안 받은 파일이 있어요. 여기서 바로 받을 수 있어요."),
+                directInbox = DirectInboxUiState(
+                    pending = listOf(pendingItem),
+                    history = listOf(receivedItem, rejectedItem),
+                    effectiveSaveLocationLabel = "Download/ArielDrop",
+                ),
+            ),
+        )
+        assertPortraitDock("아직 안 받은 파일이 있어요. 여기서 바로 받을 수 있어요.")
+        composeRule.onNodeWithTag("inbox_count_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_pending_card_in-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_accept_btn_in-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_reject_btn_in-1").assertIsDisplayed()
+        assertCleanText()
+        capture("inbox_all")
+
+        state.value = state.value.copy(
+            dialogue = DialogueLine(ArielExpression.DEFAULT, "대기 중인 건 없고, 최근 기록만 남아 있어요."),
+            directInbox = DirectInboxUiState(
+                pending = emptyList(),
+                history = listOf(receivedItem, rejectedItem),
+                expandedHistoryIds = setOf("hi-1"),
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inbox_history_card_hi-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_history_files_hi-1", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("receipt_scan.pdf", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_history_card_hi-1").performClick()
+        assertTrue(intents.contains(ArielIntent.ToggleInboxHistoryExpand("hi-1")))
+        assertCleanText()
+        capture("inbox_history_expanded")
+
+        state.value = state.value.copy(
+            dialogue = DialogueLine(ArielExpression.DEFAULT, "아직 도착한 직접 전송이 없어요."),
+            directInbox = DirectInboxUiState(),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inbox_empty").assertIsDisplayed()
+        assertCleanText()
+        capture("inbox_empty")
+
+        state.value = state.value.copy(
+            dialogue = DialogueLine(ArielExpression.DEFAULT, "잠깐만요, 수신함을 확인하고 있어요."),
+            directInbox = DirectInboxUiState(isLoading = true),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inbox_loading").assertIsDisplayed()
+        assertCleanText()
+        capture("inbox_loading")
     }
 
     private companion object {

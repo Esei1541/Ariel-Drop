@@ -22,6 +22,7 @@ import {
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import {
+  type DirectTransferInboxResponse,
   type PushDispatchStatus,
   type StagingSession,
   toDirectTransferDto,
@@ -99,6 +100,20 @@ export async function registerDirectTransferRoutes(
     const items = db.listPendingDirectTransfersForDevice(device.id, now());
     return { items: items.map(toDirectTransferDto) };
   });
+
+  app.get(
+    '/api/v1/direct-transfers/inbox',
+    async (request): Promise<DirectTransferInboxResponse> => {
+      const device = requireAuthenticatedDevice(request);
+      await directStorage.purgeExpired();
+      const historyLimit = config.directTransferHistoryLimit;
+      return {
+        pending: db.listInboxPendingDirectTransfers(device.id, now()).map(toDirectTransferDto),
+        history: db.listDirectTransferHistory(device.id, historyLimit).map(toDirectTransferDto),
+        historyLimit,
+      };
+    },
+  );
 
   app.get(
     '/api/v1/direct-transfers/events',

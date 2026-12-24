@@ -20,6 +20,7 @@ import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectStorageStatsDto
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.PublicDeviceDto
@@ -42,6 +43,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -535,9 +537,12 @@ class DirectTransferViewModelTest {
         private val me: PublicDeviceDto,
         var targets: List<DirectTransferTargetDto> = emptyList(),
         private val incoming: DirectTransferDto? = null,
+        var inbox: DirectTransferInboxResponse = DirectTransferInboxResponse(),
+        var inboxCalls: Int = 0,
         private val onUpdatePrefs: (Boolean?) -> Unit = {},
         private val onSend: suspend () -> CreateDirectTransferResponse = { error("unused") },
         private val onReject: suspend (String) -> Unit = {},
+        private val onAck: suspend (String) -> Unit = {},
     ) : ArielBackendClient {
         override suspend fun registerDevice(serverUrl: String, deviceName: String, model: String?, publicKeyBase64: String) = me
         override suspend fun getDeviceMe(serverUrl: String, deviceId: String) = me
@@ -551,6 +556,10 @@ class DirectTransferViewModelTest {
         ): PublicDeviceDto {
             onUpdatePrefs(directReceiveEnabled)
             return me.copy(directReceiveEnabled = directReceiveEnabled ?: me.directReceiveEnabled)
+        }
+        override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse {
+            inboxCalls += 1
+            return inbox
         }
         override suspend fun getStorageStats(serverUrl: String, deviceId: String) = StorageStatsDto(0L, 1000L, 1000L, 0, 0)
         override suspend fun listBundles(serverUrl: String, deviceId: String, limit: Int, offset: Int) = BundleListResponse(emptyList(), 0, limit, offset)
@@ -574,10 +583,198 @@ class DirectTransferViewModelTest {
             onProgress: (TransferProgress) -> Unit,
         ) = onSend()
         override suspend fun getDirectTransfer(serverUrl: String, deviceId: String, transferId: String) =
-            incoming ?: error("not found")
+            inbox.pending.firstOrNull { it.id == transferId } ?: incoming ?: error("not found")
+        override suspend fun downloadDirectTransferFileToCache(
+            serverUrl: String,
+            deviceId: String,
+            transferId: String,
+            fileId: String,
+            expectedSize: Long,
+            destinationFile: java.io.File,
+            onProgress: (Long) -> Unit,
+        ): com.arieldrop.app.core.model.DownloadedCacheFile {
+            destinationFile.parentFile?.mkdirs()
+            val payload = "hello".toByteArray()
+            destinationFile.writeBytes(payload)
+            onProgress(payload.size.toLong())
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+                .joinToString("") { "%02x".format(it) }
+            return com.arieldrop.app.core.model.DownloadedCacheFile(
+                file = destinationFile,
+                sha256 = digest,
+                sizeBytes = payload.size.toLong(),
+            )
+        }
+        override suspend fun ackDirectTransfer(
+            serverUrl: String,
+            deviceId: String,
+            transferId: String,
+            verifiedFiles: List<com.arieldrop.app.core.model.VerifiedFileHash>,
+        ): DirectTransferActionResponse {
+            onAck(transferId)
+            return DirectTransferActionResponse(DirectTransferStatus.RECEIVED)
+        }
         override suspend fun rejectDirectTransfer(serverUrl: String, deviceId: String, transferId: String): DirectTransferActionResponse {
             onReject(transferId)
             return DirectTransferActionResponse(DirectTransferStatus.REJECTED)
         }
+    }
+
+    @Test
+    fun inboxLoadsPendingAndHistorySyncsBadgeAndTogglesExpand() = runTest(dispatcher) {
+        val pendingItem = DirectTransferDto(
+            id = "in-1",
+            senderName = "MacBook Pro",
+            targetDeviceId = "dev-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 5L,
+            fileCount = 1,
+            createdAt = 1000L,
+            expiresAt = 200_000L,
+            files = listOf(
+                com.arieldrop.app.core.model.DirectTransferFileDto(
+                    id = "f-1",
+                    transferId = "in-1",
+                    originalName = "hello.txt",
+                    mimeType = "text/plain",
+                    size = 5L,
+                    sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                ),
+            ),
+        )
+        val historyItem = DirectTransferDto(
+            id = "hi-1",
+            senderName = "Pixel 9 Pro",
+            targetDeviceId = "dev-1",
+            status = DirectTransferStatus.RECEIVED,
+            totalSize = 10L,
+            fileCount = 1,
+            createdAt = 500L,
+            expiresAt = 100_000L,
+            completedAt = 700L,
+            files = listOf(
+                com.arieldrop.app.core.model.DirectTransferFileDto(
+                    id = "hf-1",
+                    transferId = "hi-1",
+                    originalName = "done.txt",
+                    mimeType = "text/plain",
+                    size = 10L,
+                    sha256 = "a".repeat(64),
+                ),
+            ),
+        )
+        val me = PublicDeviceDto("dev-1", "Galaxy S25", "SM-S938N", "fp-1", DeviceStatus.APPROVED, 0L)
+        val backend = FakeDirectBackend(
+            me = me,
+            inbox = DirectTransferInboxResponse(pending = listOf(pendingItem), history = listOf(historyItem)),
+        )
+        val prefs = InMemoryPrefs(
+            "https://drop.example.com:10000",
+            StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", DeviceStatus.APPROVED),
+        )
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.INBOX))
+        advanceUntilIdle()
+
+        assertEquals(ScreenRoute.INBOX, vm.state.value.route)
+        assertEquals(listOf("in-1"), vm.state.value.directInbox.pending.map { it.id })
+        assertEquals(listOf("hi-1"), vm.state.value.directInbox.history.map { it.id })
+        assertEquals(listOf("in-1"), vm.state.value.pendingIncomingTransfers.map { it.id })
+        assertTrue(vm.state.value.dialogue.text.contains("아직 안 받은 파일"))
+
+        vm.onIntent(ArielIntent.ToggleInboxHistoryExpand("hi-1"))
+        assertTrue("hi-1" in vm.state.value.directInbox.expandedHistoryIds)
+        vm.onIntent(ArielIntent.ToggleInboxHistoryExpand("hi-1"))
+        assertFalse("hi-1" in vm.state.value.directInbox.expandedHistoryIds)
+    }
+
+    @Test
+    fun inboxSkipsNetworkWhileUnapproved() = runTest(dispatcher) {
+        val me = PublicDeviceDto("dev-1", "Galaxy S25", "SM-S938N", "fp-1", DeviceStatus.PENDING, 0L)
+        val backend = FakeDirectBackend(me = me)
+        val prefs = InMemoryPrefs(
+            "https://drop.example.com:10000",
+            StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", DeviceStatus.PENDING),
+        )
+        val vm = createViewModel(prefs, backend)
+        runCurrent()
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.INBOX))
+        runCurrent()
+
+        assertEquals(ScreenRoute.INBOX, vm.state.value.route)
+        assertEquals(0, backend.inboxCalls)
+        assertTrue(vm.state.value.directInbox.pending.isEmpty())
+        assertTrue(vm.state.value.directInbox.history.isEmpty())
+        vm.onIntent(ArielIntent.HostStopped)
+        runCurrent()
+    }
+
+    @Test
+    fun inboxAcceptAndRejectReloadHistoryAndUpdatePendingBadge() = runTest(dispatcher) {
+        val p1 = DirectTransferDto(
+            id = "in-1",
+            senderName = "MacBook Pro",
+            targetDeviceId = "dev-1",
+            status = DirectTransferStatus.PENDING,
+            totalSize = 5L,
+            fileCount = 1,
+            createdAt = 1000L,
+            expiresAt = 200_000L,
+            files = listOf(
+                com.arieldrop.app.core.model.DirectTransferFileDto(
+                    id = "f-1",
+                    transferId = "in-1",
+                    originalName = "hello.txt",
+                    mimeType = "text/plain",
+                    size = 5L,
+                    sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                ),
+            ),
+        )
+        val p2 = p1.copy(id = "in-2", senderName = "Galaxy Tab S9")
+        val me = PublicDeviceDto("dev-1", "Galaxy S25", "SM-S938N", "fp-1", DeviceStatus.APPROVED, 0L)
+        lateinit var backend: FakeDirectBackend
+        backend = FakeDirectBackend(
+            me = me,
+            inbox = DirectTransferInboxResponse(pending = listOf(p1, p2), history = emptyList()),
+            onAck = { id ->
+                val done = backend.inbox.pending.first { it.id == id }.copy(status = DirectTransferStatus.RECEIVED, completedAt = 2000L)
+                backend.inbox = backend.inbox.copy(
+                    pending = backend.inbox.pending.filterNot { it.id == id },
+                    history = listOf(done) + backend.inbox.history,
+                )
+            },
+            onReject = { id ->
+                val done = backend.inbox.pending.first { it.id == id }.copy(status = DirectTransferStatus.REJECTED, completedAt = 3000L)
+                backend.inbox = backend.inbox.copy(
+                    pending = backend.inbox.pending.filterNot { it.id == id },
+                    history = listOf(done) + backend.inbox.history,
+                )
+            },
+        )
+        val prefs = InMemoryPrefs(
+            "https://drop.example.com:10000",
+            StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", DeviceStatus.APPROVED),
+        )
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.INBOX))
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.pendingIncomingTransfers.size)
+
+        vm.onIntent(ArielIntent.AcceptInboxTransfer("in-1"))
+        advanceUntilIdle()
+        assertEquals(listOf("in-2"), vm.state.value.pendingIncomingTransfers.map { it.id })
+        assertEquals(listOf("in-1"), vm.state.value.directInbox.history.map { it.id })
+
+        vm.onIntent(ArielIntent.RejectInboxTransfer("in-2"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.pendingIncomingTransfers.isEmpty())
+        assertEquals(listOf("in-2", "in-1"), vm.state.value.directInbox.history.map { it.id })
+        assertEquals(DirectTransferStatus.REJECTED, vm.state.value.directInbox.history.first().status)
     }
 }

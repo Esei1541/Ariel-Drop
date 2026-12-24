@@ -8,6 +8,7 @@ import type {
   DeleteDeviceResponse,
   DeviceActionResponse,
   DeviceListResponse,
+  DirectTransferInboxResponse,
   DirectTransferStorageStats,
   DirectTransferTargetListResponse,
   StorageStats,
@@ -248,6 +249,11 @@ export function fetchDirectTransferStorage(
   signal?: AbortSignal,
 ): Promise<DirectTransferStorageStats> {
   return requestJson<DirectTransferStorageStats>('/api/v1/direct-transfers/storage', { signal });
+}
+
+/** Transfers to this device. Only the desktop app can ask, as the request is signed with its key. */
+export function fetchDirectTransferInbox(): Promise<DirectTransferInboxResponse> {
+  return requestJson<DirectTransferInboxResponse>('/api/v1/direct-transfers/inbox');
 }
 
 export function sendDirectTransferWithProgress(input: {

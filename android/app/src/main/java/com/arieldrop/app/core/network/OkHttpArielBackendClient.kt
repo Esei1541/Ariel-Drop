@@ -20,6 +20,7 @@ import com.arieldrop.app.core.model.DirectStorageStatsDto
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDetailResponse
 import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.DirectTransferTargetsResponse
 import com.arieldrop.app.core.model.DownloadedCacheFile
@@ -396,6 +397,16 @@ class OkHttpArielBackendClient(
             .get()
             .build()
         return requestJson(apiClient, request, PendingDirectTransfersResponse.serializer()).items
+    }
+
+    override suspend fun getDirectTransferInbox(
+        serverUrl: String,
+        deviceId: String,
+    ): DirectTransferInboxResponse {
+        val request = signedRequest(apiUrl(serverUrl, "direct-transfers", "inbox").build(), deviceId)
+            .get()
+            .build()
+        return requestJson(apiClient, request, DirectTransferInboxResponse.serializer())
     }
 
     override suspend fun getDirectTransfer(

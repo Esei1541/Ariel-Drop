@@ -22,6 +22,7 @@ import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
@@ -2766,6 +2767,8 @@ class ArielViewModelTest {
             probedUrls += serverUrl
             return probeResults[serverUrl] == true
         }
+
+        override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String) = DirectTransferInboxResponse()
 
         override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto {
             storageCalls++

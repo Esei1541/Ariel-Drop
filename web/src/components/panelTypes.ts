@@ -6,7 +6,7 @@ import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from '../t
 import type { BundleQuery } from '../utils/bundleQuery';
 
 /** Screens only the desktop app has. */
-export type DesktopView = 'settings' | 'connection' | 'receive';
+export type DesktopView = 'settings' | 'connection' | 'receive' | 'inbox';
 export type ActiveView = 'lobby' | 'upload' | 'download' | 'edit' | 'devices' | 'direct' | DesktopView;
 
 export type DialogueEvent =

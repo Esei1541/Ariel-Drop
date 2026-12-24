@@ -13,6 +13,7 @@ import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectStorageStatsDto
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.DownloadedCacheFile
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
@@ -128,6 +129,8 @@ interface ArielBackendClient {
         serverUrl: String,
         deviceId: String,
     ): List<DirectTransferDto> = emptyList()
+
+    suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse
 
     suspend fun getDirectTransfer(
         serverUrl: String,

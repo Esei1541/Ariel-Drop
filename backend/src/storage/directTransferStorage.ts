@@ -28,8 +28,6 @@ import { AsyncMutex } from './mutex.js';
 import type { ResolvedPreviewFile } from './storageService.js';
 import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
 
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
 function exceedsDirectStorageError(maxBytes: number): PayloadTooLargeError {
   return new PayloadTooLargeError(
     'DIRECT_TRANSFER_STORAGE_EXCEEDED',
@@ -230,13 +228,16 @@ export class DirectTransferStorageService {
   }
 
   private async purgeExpiredUnsafe(): Promise<string[]> {
-    const nowMs = this.now();
-    const expiredIds = this.db.expirePendingDirectTransfers(nowMs);
+    const expiredIds = this.db.expirePendingDirectTransfers(this.now());
     for (const id of expiredIds) {
       await this.removeTransferDirs(id);
     }
-    this.db.purgeOldTerminalDirectTransfers(nowMs - TERMINAL_RETENTION_MS);
+    this.trimHistoryUnsafe();
     return expiredIds;
+  }
+
+  private trimHistoryUnsafe(): void {
+    this.db.trimDirectTransferHistory(this.config.directTransferHistoryLimit);
   }
 
   async cleanupPendingForDevice(deviceId: string): Promise<string[]> {
@@ -245,6 +246,7 @@ export class DirectTransferStorageService {
       for (const id of ids) {
         await this.removeTransferDirs(id);
       }
+      this.trimHistoryUnsafe();
       return ids;
     });
   }
@@ -258,6 +260,7 @@ export class DirectTransferStorageService {
       for (const id of ids) {
         await this.removeTransferDirs(id);
       }
+      this.trimHistoryUnsafe();
       return device;
     });
   }
@@ -441,6 +444,7 @@ export class DirectTransferStorageService {
 
       this.db.markDirectTransferStatus(transfer.id, 'RECEIVED', this.now());
       await this.removeTransferDirs(transfer.id);
+      this.trimHistoryUnsafe();
       return { status: 'RECEIVED', alreadyCompleted: false };
     });
   }
@@ -469,6 +473,7 @@ export class DirectTransferStorageService {
 
       this.db.markDirectTransferStatus(transfer.id, 'REJECTED', this.now());
       await this.removeTransferDirs(transfer.id);
+      this.trimHistoryUnsafe();
       return { status: 'REJECTED', alreadyCompleted: false };
     });
   }

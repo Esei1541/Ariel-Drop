@@ -28,6 +28,7 @@ import { UploadPanel } from './components/UploadPanel';
 import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
+import { InboxPanel } from './desktop/InboxPanel';
 import { ReceivePanel } from './desktop/ReceivePanel';
 import { SettingsPanel } from './desktop/SettingsPanel';
 import { useDesktopState } from './desktop/useDesktop';
@@ -52,12 +53,13 @@ const DESKTOP_VIEWS: Record<string, ActiveView> = {
   '/settings': 'settings',
   '/connection': 'connection',
   '/receive': 'receive',
+  '/inbox': 'inbox',
 };
 
 /** Screens of the desktop app with the narrower speech bubble of its design. */
-const DESK_ONLY_VIEWS = new Set<ActiveView>(['lobby', 'settings', 'connection', 'receive']);
+const DESK_ONLY_VIEWS = new Set<ActiveView>(['lobby', 'settings', 'connection', 'receive', 'inbox']);
 /** Screens a missed transfer does not replace: files may be getting picked, or one is shown. */
-const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'edit', 'direct', 'receive']);
+const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'edit', 'direct', 'receive', 'inbox']);
 
 function isDownloadOrEdit(view: ActiveView): boolean {
   return view === 'download' || view === 'edit';
@@ -894,6 +896,16 @@ export function App() {
     else navigateTo('lobby');
   };
 
+  const handleInboxDialogueChange = useCallback((line: DialogueEntry) => {
+    if (activeViewRef.current !== 'inbox') return;
+    if (statusRevertTimerRef.current !== null) {
+      fallbackDialogueRef.current = line;
+      return;
+    }
+    dialogueRef.current = line;
+    setDialogue(line);
+  }, []);
+
   const unapproved = isDesktop && desktopState !== null && !canLoad && (
     <UnapprovedCard onOpenConnection={openConnection} />
   );
@@ -949,6 +961,7 @@ export function App() {
                 <PcLobbyPanel
                   bundleCount={unfilteredTotal}
                   pendingCount={pendingCount}
+                  inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
                   updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                   onNavigate={navigateTo}
                 />
@@ -966,6 +979,14 @@ export function App() {
                 state={desktopState}
                 onBackHome={goHome}
                 onAnnounceStatus={announceStatus}
+              />
+            )}
+            {desktopState && activeView === 'inbox' && (
+              <InboxPanel
+                state={desktopState}
+                onBackHome={goHome}
+                onAnnounceStatus={announceStatus}
+                onDialogueChange={handleInboxDialogueChange}
               />
             )}
             {desktopState && activeView === 'receive' && receiveId !== null && (

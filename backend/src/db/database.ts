@@ -142,6 +142,8 @@ const SCHEMA = `
     ON direct_transfers(target_device_id, status, created_at ASC);
   CREATE INDEX IF NOT EXISTS idx_direct_transfers_expires
     ON direct_transfers(status, expires_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_direct_transfers_target_history
+    ON direct_transfers(target_device_id, status, completed_at DESC, created_at DESC);
 
   CREATE TABLE IF NOT EXISTS direct_transfer_files (
     id TEXT PRIMARY KEY,
@@ -1141,7 +1143,40 @@ export class ArielDatabase {
          ORDER BY dt.created_at ASC, dt.rowid ASC`,
       )
       .all(targetDeviceId, now) as unknown as DirectTransferRow[];
+    return this.loadDirectTransferFiles(rows);
+  }
 
+  /** Same transfers as listPendingDirectTransfersForDevice, but the latest arrival first. */
+  listInboxPendingDirectTransfers(targetDeviceId: string, now: number): DirectTransferWithFiles[] {
+    const rows = this.db
+      .prepare(
+        `SELECT dt.*, d.name AS target_device_name
+         FROM direct_transfers dt
+         LEFT JOIN devices d ON d.id = dt.target_device_id
+         WHERE dt.target_device_id = ? AND dt.status = 'PENDING' AND dt.expires_at > ?
+         ORDER BY dt.created_at DESC, dt.rowid DESC`,
+      )
+      .all(targetDeviceId, now) as unknown as DirectTransferRow[];
+    return this.loadDirectTransferFiles(rows);
+  }
+
+  /** Lists the finished transfers of a device, the latest completion first. */
+  listDirectTransferHistory(targetDeviceId: string, limit: number): DirectTransferWithFiles[] {
+    const rows = this.db
+      .prepare(
+        `SELECT dt.*, d.name AS target_device_name
+         FROM direct_transfers dt
+         LEFT JOIN devices d ON d.id = dt.target_device_id
+         WHERE dt.target_device_id = ? AND dt.status <> 'PENDING'
+         ORDER BY COALESCE(dt.completed_at, dt.created_at) DESC, dt.created_at DESC, dt.rowid DESC
+         LIMIT ?`,
+      )
+      .all(targetDeviceId, limit) as unknown as DirectTransferRow[];
+    return this.loadDirectTransferFiles(rows);
+  }
+
+  /** Maps transfer rows in their given order and attaches the files of each one. */
+  private loadDirectTransferFiles(rows: DirectTransferRow[]): DirectTransferWithFiles[] {
     const items: DirectTransferWithFiles[] = rows.map((row) => ({
       ...mapDirectTransfer(row),
       targetDeviceName: row.target_device_name ?? null,
@@ -1240,13 +1275,27 @@ export class ArielDatabase {
     });
   }
 
-  purgeOldTerminalDirectTransfers(olderThanMs: number): number {
+  /**
+   * Keeps the latest historyLimit finished transfers of every target device and deletes the older
+   * ones with their file rows. Pending transfers are neither counted nor deleted.
+   */
+  trimDirectTransferHistory(historyLimit: number): number {
     const result = this.db
       .prepare(
         `DELETE FROM direct_transfers
-         WHERE status <> 'PENDING' AND completed_at IS NOT NULL AND completed_at <= ?`,
+         WHERE status <> 'PENDING' AND id IN (
+           SELECT id FROM (
+             SELECT id, ROW_NUMBER() OVER (
+               PARTITION BY target_device_id
+               ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, rowid DESC
+             ) AS position
+             FROM direct_transfers
+             WHERE status <> 'PENDING'
+           )
+           WHERE position > ?
+         )`,
       )
-      .run(olderThanMs);
+      .run(historyLimit);
     return Number(result.changes);
   }
 

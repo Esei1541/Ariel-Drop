@@ -89,6 +89,13 @@ fun ArielAppRoot(
                         loadDirectPreview = loadDirectPreview,
                         modifier = screen,
                     )
+                    ScreenRoute.INBOX -> InboxScreen(
+                        state = state,
+                        onIntent = onIntent,
+                        loadDirectThumbnail = loadDirectThumbnail,
+                        loadDirectPreview = loadDirectPreview,
+                        modifier = screen,
+                    )
                 }
             }
         }

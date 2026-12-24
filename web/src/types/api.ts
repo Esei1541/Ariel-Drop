@@ -110,7 +110,16 @@ export interface DirectTransferDto {
   fileCount: number;
   createdAt: number;
   expiresAt: number;
+  completedAt?: number | null;
   files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferInboxResponse {
+  /** Newest first. */
+  pending: DirectTransferDto[];
+  /** Answered or expired ones, last completed first. Their files are gone from the server. */
+  history: DirectTransferDto[];
+  historyLimit: number;
 }
 
 export interface DirectTransferStorageStats {

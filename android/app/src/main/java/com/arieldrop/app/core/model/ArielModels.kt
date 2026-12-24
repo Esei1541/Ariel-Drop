@@ -226,7 +226,7 @@ data class DirectTransferDto(
     val senderDeviceId: String? = null,
     val senderName: String,
     val targetDeviceId: String,
-    val targetDeviceName: String = "",
+    val targetDeviceName: String? = null,
     val status: DirectTransferStatus = DirectTransferStatus.PENDING,
     val totalSize: Long,
     val fileCount: Int,
@@ -270,6 +270,13 @@ data class CreateDirectTransferResponse(
 @Serializable
 data class PendingDirectTransfersResponse(
     val items: List<DirectTransferDto> = emptyList(),
+)
+
+@Serializable
+data class DirectTransferInboxResponse(
+    val pending: List<DirectTransferDto> = emptyList(),
+    val history: List<DirectTransferDto> = emptyList(),
+    val historyLimit: Int = 50,
 )
 
 @Serializable
