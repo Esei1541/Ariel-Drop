@@ -101,7 +101,10 @@ export function PanelFrame({
           )}
         </header>
         {beforeScroll}
-        <div className="inner-scroll">{children}</div>
+        {/* The same depth as on PC, so that turning a phone keeps an open preview playing. */}
+        <div className="mobile-panel-body">
+          <div className="inner-scroll">{children}</div>
+        </div>
         {mobileFooter}
       </section>
     );

@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     client::{disk_error, Api, OnProgress, Session, UploadFile},
     identity::DeviceKey,
+    media::MediaResponse,
     names,
     receive::{self, Ledger, Receipts, Transfer},
     server_url,
@@ -570,6 +571,15 @@ impl Engine {
                 | "/api/v1/direct-transfers/targets"
                 | "/api/v1/direct-transfers/storage",
             ) => Method::GET,
+            ("GET", route)
+                if matches!(
+                    segments(route).as_slice(),
+                    ["files", _, "video", "manifest"]
+                        | ["direct-transfers", _, "files", _, "video", "manifest"]
+                ) =>
+            {
+                Method::GET
+            }
             ("PATCH", route) if matches!(segments(route).as_slice(), ["bundles", _, "bookmark"]) => {
                 Method::PATCH
             }
@@ -597,6 +607,15 @@ impl Engine {
         }
         let (media_type, bytes) = self.call(|s| async move { s.bytes(path).await }).await?;
         Ok(ImageData { media_type, bytes: bytes.into() })
+    }
+
+    /// Like [`Self::image`], for pictures and players: answers a `Range` and hands out large videos in
+    /// pieces.
+    pub async fn media(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        if !is_media_path(path) {
+            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+        }
+        self.call(|s| async move { s.media(path, range).await }).await
     }
 
     fn progress(self: &Arc<Self>, job: &str) -> OnProgress {
@@ -1387,14 +1406,42 @@ fn forget_session(inner: &mut Inner) {
     }
 }
 
+/// An id or a fixed word of an API address.
+fn is_plain(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// `seg_0000.ts`, with up to 6 digits.
+fn is_segment_name(name: &str) -> bool {
+    name.strip_prefix("seg_")
+        .and_then(|rest| rest.strip_suffix(".ts"))
+        .is_some_and(|number| (4..=6).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a page may load this through `ariel://`: the pictures, the content and the video streams of
+/// a file. Every part is matched as a whole, so nothing can lead elsewhere, and no query is accepted.
+fn is_media_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/v1/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let file = match parts.as_slice() {
+        ["files", id, file @ ..] if is_plain(id) => file,
+        ["direct-transfers", transfer, "files", id, file @ ..] if is_plain(transfer) && is_plain(id) => file,
+        _ => return false,
+    };
+    match file {
+        ["thumb" | "preview" | "download"] | ["video", "stream"] => true,
+        ["video", "hls", "1080p" | "720p" | "480p" | "360p", name] => {
+            *name == "index.m3u8" || is_segment_name(name)
+        }
+        _ => false,
+    }
+}
+
 /// `["files", id, "thumb"]` of `/api/v1/files/{id}/thumb`. Empty for anything unusual.
 fn segments(path: &str) -> Vec<&str> {
-    let plain = |part: &&str| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    };
     let Some(rest) = path.strip_prefix("/api/v1/") else { return Vec::new() };
     let parts: Vec<&str> = rest.split('/').collect();
-    if parts.iter().all(plain) {
+    if parts.iter().all(|part| is_plain(part)) {
         parts
     } else {
         Vec::new()
@@ -1407,5 +1454,226 @@ fn valid_name(name: &str) -> Result<&str> {
         Ok(name)
     } else {
         Err(ArielError::local("INVALID_NAME", "기기 이름은 1자 이상 100자 이하입니다"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::MEDIA_CHUNK_BYTES;
+
+    struct Silent;
+
+    impl EngineHost for Silent {
+        fn state_changed(&self) {}
+        fn job_progress(&self, _: &str, _: u64, _: u64) {}
+        fn incoming(&self, _: &Transfer) {}
+        fn received(&self, _: &Transfer) {}
+        fn receive_failed(&self, _: &str) {}
+    }
+
+    /// An engine without a registration: an allowed request gets as far as asking who it is from.
+    fn engine(dir: &Path) -> Arc<Engine> {
+        let config = EngineConfig {
+            data_dir: dir.to_owned(),
+            downloads_dir: dir.to_owned(),
+            home_dir: dir.to_owned(),
+            os_name: "test".into(),
+            computer_name: "test".into(),
+            app_version: "1.0.0".into(),
+            update_target: "test".into(),
+            fallback_ports: Vec::new(),
+            allow_local_http: true,
+        };
+        Engine::new(config, Box::new(Silent)).unwrap()
+    }
+
+    const OWNERS: [&str; 2] = ["/api/v1/files/f-1_a", "/api/v1/direct-transfers/t-1/files/f-2"];
+
+    #[tokio::test]
+    async fn loads_only_pictures_and_videos_of_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let code = |path: String| {
+            let engine = engine.clone();
+            async move { engine.media(&path, None).await.unwrap_err().code }
+        };
+        for owner in OWNERS {
+            for allowed in [
+                "thumb",
+                "preview",
+                "download",
+                "video/stream",
+                "video/hls/1080p/index.m3u8",
+                "video/hls/720p/seg_0000.ts",
+                "video/hls/480p/seg_12345.ts",
+                "video/hls/360p/seg_123456.ts",
+            ] {
+                assert_eq!(code(format!("{owner}/{allowed}")).await, "UNREGISTERED", "{allowed}");
+            }
+            for refused in [
+                "",
+                "video",
+                "video/manifest",
+                "video/stream/x",
+                "video/stream?x=1",
+                "video/hls/144p/index.m3u8",
+                "video/hls/original/index.m3u8",
+                "video/hls/720p/other.m3u8",
+                "video/hls/720p/seg_000.ts",
+                "video/hls/720p/seg_1234567.ts",
+                "video/hls/720p/seg_00a0.ts",
+                "video/hls/720p/seg_0000.mp4",
+                "video/hls/720p/seg_0000.ts/x",
+                "video/hls/720p/..",
+                "video/hls/../../download",
+                "video/hls/720p\\seg_0000.ts",
+                "video/hls/720p/seg_0000.ts\0",
+                "../f/download",
+            ] {
+                assert_eq!(code(format!("{owner}/{refused}")).await, "FORBIDDEN", "{refused}");
+            }
+        }
+        for refused in [
+            "/api/v1/files/../download",
+            "/api/v1/files/a%2Fb/download",
+            "/api/v1/files//download",
+            "/api/v1/files/a\\b/download",
+            "/api/v1/direct-transfers/../files/f/video/stream",
+            "/api/v1/bundles/b/archive",
+            "/api/v1/devices/me",
+            "/api/v2/files/f/download",
+        ] {
+            assert_eq!(code(refused.into()).await, "FORBIDDEN", "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lets_pages_ask_for_the_manifest_of_a_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        for owner in OWNERS {
+            let manifest = format!("{owner}/video/manifest");
+            for path in [manifest.clone(), format!("{manifest}?prefer=720p")] {
+                let error = engine.request("GET", &path, None).await.unwrap_err();
+                assert_eq!(error.code, "UNREGISTERED", "{path}");
+                let error = engine.request("POST", &path, None).await.unwrap_err();
+                assert_eq!(error.code, "FORBIDDEN", "{path}");
+            }
+            for refused in ["video/stream", "video/manifest/x", "video/hls/720p/index.m3u8", "download"] {
+                let error = engine.request("GET", &format!("{owner}/{refused}"), None).await.unwrap_err();
+                assert_eq!(error.code, "FORBIDDEN", "{refused}");
+            }
+        }
+    }
+
+    /// A server that answers the next requests with these and records the `Range` of each.
+    async fn serve(answers: Vec<(String, Vec<u8>)>) -> (Session, Arc<Mutex<Vec<Option<String>>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let ranges: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen = ranges.clone();
+        tokio::spawn(async move {
+            for (head, body) in answers {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(client.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let range = request.lines().find_map(|line| line.strip_prefix("range: "));
+                seen.lock().unwrap().push(range.map(str::to_owned));
+                let head =
+                    format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // The app may leave a body unread and ask again, so this does not wait for it.
+                tokio::spawn(async move {
+                    client.write_all(head.as_bytes()).await.unwrap();
+                    let _ = client.write_all(&body).await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let key = DeviceKey::load_or_create(&dir.path().join("key")).unwrap();
+        let session = Session { api: Api::new("test"), base, device_id: "d".into(), key: Arc::new(key) };
+        (session, ranges)
+    }
+
+    #[tokio::test]
+    async fn keeps_range_answers_of_the_server() {
+        let video = |status: &str, extra: &str| {
+            format!("{status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes{extra}")
+        };
+        let (session, ranges) = serve(vec![
+            (
+                video("206 Partial Content", "\r\nContent-Range: bytes 0-4/99\r\nCache-Control: no-cache"),
+                b"01234".to_vec(),
+            ),
+            // The whole of a small video, which nobody asked a part of.
+            (video("206 Partial Content", "\r\nContent-Range: bytes 0-4/5"), b"01234".to_vec()),
+            (video("206 Partial Content", "\r\nContent-Range: bytes 0-4/5"), b"01234".to_vec()),
+            (
+                "416 Range Not Satisfiable\r\nContent-Type: application/json\r\nContent-Range: bytes */5"
+                    .into(),
+                b"{}".to_vec(),
+            ),
+        ])
+        .await;
+        let path = "/api/v1/files/f/video/stream";
+
+        let part = session.media(path, Some("bytes=0-")).await.unwrap();
+        assert_eq!((part.status, part.media_type.as_str()), (206, "video/mp4"));
+        assert_eq!(part.content_range.as_deref(), Some("bytes 0-4/99"));
+        assert_eq!(part.accept_ranges.as_deref(), Some("bytes"));
+        assert_eq!(part.cache_control.as_deref(), Some("no-cache"));
+        assert_eq!(part.bytes, b"01234");
+
+        let whole = session.media(path, None).await.unwrap();
+        assert_eq!((whole.status, whole.content_range), (200, None));
+        assert_eq!(session.media(path, Some("bytes=0-")).await.unwrap().status, 206);
+
+        let beyond = session.media(path, Some("bytes=9-")).await.unwrap();
+        assert_eq!((beyond.status, beyond.bytes.len()), (416, 0));
+        assert_eq!(beyond.content_range.as_deref(), Some("bytes */5"));
+
+        let chunk = format!("bytes=0-{}", MEDIA_CHUNK_BYTES - 1);
+        let ninth = format!("bytes=9-{}", MEDIA_CHUNK_BYTES + 8);
+        let sent = [Some(chunk.clone()), Some(chunk.clone()), Some(chunk), Some(ninth)];
+        assert_eq!(*ranges.lock().unwrap(), sent);
+    }
+
+    #[tokio::test]
+    async fn never_takes_a_large_video_as_a_whole() {
+        let large = vec![7; MEDIA_CHUNK_BYTES as usize + 1];
+        let ok = |media_type: &str| format!("200 OK\r\nContent-Type: {media_type}");
+        let (session, ranges) = serve(vec![
+            (ok("video/mp4"), large.clone()),
+            ("206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-0/9".into(), vec![7]),
+            // A server that ignores the range.
+            (ok("video/mp4"), large.clone()),
+            (ok("image/png"), large.clone()),
+            (ok("video/mp2t"), large.clone()),
+            (ok("application/zip"), large.clone()),
+        ])
+        .await;
+        let download = "/api/v1/files/f/download";
+
+        let first = session.media(download, None).await.unwrap();
+        assert_eq!((first.status, first.bytes.len()), (206, 1));
+        let ignored = session.media("/api/v1/files/f/video/stream", None).await.unwrap_err();
+        assert_eq!(ignored.code, "MEDIA_TOO_LARGE");
+        // Pictures and parts of a stream have to arrive as a whole.
+        assert_eq!(session.media(download, None).await.unwrap().bytes.len(), large.len());
+        let segment = "/api/v1/files/f/video/hls/720p/seg_0000.ts";
+        assert_eq!(session.media(segment, None).await.unwrap().bytes.len(), large.len());
+        assert_eq!(session.media(download, None).await.unwrap_err().code, "UNSUPPORTED_MEDIA");
+
+        let chunk = format!("bytes=0-{}", MEDIA_CHUNK_BYTES - 1);
+        let sent = [None, Some(chunk.clone()), Some(chunk), None, None, None];
+        assert_eq!(*ranges.lock().unwrap(), sent);
     }
 }

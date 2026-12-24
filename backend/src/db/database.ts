@@ -44,6 +44,7 @@ interface FileRow {
   thumb_key: string | null;
   width: number | null;
   height: number | null;
+  duration_sec: number | null;
   sort_order: number;
   created_at: number;
 }
@@ -89,6 +90,7 @@ interface DirectTransferFileRow {
   thumb_key: string | null;
   width: number | null;
   height: number | null;
+  duration_sec: number | null;
   sort_order: number;
   created_at: number;
 }
@@ -101,6 +103,19 @@ export interface BundleFilter {
   category?: BundleSearchCategory;
   bookmarkedOnly?: boolean;
 }
+
+export interface FileThumbnailMetadata {
+  thumbKey: string | null;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+}
+
+const THUMBNAIL_METADATA_ASSIGNMENTS = `
+  thumb_key = COALESCE(?, thumb_key),
+  width = COALESCE(?, width),
+  height = COALESCE(?, height),
+  duration_sec = COALESCE(?, duration_sec)`;
 
 type DeletedBundleKeys = {
   bundleId: string;
@@ -157,7 +172,8 @@ const SCHEMA = `
     width INTEGER,
     height INTEGER,
     sort_order INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    duration_sec REAL
   );
   CREATE INDEX IF NOT EXISTS idx_direct_transfer_files_transfer
     ON direct_transfer_files(transfer_id, sort_order ASC);
@@ -188,7 +204,8 @@ const SCHEMA = `
     width INTEGER,
     height INTEGER,
     sort_order INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    duration_sec REAL
   );
   CREATE INDEX IF NOT EXISTS idx_files_bundle_id ON files(bundle_id, sort_order ASC);
 
@@ -282,6 +299,7 @@ function mapFile(row: FileRow): FileRecord {
     thumbKey: row.thumb_key,
     width: row.width,
     height: row.height,
+    durationSec: row.duration_sec,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
   };
@@ -332,6 +350,7 @@ function mapDirectTransferFile(row: DirectTransferFileRow): DirectTransferFileRe
     thumbKey: row.thumb_key,
     width: row.width,
     height: row.height,
+    durationSec: row.duration_sec,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
   };
@@ -359,6 +378,8 @@ export class ArielDatabase {
         this.db.exec(SCHEMA);
         this.migrateDevicesTableUnsafe();
         this.migrateBundlesTableUnsafe();
+        this.migrateFileDurationUnsafe('files');
+        this.migrateFileDurationUnsafe('direct_transfer_files');
       });
     } catch (error) {
       this.db.close();
@@ -394,6 +415,16 @@ export class ArielDatabase {
     }>;
     if (!columns.some((column) => column.name === 'bookmarked')) {
       this.db.exec('ALTER TABLE bundles ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  /** Idempotently adds the video duration column to pre-existing file tables. */
+  private migrateFileDurationUnsafe(table: 'files' | 'direct_transfer_files'): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{
+      name: string;
+    }>;
+    if (!columns.some((column) => column.name === 'duration_sec')) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN duration_sec REAL`);
     }
   }
 
@@ -576,8 +607,8 @@ export class ArielDatabase {
       const insertFile = this.db.prepare(
         `INSERT INTO files
            (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
-            thumb_key, width, height, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            thumb_key, width, height, sort_order, created_at, duration_sec)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       newFiles.forEach((file, index) => {
         insertFile.run(
@@ -593,6 +624,7 @@ export class ArielDatabase {
           file.height,
           keptFiles.length + index,
           file.createdAt,
+          file.durationSec ?? null,
         );
       });
 
@@ -640,8 +672,8 @@ export class ArielDatabase {
     const insertFile = this.db.prepare(
       `INSERT INTO files
          (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
-          thumb_key, width, height, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          thumb_key, width, height, sort_order, created_at, duration_sec)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const file of files) {
       insertFile.run(
@@ -657,6 +689,7 @@ export class ArielDatabase {
         file.height,
         file.sortOrder,
         file.createdAt,
+        file.durationSec ?? null,
       );
     }
 
@@ -766,6 +799,17 @@ export class ArielDatabase {
       | FileRow
       | undefined;
     return row ? mapFile(row) : null;
+  }
+
+  /**
+   * Stores what was learned about a video after its upload. A null leaves the stored value as it
+   * is. Returns false when the file no longer exists.
+   */
+  updateFileThumbnailMetadata(id: string, metadata: FileThumbnailMetadata): boolean {
+    const result = this.db
+      .prepare(`UPDATE files SET ${THUMBNAIL_METADATA_ASSIGNMENTS} WHERE id = ?`)
+      .run(metadata.thumbKey, metadata.width, metadata.height, metadata.durationSec, id);
+    return Number(result.changes) > 0;
   }
 
   deleteBundleById(id: string): DeletedBundleKeys | null {
@@ -1071,8 +1115,8 @@ export class ArielDatabase {
       const insertFile = this.db.prepare(
         `INSERT INTO direct_transfer_files
            (id, transfer_id, original_name, mime_type, size, sha256, storage_key,
-            thumb_key, width, height, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            thumb_key, width, height, sort_order, created_at, duration_sec)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const file of files) {
         insertFile.run(
@@ -1088,6 +1132,7 @@ export class ArielDatabase {
           file.height,
           file.sortOrder,
           file.createdAt,
+          file.durationSec ?? null,
         );
       }
 
@@ -1131,6 +1176,30 @@ export class ArielDatabase {
       )
       .get(fileId, transferId) as unknown as DirectTransferFileRow | undefined;
     return row ? mapDirectTransferFile(row) : null;
+  }
+
+  /** Same as updateFileThumbnailMetadata; only files of a pending transfer still have content. */
+  updateDirectTransferFileThumbnailMetadata(
+    transferId: string,
+    fileId: string,
+    metadata: FileThumbnailMetadata,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE direct_transfer_files SET ${THUMBNAIL_METADATA_ASSIGNMENTS}
+         WHERE id = ? AND transfer_id = ?
+           AND EXISTS (SELECT 1 FROM direct_transfers WHERE id = ? AND status = 'PENDING')`,
+      )
+      .run(
+        metadata.thumbKey,
+        metadata.width,
+        metadata.height,
+        metadata.durationSec,
+        fileId,
+        transferId,
+        transferId,
+      );
+    return Number(result.changes) > 0;
   }
 
   listPendingDirectTransfersForDevice(targetDeviceId: string, now: number): DirectTransferWithFiles[] {

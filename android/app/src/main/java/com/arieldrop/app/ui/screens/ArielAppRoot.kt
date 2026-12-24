@@ -16,18 +16,26 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.core.contracts.VideoHttpClientFactory
+import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.FileDto
+import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.ui.components.ArielBackground
 import com.arieldrop.app.ui.components.ArielFramelessIconButton
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielPortraitDock
+import com.arieldrop.app.ui.components.LocalVideoPlaybackHost
+import com.arieldrop.app.ui.components.VideoPlaybackHost
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
@@ -53,6 +61,8 @@ fun ArielAppRoot(
     loadPreview: suspend (FileDto) -> ByteArray? = { null },
     loadDirectThumbnail: suspend (String, String) -> ByteArray? = { _, _ -> null },
     loadDirectPreview: suspend (String, FileDto) -> ByteArray? = { _, _ -> null },
+    loadVideoManifest: suspend (path: String, preferQuality: String?) -> VideoManifestDto? = { _, _ -> null },
+    videoHttpClientFactory: VideoHttpClientFactory? = null,
     safeInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     ArielTheme {
@@ -71,7 +81,8 @@ fun ArielAppRoot(
                 },
             )
         }
-        CompositionLocalProvider(LocalSafeInsets provides safeInsets) {
+        val videoHost = rememberVideoHost(state, onIntent, loadVideoManifest, videoHttpClientFactory)
+        CompositionLocalProvider(LocalSafeInsets provides safeInsets, LocalVideoPlaybackHost provides videoHost) {
             ArielBackground(direct = state.route == ScreenRoute.DIRECT_TRANSFER) {
                 val screen = Modifier.fillMaxSize()
                 when (state.route) {
@@ -99,6 +110,44 @@ fun ArielAppRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberVideoHost(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    loadManifest: suspend (String, String?) -> VideoManifestDto?,
+    clientFactory: VideoHttpClientFactory?,
+): VideoPlaybackHost {
+    val currentOnIntent by rememberUpdatedState(onIntent)
+    val currentLoadManifest by rememberUpdatedState(loadManifest)
+    val signingDevice = state.deviceId.takeIf { state.deviceStatus == DeviceStatus.APPROVED }
+    val client = remember(state.serverUrl, signingDevice, clientFactory) {
+        signingDevice?.let { clientFactory?.create(state.serverUrl, it) }
+    }
+    val settings = state.settings
+    val canOpenQualitySettings = !state.directTransfer.isSending &&
+        state.route in setOf(ScreenRoute.DOWNLOAD, ScreenRoute.INBOX, ScreenRoute.DIRECT_RECEIVE) &&
+        !(state.route == ScreenRoute.DOWNLOAD && state.isDeleteMode)
+    return remember(
+        state.serverUrl,
+        client,
+        settings.wifiStreamQuality,
+        settings.cellularStreamQuality,
+        canOpenQualitySettings,
+    ) {
+        VideoPlaybackHost(
+            serverUrl = state.serverUrl,
+            signedClient = client,
+            loadManifest = { path, prefer -> currentLoadManifest(path, prefer) },
+            defaultQuality = settings::streamQuality,
+            openQualitySettings = if (canOpenQualitySettings) {
+                { currentOnIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) }
+            } else {
+                null
+            },
+        )
     }
 }
 

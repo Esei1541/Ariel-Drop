@@ -39,6 +39,7 @@ import com.arieldrop.app.core.model.UpdateDeviceNameRequest
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
+import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -88,6 +89,9 @@ private const val MEMO_MAX_LENGTH = 4000
 private const val REGISTER_PATH = "/api/v1/devices/register"
 private const val COPY_CHUNK_SIZE = 64 * 1024
 private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
+/** 서버는 아직 인코딩되지 않은 구간을 60초까지 기다렸다가 응답한다. */
+private const val VIDEO_READ_TIMEOUT_SECONDS = 75L
+private const val API_PATH_PREFIX = "/api/v1/"
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
 
@@ -122,6 +126,10 @@ private val apiJson = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
 }
+
+/** 서버는 알 수 없는 값을 null로 보내므로, null이 될 수 없는 필드는 기본값으로 읽는다. */
+@OptIn(ExperimentalSerializationApi::class)
+private val manifestJson = Json(apiJson) { coerceInputValues = true }
 
 @Serializable
 private data class BundleEnvelope(val bundle: BundleDto)
@@ -183,6 +191,51 @@ internal class DeviceSigningInterceptor(
             subtype.equals("form-data", ignoreCase = true)
 }
 
+private fun HttpUrl.hasSameOrigin(other: HttpUrl): Boolean =
+    scheme == other.scheme && host == other.host && port == other.port
+
+/** 기기 서명을 붙여도 되는 주소: [origin] 서버의 API뿐이다. */
+private fun HttpUrl.isSignableApi(origin: HttpUrl): Boolean =
+    hasSameOrigin(origin) && encodedPath.startsWith(API_PATH_PREFIX)
+
+/**
+ * 동영상 플레이어의 요청에 서명한다. 플레이어가 여는 주소는 재생 목록에서도 나오므로, 서버의 API가 아닌
+ * 주소에는 기기 정보를 붙이지 않는다. 네트워크 인터셉터라서 시도마다 새 timestamp와 nonce로 서명된다.
+ */
+internal class VideoSigningInterceptor(
+    serverUrl: String,
+    private val deviceId: String,
+    private val keyStore: DeviceKeyStore,
+    private val clockSeconds: () -> Long,
+) : Interceptor {
+    private val origin: HttpUrl? = serverUrl.trim().toHttpUrlOrNull()
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val url = request.url
+        val signable = origin != null &&
+            (request.method == "GET" || request.method == "HEAD") &&
+            url.isSignableApi(origin)
+        if (!signable) return chain.proceed(request)
+
+        val headers = try {
+            RequestSigner.signRequestHeaders(
+                method = request.method,
+                urlPathAndQuery = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: ""),
+                bodySha256 = RequestSigner.EMPTY_BODY_SHA256,
+                deviceId = deviceId,
+                keyStore = keyStore,
+                timestampSec = clockSeconds(),
+            )
+        } catch (failure: Exception) {
+            throw IOException("요청 서명에 실패했습니다", failure)
+        }
+        val builder = request.newBuilder()
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        return chain.proceed(builder.build())
+    }
+}
+
 internal class CountingStreamRequestBody(
     private val draft: UploadFileDraft,
     private val sourceReader: UploadSourceReader,
@@ -235,9 +288,9 @@ internal class CountingStreamRequestBody(
 }
 
 class OkHttpArielBackendClient(
-    keyStore: DeviceKeyStore,
+    private val keyStore: DeviceKeyStore,
     baseClient: OkHttpClient = OkHttpClient(),
-    clockSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
+    private val clockSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ArielBackendClient {
 
@@ -264,6 +317,33 @@ class OkHttpArielBackendClient(
         .writeTimeout(4, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.SECONDS)
         .build()
+
+    /** 동영상 플레이어 전용. 플레이어는 요청에 태그를 붙일 수 없어 주소를 보고 서명한다. */
+    fun createVideoHttpClient(serverUrl: String, deviceId: String): OkHttpClient {
+        val builder = apiClient.newBuilder()
+            .readTimeout(VIDEO_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+        builder.networkInterceptors().removeAll { it is DeviceSigningInterceptor }
+        return builder
+            .addNetworkInterceptor(VideoSigningInterceptor(serverUrl, deviceId, keyStore, clockSeconds))
+            .build()
+    }
+
+    override suspend fun fetchVideoManifest(
+        serverUrl: String,
+        deviceId: String,
+        manifestPath: String,
+        preferQuality: String?,
+    ): VideoManifestDto {
+        val origin = apiUrl(serverUrl).build()
+        val url = origin.resolve(manifestPath)?.takeIf { it.isSignableApi(origin) }
+            ?: throw ArielApiException(0, "INVALID_VIDEO_URL", "동영상 주소가 올바르지 않습니다")
+        val request = signedRequest(
+            url.newBuilder().apply { if (preferQuality != null) setQueryParameter("prefer", preferQuality) }.build(),
+            deviceId,
+        ).get().build()
+        return requestJson(apiClient, request, VideoManifestDto.serializer(), json = manifestJson)
+    }
 
     override suspend fun registerDevice(
         serverUrl: String,
@@ -1129,11 +1209,12 @@ class OkHttpArielBackendClient(
         request: Request,
         serializer: KSerializer<T>,
         describeCode: (String) -> String? = ::tagAndBookmarkErrorMessage,
+        json: Json = apiJson,
     ): T = execute(client, request) { response ->
         if (!response.isSuccessful) throw response.toApiException(describeCode)
         val text = response.body?.string().orEmpty()
         try {
-            apiJson.decodeFromString(serializer, text)
+            json.decodeFromString(serializer, text)
         } catch (_: IllegalArgumentException) {
             throw ArielApiException(response.code, "INVALID_RESPONSE", "서버 응답을 해석할 수 없습니다")
         }

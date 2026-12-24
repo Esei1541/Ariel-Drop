@@ -13,6 +13,7 @@ import {
 import { type AppConfig, loadConfig } from '../src/config.js';
 import type { FcmSender } from '../src/push/fcmSender.js';
 import { type ArielDropServer, createArielDropServer } from '../src/server.js';
+import type { VideoServiceOptions } from '../src/storage/videoService.js';
 
 export interface TestContext {
   tempDir: string;
@@ -26,7 +27,7 @@ export interface TestContext {
 
 export async function createTestContext(
   configOverrides: Partial<AppConfig> = {},
-  options?: { fcmSender?: FcmSender },
+  options?: { fcmSender?: FcmSender; video?: VideoServiceOptions },
 ): Promise<TestContext> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-test-'));
   const dataDir = path.join(tempDir, 'data');
@@ -61,6 +62,7 @@ export async function createTestContext(
   const server = await createArielDropServer(config, {
     nowProvider: nowMs,
     fcmSender: options?.fcmSender,
+    video: options?.video,
   });
 
   return {

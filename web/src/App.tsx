@@ -25,6 +25,7 @@ import { MobileTitleBar, PcHeader } from './components/HeaderBar';
 import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
 import { UploadPanel } from './components/UploadPanel';
+import { VideoSettingsContext } from './components/VideoControls';
 import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
@@ -912,6 +913,9 @@ export function App() {
 
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
+  // Leaving the screen would drop picked files and unsaved changes.
+  const openVideoSettings =
+    isDesktop && !hasDraft ? () => navigateTo('settings') : undefined;
 
   // Both layouts keep the open panel at the same position in the tree, so rotating a phone or
   // resizing the window does not drop the files picked so far.
@@ -941,150 +945,152 @@ export function App() {
             <PcCharacterStage dialogue={dialogue} onTapCharacter={tapAmbient} />
           )}
 
-          <div className={isMobile || isDirect ? 'contents' : 'pc-right-col'}>
-            {activeView === 'lobby' &&
-              (isMobile ? (
-                <>
-                  <MobileTitleBar
-                    pendingCount={pendingCount}
-                    onGoHome={goHome}
-                    onOpenDevices={() => navigateTo('devices')}
-                  />
-                  <MobileLobbyTop
+          <VideoSettingsContext value={openVideoSettings}>
+            <div className={isMobile || isDirect ? 'contents' : 'pc-right-col'}>
+              {activeView === 'lobby' &&
+                (isMobile ? (
+                  <>
+                    <MobileTitleBar
+                      pendingCount={pendingCount}
+                      onGoHome={goHome}
+                      onOpenDevices={() => navigateTo('devices')}
+                    />
+                    <MobileLobbyTop
+                      bundleCount={unfilteredTotal}
+                      storage={storage}
+                      onNavigate={navigateTo}
+                    />
+                    <MobileLobbyCharacter dialogue={dialogue} onTapCharacter={tapAmbient} />
+                  </>
+                ) : (
+                  <PcLobbyPanel
                     bundleCount={unfilteredTotal}
-                    storage={storage}
+                    pendingCount={pendingCount}
+                    inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
+                    updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                     onNavigate={navigateTo}
                   />
-                  <MobileLobbyCharacter dialogue={dialogue} onTapCharacter={tapAmbient} />
-                </>
-              ) : (
-                <PcLobbyPanel
-                  bundleCount={unfilteredTotal}
-                  pendingCount={pendingCount}
-                  inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
-                  updateAvailable={canLoad && Boolean(desktopState?.update.release)}
-                  onNavigate={navigateTo}
+                ))}
+
+              {desktopState && activeView === 'settings' && (
+                <SettingsPanel
+                  state={desktopState}
+                  onBackHome={goHome}
+                  onAnnounceStatus={announceStatus}
                 />
-              ))}
+              )}
+              {desktopState && activeView === 'connection' && (
+                <ConnectionPanel
+                  state={desktopState}
+                  onBackHome={goHome}
+                  onAnnounceStatus={announceStatus}
+                />
+              )}
+              {desktopState && activeView === 'inbox' && (
+                <InboxPanel
+                  state={desktopState}
+                  onBackHome={goHome}
+                  onAnnounceStatus={announceStatus}
+                  onDialogueChange={handleInboxDialogueChange}
+                />
+              )}
+              {desktopState && activeView === 'receive' && receiveId !== null && (
+                <ReceivePanel
+                  key={receiveId}
+                  state={desktopState}
+                  transferId={receiveId}
+                  onBackHome={goHome}
+                  onAnnounceStatus={announceStatus}
+                  onAnswered={finishReceive}
+                />
+              )}
 
-            {desktopState && activeView === 'settings' && (
-              <SettingsPanel
-                state={desktopState}
-                onBackHome={goHome}
-                onAnnounceStatus={announceStatus}
-              />
-            )}
-            {desktopState && activeView === 'connection' && (
-              <ConnectionPanel
-                state={desktopState}
-                onBackHome={goHome}
-                onAnnounceStatus={announceStatus}
-              />
-            )}
-            {desktopState && activeView === 'inbox' && (
-              <InboxPanel
-                state={desktopState}
-                onBackHome={goHome}
-                onAnnounceStatus={announceStatus}
-                onDialogueChange={handleInboxDialogueChange}
-              />
-            )}
-            {desktopState && activeView === 'receive' && receiveId !== null && (
-              <ReceivePanel
-                key={receiveId}
-                state={desktopState}
-                transferId={receiveId}
-                onBackHome={goHome}
-                onAnnounceStatus={announceStatus}
-                onAnswered={finishReceive}
-              />
-            )}
+              {activeView === 'direct' && (
+                <DirectTransferPanel
+                  onBackHome={goHome}
+                  onTriggerDialogue={triggerDialogue}
+                  onSendingChange={handleDirectSendingChange}
+                  online={desktopState?.online ?? true}
+                  notice={unapproved || undefined}
+                  onDraftChange={setHasDraft}
+                />
+              )}
 
-            {activeView === 'direct' && (
-              <DirectTransferPanel
-                onBackHome={goHome}
-                onTriggerDialogue={triggerDialogue}
-                onSendingChange={handleDirectSendingChange}
-                online={desktopState?.online ?? true}
-                notice={unapproved || undefined}
-                onDraftChange={setHasDraft}
-              />
-            )}
+              {activeView === 'upload' && (
+                <UploadPanel
+                  storage={storage}
+                  onBackHome={goHome}
+                  onTriggerDialogue={triggerDialogue}
+                  onTapAmbient={tapAmbient}
+                  onAnnounceStatus={announceStatus}
+                  onUploadComplete={handleUploadComplete}
+                  existingTags={allTagCounts}
+                  notice={unapproved || undefined}
+                  onDraftChange={setHasDraft}
+                />
+              )}
 
-            {activeView === 'upload' && (
-              <UploadPanel
-                storage={storage}
-                onBackHome={goHome}
-                onTriggerDialogue={triggerDialogue}
-                onTapAmbient={tapAmbient}
-                onAnnounceStatus={announceStatus}
-                onUploadComplete={handleUploadComplete}
-                existingTags={allTagCounts}
-                notice={unapproved || undefined}
-                onDraftChange={setHasDraft}
-              />
-            )}
+              {(activeView === 'download' || (activeView === 'edit' && editingBundle === null)) && (
+                <DownloadPanel
+                  bundles={bundles}
+                  totalBundles={totalBundles}
+                  totalBundleCount={unfilteredTotal}
+                  loading={bundlesLoading}
+                  loadingMore={bundlesLoadingMore}
+                  errorMessage={bundlesError}
+                  onBackHome={goHome}
+                  onTriggerDialogue={triggerDialogue}
+                  onTapAmbient={tapAmbient}
+                  onAnnounceStatus={announceStatus}
+                  onRefresh={refreshDownloads}
+                  onLoadMore={loadMoreBundles}
+                  query={downloadQuery}
+                  onQueryChange={changeBundleQuery}
+                  resultQuery={loadedQuery}
+                  tagCounts={tagCounts}
+                  onEditBundle={openBundleEdit}
+                  onBundleUpdated={handleBundleUpdated}
+                  onBundlesDeleted={handleBundlesDeleted}
+                  notice={unapproved || undefined}
+                  downloads={desktopState?.downloads}
+                />
+              )}
 
-            {(activeView === 'download' || (activeView === 'edit' && editingBundle === null)) && (
-              <DownloadPanel
-                bundles={bundles}
-                totalBundles={totalBundles}
-                totalBundleCount={unfilteredTotal}
-                loading={bundlesLoading}
-                loadingMore={bundlesLoadingMore}
-                errorMessage={bundlesError}
-                onBackHome={goHome}
-                onTriggerDialogue={triggerDialogue}
-                onTapAmbient={tapAmbient}
-                onAnnounceStatus={announceStatus}
-                onRefresh={refreshDownloads}
-                onLoadMore={loadMoreBundles}
-                query={downloadQuery}
-                onQueryChange={changeBundleQuery}
-                resultQuery={loadedQuery}
-                tagCounts={tagCounts}
-                onEditBundle={openBundleEdit}
-                onBundleUpdated={handleBundleUpdated}
-                onBundlesDeleted={handleBundlesDeleted}
-                notice={unapproved || undefined}
-                downloads={desktopState?.downloads}
-              />
-            )}
+              {activeView === 'edit' && editingBundle !== null && (
+                <BundleEditPanel
+                  key={editingBundle.id}
+                  bundle={editingBundle}
+                  storage={storage}
+                  onBackHome={handleEditCancel}
+                  onCancel={handleEditCancel}
+                  onTriggerDialogue={triggerDialogue}
+                  onTapAmbient={tapAmbient}
+                  onAnnounceStatus={announceStatus}
+                  onSaveComplete={handleEditComplete}
+                  existingTags={allTagCounts}
+                  notice={unapproved || undefined}
+                  onDraftChange={setHasDraft}
+                />
+              )}
 
-            {activeView === 'edit' && editingBundle !== null && (
-              <BundleEditPanel
-                key={editingBundle.id}
-                bundle={editingBundle}
-                storage={storage}
-                onBackHome={handleEditCancel}
-                onCancel={handleEditCancel}
-                onTriggerDialogue={triggerDialogue}
-                onTapAmbient={tapAmbient}
-                onAnnounceStatus={announceStatus}
-                onSaveComplete={handleEditComplete}
-                existingTags={allTagCounts}
-                notice={unapproved || undefined}
-                onDraftChange={setHasDraft}
-              />
-            )}
-
-            {activeView === 'devices' && (
-              <DevicesPanel
-                devices={devices}
-                loading={devicesLoading}
-                errorMessage={devicesError}
-                onBackHome={goHome}
-                onTriggerDialogue={triggerDialogue}
-                onTapAmbient={tapAmbient}
-                onAnnounceStatus={announceStatus}
-                onRefresh={async () => {
-                  await refreshDevices();
-                }}
-                onDeviceUpdated={handleDeviceUpdated}
-                onDeviceDeleted={handleDeviceDeleted}
-              />
-            )}
-          </div>
+              {activeView === 'devices' && (
+                <DevicesPanel
+                  devices={devices}
+                  loading={devicesLoading}
+                  errorMessage={devicesError}
+                  onBackHome={goHome}
+                  onTriggerDialogue={triggerDialogue}
+                  onTapAmbient={tapAmbient}
+                  onAnnounceStatus={announceStatus}
+                  onRefresh={async () => {
+                    await refreshDevices();
+                  }}
+                  onDeviceUpdated={handleDeviceUpdated}
+                  onDeviceDeleted={handleDeviceDeleted}
+                />
+              )}
+            </div>
+          </VideoSettingsContext>
         </main>
       </div>
 

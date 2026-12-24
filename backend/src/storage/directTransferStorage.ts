@@ -27,6 +27,8 @@ import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
 import type { ResolvedPreviewFile } from './storageService.js';
 import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
+import type { VideoMetadata } from './videoProbe.js';
+import { type VideoService, type VideoSource, isVideoCandidate } from './videoService.js';
 
 function exceedsDirectStorageError(maxBytes: number): PayloadTooLargeError {
   return new PayloadTooLargeError(
@@ -133,6 +135,7 @@ class DirectStagingSession implements StagingSession {
       stagedThumbPath: null,
       width: null,
       height: null,
+      durationSec: null,
       sortOrder,
     };
     this.committedBytes += fileBytes;
@@ -159,18 +162,22 @@ export class DirectTransferStorageService {
   private readonly stagingDir: string;
   private readonly mutex = new AsyncMutex();
   private readonly inFlightPreviews = new Map<string, Promise<ResolvedPreviewFile | null>>();
+  private readonly inFlightThumbs = new Map<string, Promise<string | null>>();
+  private readonly video: VideoService | null;
   private readonly now: () => number;
 
   constructor(
     private readonly config: AppConfig,
     private readonly db: ArielDatabase,
-    options?: { nowProvider?: () => number },
+    /** Without a video service, videos are stored like any other file. */
+    options?: { nowProvider?: () => number; video?: VideoService },
   ) {
     this.rootDir = path.resolve(config.dataDir, 'direct-transfers');
     this.filesDir = path.join(this.rootDir, 'files');
     this.thumbsDir = path.join(this.rootDir, 'thumbs');
     this.stagingDir = path.join(this.rootDir, 'staging');
     this.now = options?.nowProvider ?? Date.now;
+    this.video = options?.video ?? null;
   }
 
   async ensureDirectories(): Promise<void> {
@@ -292,21 +299,9 @@ export class DirectTransferStorageService {
         throw exceedsDirectStorageError(this.config.directTransferMaxStorageBytes);
       }
 
-      for (const file of stagingSession.files) {
-        if (!isThumbnailCandidate(file.mimeType) || file.size === 0) continue;
-        const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
-        const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
-          maxDimension: this.config.thumbnailMaxDimension,
-          quality: this.config.thumbnailQuality,
-        });
-        if (thumb.generated) {
-          file.stagedThumbPath = thumbPath;
-          file.width = thumb.width;
-          file.height = thumb.height;
-        }
-      }
+      const videos = await this.prepareStagedMedia(stagingSession);
 
-      return await this.mutex.runExclusive(async () => {
+      const result = await this.mutex.runExclusive(async () => {
         await this.purgeExpiredUnsafe();
 
         if (input.senderDeviceId !== null) {
@@ -361,6 +356,7 @@ export class DirectTransferStorageService {
               thumbKey,
               width: file.width,
               height: file.height,
+              durationSec: file.durationSec,
               sortOrder: file.sortOrder,
               createdAt: nowMs,
             });
@@ -386,9 +382,113 @@ export class DirectTransferStorageService {
 
         return { transfer, storage: this.getStorageStatsUnsafe() };
       });
+      this.registerVideos(result.transfer.files, videos);
+      return result;
     } finally {
       await stagingSession.cleanup().catch(() => {});
     }
+  }
+
+  /** Makes thumbnails of images and videos. Returns what was read from each readable video. */
+  private async prepareStagedMedia(
+    stagingSession: StagingSession,
+  ): Promise<Map<string, VideoMetadata>> {
+    const videos = new Map<string, VideoMetadata>();
+    for (const file of stagingSession.files) {
+      if (file.size === 0) continue;
+      if (!isThumbnailCandidate(file.mimeType)) {
+        const metadata = await this.video?.prepareStagedVideo(file, stagingSession.sessionDir);
+        if (metadata) videos.set(file.id, metadata);
+        continue;
+      }
+      const thumbPath = path.join(stagingSession.sessionDir, `${file.id}.webp`);
+      const thumb = await generateThumbnail(file.stagedFilePath, thumbPath, {
+        maxDimension: this.config.thumbnailMaxDimension,
+        quality: this.config.thumbnailQuality,
+      });
+      if (thumb.generated) {
+        file.stagedThumbPath = thumbPath;
+        file.width = thumb.width;
+        file.height = thumb.height;
+      }
+    }
+    return videos;
+  }
+
+  /** Hands the videos of a stored upload over, which starts background encoding. */
+  private registerVideos(
+    files: readonly DirectTransferFileRecord[],
+    videos: ReadonlyMap<string, VideoMetadata>,
+  ): void {
+    for (const file of files) {
+      const metadata = videos.get(file.id);
+      if (metadata) this.video?.registerUpload(this.videoSourceOf(file), metadata);
+    }
+  }
+
+  videoSourceOf(file: DirectTransferFileRecord): VideoSource {
+    return {
+      ownerScope: 'direct-transfers',
+      ownerId: file.transferId,
+      fileId: file.id,
+      inputPath: this.resolveFilePath(file.storageKey),
+      mimeType: file.mimeType,
+      originalName: file.originalName,
+      durationSec: file.durationSec,
+      width: file.width,
+      height: file.height,
+    };
+  }
+
+  /**
+   * Returns the thumbnail key of a file. A video stored without one gets it now, together with
+   * its size and duration, so that later deletions find the thumbnail.
+   */
+  async resolveOrCreateThumbKey(file: DirectTransferFileRecord): Promise<string | null> {
+    if (file.thumbKey !== null || !this.video) return file.thumbKey;
+    if (!isVideoCandidate(file.mimeType, file.originalName)) return null;
+    const existing = this.inFlightThumbs.get(file.id);
+    if (existing) return existing;
+    const task = this.createVideoThumb(file, this.video).finally(() => {
+      this.inFlightThumbs.delete(file.id);
+    });
+    this.inFlightThumbs.set(file.id, task);
+    return task;
+  }
+
+  private async createVideoThumb(file: DirectTransferFileRecord, video: VideoService): Promise<string | null> {
+    const stagedPath = path.join(this.stagingDir, `${randomUUID()}.webp`);
+    try {
+      const metadata = await video.createPoster(this.videoSourceOf(file), stagedPath);
+      if (!metadata) return null;
+      // Under the mutex, so that a deletion comes either before or after both steps.
+      return await this.mutex.runExclusive(async () => {
+        const thumbKey = `${file.transferId}/${file.id}.webp`;
+        if (this.db.getDirectTransferById(file.transferId)?.status !== 'PENDING') return null;
+        await this.moveIntoSharedDir(stagedPath, this.resolveThumbPath(thumbKey));
+        this.db.updateDirectTransferFileThumbnailMetadata(file.transferId, file.id, {
+          thumbKey,
+          width: metadata.width,
+          height: metadata.height,
+          durationSec: metadata.durationSec,
+        });
+        return thumbKey;
+      });
+    } finally {
+      await fs.rm(stagedPath, { force: true }).catch(() => {});
+    }
+  }
+
+  /** The still empty thumbnail directory may be removed at any moment by a preview request. */
+  private async moveIntoSharedDir(source: string, destination: string): Promise<void> {
+    const move = async () => {
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await moveFile(source, destination);
+    };
+    await move().catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      await move();
+    });
   }
 
   async ackDirectTransfer(input: {
@@ -585,6 +685,7 @@ export class DirectTransferStorageService {
 
   private async removeTransferDirs(transferId: string): Promise<void> {
     await Promise.allSettled([
+      this.video?.invalidateOwner('direct-transfers', transferId),
       fs.rm(path.join(this.filesDir, transferId), { recursive: true, force: true }),
       fs.rm(path.join(this.thumbsDir, transferId), { recursive: true, force: true }),
     ]);

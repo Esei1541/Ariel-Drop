@@ -18,12 +18,14 @@ import { registerDirectTransferRoutes } from './routes/directTransferRoutes.js';
 import { registerSharedRoutes } from './routes/sharedRoutes.js';
 import { DirectTransferStorageService } from './storage/directTransferStorage.js';
 import { StorageService } from './storage/storageService.js';
+import { VideoService, type VideoServiceOptions } from './storage/videoService.js';
 
 export interface ArielDropServer {
   config: AppConfig;
   db: ArielDatabase;
   storage: StorageService;
   directStorage: DirectTransferStorageService;
+  video: VideoService;
   fcmSender: FcmSender;
   eventHub: DirectEventHub;
   nonceStore: NonceStore;
@@ -162,17 +164,18 @@ function isDirectory(dir: string): boolean {
 
 export async function createArielDropServer(
   config: AppConfig,
-  options?: { nowProvider?: () => number; fcmSender?: FcmSender },
+  options?: { nowProvider?: () => number; fcmSender?: FcmSender; video?: VideoServiceOptions },
 ): Promise<ArielDropServer> {
   const nowProvider = options?.nowProvider;
   const db = new ArielDatabase(config.sqlitePath);
   const apps: FastifyInstance[] = [];
   let cleanupTimer: NodeJS.Timeout | null = null;
   const eventHub = new DirectEventHub();
+  const video = new VideoService(config, options?.video);
 
   try {
-    const storage = new StorageService(config, db);
-    const directStorage = new DirectTransferStorageService(config, db, { nowProvider });
+    const storage = new StorageService(config, db, video);
+    const directStorage = new DirectTransferStorageService(config, db, { nowProvider, video });
     const fcmSender =
       options?.fcmSender ??
       new FcmHttpV1Sender({
@@ -193,6 +196,7 @@ export async function createArielDropServer(
     await storage.cleanupOrphansOnStartup();
     await directStorage.ensureDirectories();
     await directStorage.cleanupOrphansOnStartup();
+    await video.cleanupOrphans(db.listAllActiveBundleIds(), db.listAllPendingDirectTransferIds());
 
     if (config.directTransferCleanupIntervalMs > 0) {
       cleanupTimer = setInterval(() => {
@@ -208,6 +212,7 @@ export async function createArielDropServer(
       trustProxy,
     });
     apps.push(internalApp);
+    video.setLogger(internalApp.log);
     installErrorHandler(internalApp);
     internalApp.addHook('onRequest', async (request) => {
       if (STATE_CHANGING_METHODS.has(request.method.toUpperCase())) {
@@ -217,10 +222,11 @@ export async function createArielDropServer(
     await internalApp.register(multipart, multipartOptions(config));
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
-      await registerSharedRoutes(scope, { db, storage, config });
+      await registerSharedRoutes(scope, { db, storage, video, config });
       await registerDirectTransferRoutes(scope, {
         db,
         directStorage,
+        video,
         fcmSender,
         eventHub,
         config,
@@ -302,10 +308,11 @@ export async function createArielDropServer(
           throw err;
         }
       });
-      await registerSharedRoutes(protectedApp, { db, storage, config });
+      await registerSharedRoutes(protectedApp, { db, storage, video, config });
       await registerDirectTransferRoutes(protectedApp, {
         db,
         directStorage,
+        video,
         fcmSender,
         eventHub,
         config,
@@ -323,6 +330,8 @@ export async function createArielDropServer(
             cleanupTimer = null;
           }
           eventHub.closeAll();
+          // First, because the listeners wait for requests that wait for an encoder.
+          await video.shutdown();
           await Promise.all([internalApp.close(), externalApp.close()]);
         } finally {
           db.close();
@@ -353,6 +362,7 @@ export async function createArielDropServer(
       db,
       storage,
       directStorage,
+      video,
       fcmSender,
       eventHub,
       nonceStore,
@@ -366,6 +376,7 @@ export async function createArielDropServer(
   } catch (err) {
     if (cleanupTimer !== null) clearInterval(cleanupTimer);
     eventHub.closeAll();
+    await video.shutdown();
     await Promise.allSettled(apps.map((app) => app.close()));
     db.close();
     throw err;

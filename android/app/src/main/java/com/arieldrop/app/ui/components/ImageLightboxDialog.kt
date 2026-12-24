@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,9 +65,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val OverlayBase = Color(16, 11, 15)
-private val TopScrim = Brush.verticalGradient(listOf(OverlayBase.copy(alpha = 0.72f), OverlayBase.copy(alpha = 0f)))
-private val BottomScrim = Brush.verticalGradient(listOf(OverlayBase.copy(alpha = 0f), OverlayBase.copy(alpha = 0.85f)))
+/** Ink behind everything the lightbox and its video player show. */
+internal val LightboxInk = Color(16, 11, 15)
+private val TopScrim = Brush.verticalGradient(listOf(LightboxInk.copy(alpha = 0.72f), LightboxInk.copy(alpha = 0f)))
+private val BottomScrim = Brush.verticalGradient(listOf(LightboxInk.copy(alpha = 0f), LightboxInk.copy(alpha = 0.85f)))
 
 /** Swallows taps so that pressing a bar or the picture does not close the lightbox. */
 @Composable
@@ -79,6 +81,9 @@ private fun Modifier.absorbTaps(): Modifier = clickable(
 /**
  * Full screen viewer frame: file name with position on top, arrows beside the picture, size and one
  * action at the bottom. Arrows stop at both ends. [counterBadge] stands right of the position.
+ *
+ * [video] is the current page when that is a video. Its player lives here, because the full screen
+ * covers the whole frame, and it ends as soon as another page is the current one.
  */
 @Composable
 private fun LightboxFrame(
@@ -90,13 +95,15 @@ private fun LightboxFrame(
     onDismiss: () -> Unit,
     action: (@Composable () -> Unit)?,
     counterBadge: (@Composable () -> Unit)? = null,
-    page: @Composable (Int) -> Unit,
+    video: LightboxVideo? = null,
+    page: @Composable (index: Int, player: VideoPlaybackController?) -> Unit,
 ) {
     val count = pagerState.pageCount
     val index = pagerState.currentPage.coerceIn(0, count - 1)
     val scope = rememberCoroutineScope()
+    val player = video?.let { key(it.key) { rememberVideoPlayback(it) } }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (player?.handleBack() != true) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -109,13 +116,17 @@ private fun LightboxFrame(
                 }
             }
         }
+        if (player?.isFullscreen == true) {
+            Box(Modifier.testTag(dialogTag)) { VideoFullscreenOverlay(player) }
+            return@Dialog
+        }
         val insets = WindowInsets.safeDrawing
         val bars = insets.asPaddingValues()
         Column(
             modifier = Modifier
                 .testTag(dialogTag)
                 .fillMaxSize()
-                .background(OverlayBase.copy(alpha = 0.92f))
+                .background(LightboxInk.copy(alpha = 0.92f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -183,7 +194,7 @@ private fun LightboxFrame(
             ) {
                 LightboxArrow(
                     icon = ArielIcon.CHEVRON_LEFT,
-                    description = "이전 이미지",
+                    description = "이전 파일",
                     enabled = index > 0,
                     tag = "lightbox_prev_button",
                     onClick = { scope.launch { pagerState.animateScrollToPage(index - 1) } },
@@ -197,10 +208,10 @@ private fun LightboxFrame(
                         .weight(1f)
                         .fillMaxHeight()
                         .testTag("lightbox_pager"),
-                ) { page(it) }
+                ) { page(it, player.takeIf { _ -> it == index }) }
                 LightboxArrow(
                     icon = ArielIcon.CHEVRON_RIGHT,
-                    description = "다음 이미지",
+                    description = "다음 파일",
                     enabled = index < count - 1,
                     tag = "lightbox_next_button",
                     onClick = { scope.launch { pagerState.animateScrollToPage(index + 1) } },
@@ -307,6 +318,8 @@ fun ImageLightboxDialog(
             .filter { it in files.indices }
         for (neighborIndex in neighbors) {
             val neighbor = files[neighborIndex]
+            // A preview of a video would be the whole file.
+            if (neighbor.isVideoFile()) continue
             launch {
                 runCatching { getOrFetchPreview(neighbor) }
             }
@@ -343,11 +356,13 @@ fun ImageLightboxDialog(
                 )
             }
         },
-    ) { page ->
+        video = currentFile.takeIf { it.isVideoFile() }?.toLightboxVideo(),
+    ) { page, player ->
         LightboxPage(
             file = files[page],
             page = page,
             isCurrentPage = page == currentIndex,
+            player = player,
             cacheDir = cacheDir,
             fetchPreview = ::getOrFetchPreview,
             loadThumbnail = loadThumbnail,
@@ -360,10 +375,15 @@ private fun LightboxPage(
     file: FileDto,
     page: Int,
     isCurrentPage: Boolean,
+    player: VideoPlaybackController?,
     cacheDir: File?,
     fetchPreview: suspend (FileDto) -> ByteArray?,
     loadThumbnail: suspend (String) -> ByteArray?,
 ) {
+    if (file.isVideoFile()) {
+        VideoPage(file.id, file.originalName, page, player) { loadCachedThumbnail(file, loadThumbnail) }
+        return
+    }
     val loadState by produceState<LightboxLoadState>(
         initialValue = LightboxLoadState.Loading,
         file.id,
@@ -432,6 +452,27 @@ private fun LightboxPage(
     )
 }
 
+/** A video never goes through the preview cache. Only its thumbnail is loaded before it is played. */
+@Composable
+private fun VideoPage(
+    fileKey: String,
+    name: String,
+    page: Int,
+    player: VideoPlaybackController?,
+    loadPoster: suspend () -> ImageBitmap?,
+) {
+    val poster by produceState<ImageBitmap?>(null, fileKey) {
+        value = runCatching { loadPoster() }.getOrNull()
+    }
+    SideEffect { player?.poster = poster }
+    VideoLightboxPlayer(
+        controller = player,
+        name = name,
+        poster = poster,
+        modifier = Modifier.testTag(if (player != null) "lightbox_video" else "lightbox_video_page_$page"),
+    )
+}
+
 @Composable
 internal fun UploadDraftLightboxDialog(
     drafts: List<UploadFileDraft>,
@@ -474,12 +515,14 @@ internal fun UploadDraftLightboxDialog(
                 )
             }
         },
-    ) { page ->
+        video = currentDraft.takeIf { it.isVideoFile() }?.toLightboxVideo(),
+    ) { page, player ->
         val draft = drafts.getOrNull(page) ?: return@LightboxFrame
         DraftLightboxPage(
             draft = draft,
             page = page,
             isCurrentPage = page == currentIndex,
+            player = player,
             loadThumbnail = loadThumbnail,
             loadMedia = loadMedia,
         )
@@ -491,9 +534,14 @@ private fun DraftLightboxPage(
     draft: UploadFileDraft,
     page: Int,
     isCurrentPage: Boolean,
+    player: VideoPlaybackController?,
     loadThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
     loadMedia: suspend (UploadFileDraft) -> LightboxMedia?,
 ) {
+    if (draft.isVideoFile()) {
+        VideoPage(draft.uriString, draft.displayName, page, player) { loadThumbnail(draft) }
+        return
+    }
     val loadState by produceState<LightboxLoadState>(LightboxLoadState.Loading, draft.uriString) {
         val cachedThumb = LocalDraftThumbnailCache.get(draft.uriString)
         if (cachedThumb != null) {
@@ -519,7 +567,7 @@ private fun DraftLightboxPage(
     )
 }
 
-/** Picture of the edit screen: one that is stored already, or one picked just now. */
+/** Picture or video of the edit screen: one that is stored already, or one picked just now. */
 internal sealed interface EditLightboxImage {
     val key: String
 
@@ -532,7 +580,7 @@ internal sealed interface EditLightboxImage {
     }
 }
 
-/** Shows stored and new pictures in one row. A stored one is only marked, a new one leaves the list. */
+/** Shows stored and new pictures and videos in one row. A stored one is only marked, a new one leaves the list. */
 @Composable
 internal fun BundleEditLightboxDialog(
     images: List<EditLightboxImage>,
@@ -611,12 +659,17 @@ internal fun BundleEditLightboxDialog(
         } else {
             null
         },
-    ) { page ->
+        video = when (current) {
+            is EditLightboxImage.Existing -> current.file.takeIf { it.isVideoFile() }?.toLightboxVideo()
+            is EditLightboxImage.New -> current.draft.takeIf { it.isVideoFile() }?.toLightboxVideo()
+        },
+    ) { page, player ->
         when (val image = images.getOrNull(page) ?: return@LightboxFrame) {
             is EditLightboxImage.Existing -> LightboxPage(
                 file = image.file,
                 page = page,
                 isCurrentPage = page == currentIndex,
+                player = player,
                 cacheDir = cacheDir,
                 fetchPreview = { file ->
                     val key = PreviewByteCache.key(file)
@@ -629,6 +682,7 @@ internal fun BundleEditLightboxDialog(
                 draft = image.draft,
                 page = page,
                 isCurrentPage = page == currentIndex,
+                player = player,
                 loadThumbnail = loadDraftThumbnail,
                 loadMedia = loadDraftMedia,
             )

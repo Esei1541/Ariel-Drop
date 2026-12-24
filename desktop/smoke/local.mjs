@@ -533,6 +533,81 @@ await step('recover connection automatically after network outage', async () => 
   screenshot('recovered');
 });
 
+// No `<video>` here: whether it plays depends on the GStreamer codecs of this computer.
+await step('stream a video through the app', async () => {
+  const chunk = 4 * 1024 * 1024;
+  const clip = path.join(WORK, '영상.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25:duration=4',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clip]);
+  // A box that players skip, so that the file is larger than one piece.
+  const padding = Buffer.alloc(6 * 1024 * 1024);
+  padding.writeUInt32BE(padding.length, 0);
+  padding.write('free', 4, 'ascii');
+  fs.appendFileSync(clip, padding);
+  const content = fs.readFileSync(clip);
+  const size = content.length;
+
+  await openUpload();
+  await command('smoke_drop', { paths: [clip] });
+  const [file] = await uploadPasted('영상');
+
+  /** Asks `ariel://` as a player does, from the page. */
+  const fetchIn = (address, range) =>
+    inPage(`const response = await fetch(${address}, { headers: ${JSON.stringify(range ? { Range: range } : {})} });
+      const bytes = await response.arrayBuffer();
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      return {
+        status: response.status,
+        type: response.headers.get('content-type'),
+        range: response.headers.get('content-range'),
+        size: bytes.byteLength,
+        first: new Uint8Array(bytes)[0],
+        sha256: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join(''),
+        text: (response.headers.get('content-type') ?? '').includes('mpegurl') ? new TextDecoder().decode(bytes) : null,
+      };`);
+  const src = (url) => `window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(url.slice(1))}, 'ariel')`;
+  /** The form that keeps its slashes, which HLS playlists need. */
+  const playlistSrc = (url) => `window.__TAURI_INTERNALS__.convertFileSrc('', 'ariel') + ${JSON.stringify(url.slice(1))}`;
+  const assertPiece = (answer, first, last) => {
+    assert.equal(answer.status, 206);
+    assert.equal(answer.type, 'video/mp4');
+    assert.equal(answer.range, `bytes ${first}-${last}/${size}`);
+    assert.equal(answer.sha256, sha256(content.subarray(first, last + 1)));
+  };
+
+  const manifest = await command('request', { method: 'GET', path: `${file.videoManifestUrl}?prefer=360p` });
+  assert.deepEqual(manifest.qualities.map(({ id }) => id), ['original', '360p']);
+  const stream = src(file.videoStreamUrl);
+  assertPiece(await fetchIn(stream), 0, chunk - 1);
+  assertPiece(await fetchIn(stream, 'bytes=0-'), 0, chunk - 1);
+  assertPiece(await fetchIn(stream, `bytes=${chunk}-`), chunk, size - 1);
+  const beyond = await fetchIn(stream, `bytes=${size}-`);
+  assert.deepEqual([beyond.status, beyond.range, beyond.size], [416, `bytes */${size}`, 0]);
+
+  const playlistUrl = manifest.qualities[1].url;
+  const playlist = await fetchIn(playlistSrc(playlistUrl));
+  assert.equal(playlist.status, 200);
+  assert.match(playlist.text, /^#EXTM3U[\s\S]*seg_0000\.ts/);
+  const segment = await fetchIn(src(playlistUrl.replace('index.m3u8', 'seg_0000.ts')));
+  assert.deepEqual([segment.status, segment.type, segment.first], [200, 'video/mp2t', 0x47]);
+  assert.equal((await fetchIn(src('/api/v1/devices/me'))).status, 404);
+
+  // A picked video that was not sent yet comes from the disk, in the same pieces.
+  await command('smoke_clipboard', { paths: [clip] });
+  const [picked] = await command('paste_files');
+  const local = `window.__TAURI_INTERNALS__.convertFileSrc('local/${picked.id}', 'ariel')`;
+  assertPiece(await fetchIn(local), 0, chunk - 1);
+  assertPiece(await fetchIn(local, 'bytes=100-199'), 100, 199);
+  await command('forget_files', { ids: [picked.id] });
+
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the video settings', () =>
+    inPage(`return document.querySelector('[data-testid=desk-video-card]')?.textContent.includes('VIDEO STREAMING')`),
+  );
+  screenshot('video-settings');
+});
+
 const seconds = ((Date.now() - start) / 1000).toFixed(1);
 console.log(failures.length > 0 ? `failed: ${failures.join(', ')}` : `all steps passed in ${seconds}s`);
 app.kill();

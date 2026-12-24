@@ -15,6 +15,37 @@ export interface FileDto {
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl?: string | null;
+  /** Only videos have these three. Servers without video preview leave them out. */
+  durationSec?: number | null;
+  videoManifestUrl?: string | null;
+  videoStreamUrl?: string | null;
+}
+
+export type VideoQualityId = 'original' | '1080p' | '720p' | '480p' | '360p';
+
+export type VideoQualityStatus = 'ready' | 'encoding' | 'pending';
+
+export interface VideoQualityOption {
+  id: VideoQualityId;
+  label: string;
+  height: number | null;
+  bitrateKbps: number | null;
+  mode: 'direct' | 'hls';
+  status: VideoQualityStatus;
+  url: string;
+}
+
+export interface VideoManifestDto {
+  fileId: string;
+  durationSec: number | null;
+  width: number | null;
+  height: number | null;
+  hasAudio: boolean | null;
+  /** Whether the original is in a format browsers usually play. */
+  canStreamOriginal: boolean;
+  transcodingAvailable: boolean;
+  sourceQualityLabel: string | null;
+  qualities: VideoQualityOption[];
 }
 
 export interface BundleDto {
@@ -93,6 +124,10 @@ export interface DirectTransferFileDto {
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl?: string | null;
+  /** Only videos have these three. Servers without video preview leave them out. */
+  durationSec?: number | null;
+  videoManifestUrl?: string | null;
+  videoStreamUrl?: string | null;
 }
 
 export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';

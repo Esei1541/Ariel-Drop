@@ -48,7 +48,8 @@ import com.arieldrop.app.ui.components.TagSuggestionAnchor
 import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
-import com.arieldrop.app.ui.components.isPreviewableImage
+import com.arieldrop.app.ui.components.isPreviewable
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
@@ -76,6 +77,8 @@ private fun FileDto.toEditRailFile(marked: Boolean) = RailFile(
     sizeBytes = size,
     mimeType = mimeType,
     isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    durationSec = durationSec,
     blockTag = "edit_file_block_$id",
     previewTag = "edit_file_preview_$id",
     actionTag = "edit_file_toggle_$id",
@@ -92,9 +95,9 @@ private fun BundleEditUiState.railFiles(): List<RailFile> {
 }
 
 private fun BundleEditUiState.lightboxImages(): List<EditLightboxImage> =
-    existingFiles.filter { it.isImageFile() }
+    existingFiles.filter { it.isPreviewable() }
         .map { EditLightboxImage.Existing(it, markedForDelete = it.id in markedForDeleteIds) } +
-        newFiles.filter { it.isPreviewableImage() }.map { EditLightboxImage.New(it) }
+        newFiles.filter { it.isPreviewable() }.map { EditLightboxImage.New(it) }
 
 @Composable
 fun BundleEditScreen(
@@ -185,7 +188,7 @@ fun BundleEditScreen(
                             files = edit.railFiles(),
                             loadThumbnail = { card ->
                                 if (card.isNew) {
-                                    loadLocalDraftThumbnail(context, card.key)
+                                    loadLocalDraftThumbnail(context, card.key, isVideo = card.isVideo)
                                 } else {
                                     edit.existingFiles.find { it.id == card.key }
                                         ?.let { loadCachedThumbnail(it, loadThumbnail) }
@@ -303,7 +306,7 @@ fun BundleEditScreen(
             onDismiss = { previewKey = null },
             loadPreview = loadPreview,
             loadThumbnail = loadThumbnail,
-            loadDraftThumbnail = { loadLocalDraftThumbnail(context, it.uriString) },
+            loadDraftThumbnail = { loadLocalDraftThumbnail(context, it.uriString, isVideo = it.isVideoFile()) },
             loadDraftMedia = { loadLocalDraftMedia(context, it.uriString) },
         )
     }

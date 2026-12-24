@@ -18,7 +18,7 @@ import {
   matchesBundleQuery,
   type BundleQuery,
 } from '../utils/bundleQuery';
-import { formatBytes, formatDateTime, isImageMimeType } from '../utils/format';
+import { formatBytes, formatDateTime, isPreviewableMedia } from '../utils/format';
 import { DownloadSearchBar, type DownloadSearchBarHandle } from './DownloadSearchBar';
 import { FileCard } from './FileCard';
 import { FileRail } from './FileRail';
@@ -78,8 +78,10 @@ function BundleCard({
   const closePreview = useCallback(() => setPreviewFileId(null), []);
 
   const heading = bundle.title ?? formatDateTime(bundle.createdAt);
-  const imageFiles = bundle.files.filter((file) => isImageMimeType(file.mimeType));
-  const previewIndex = imageFiles.findIndex((file) => file.id === previewFileId);
+  const mediaFiles = bundle.files.filter((file) =>
+    isPreviewableMedia(file.mimeType, file.originalName),
+  );
+  const previewIndex = mediaFiles.findIndex((file) => file.id === previewFileId);
 
   /** The desktop app asks for the place and downloads by itself. A browser follows the link. */
   const saveInApp = async (
@@ -255,7 +257,7 @@ function BundleCard({
         {bundle.files.length > 0 && (
           <FileRail testId={`bundle-file-rail-${bundle.id}`} itemCount={bundle.files.length}>
             {bundle.files.map((file) => {
-              const isImage = isImageMimeType(file.mimeType);
+              const isMedia = isPreviewableMedia(file.mimeType, file.originalName);
               return (
                 <FileCard
                   key={file.id}
@@ -264,8 +266,9 @@ function BundleCard({
                   size={file.size}
                   mimeType={file.mimeType}
                   thumbnailUrl={file.thumbnailUrl}
-                  onPreview={isImage && !picking ? () => setPreviewFileId(file.id) : undefined}
-                  previewLocked={isImage && picking !== null}
+                  durationSec={file.durationSec}
+                  onPreview={isMedia && !picking ? () => setPreviewFileId(file.id) : undefined}
+                  previewLocked={isMedia && picking !== null}
                   action={
                     picking ? undefined : (
                       <a
@@ -333,7 +336,7 @@ function BundleCard({
 
         {previewIndex >= 0 && (
           <LightboxModal
-            files={imageFiles}
+            files={mediaFiles}
             initialIndex={previewIndex}
             onClose={closePreview}
             onDownloadFile={startFileDownload}

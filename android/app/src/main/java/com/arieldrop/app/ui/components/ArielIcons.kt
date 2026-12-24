@@ -42,6 +42,13 @@ private const val FILE_OUTLINE =
 
 private const val BOOKMARK_OUTLINE = "M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"
 
+private const val SPEAKER_OUTLINE =
+    "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416" +
+        "a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"
+
+private const val PADLOCK_BODY =
+    "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z"
+
 /** 24x24 stroke icons with the exact path data used by the UI design. [filled] ones are painted inside as well. */
 enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
     SEND(
@@ -88,7 +95,10 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
         FILE_OUTLINE + "M8 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0" +
             "M20 17l-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22",
     ),
-    FILE_VIDEO(FILE_OUTLINE + "M10 11.5v6l5-3z"),
+    FILM(
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" +
+            "M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4",
+    ),
     FILE_AUDIO(FILE_OUTLINE + "M8 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 17v-6l3 1.5"),
     ROTATE("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"),
     ROTATE_CCW("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"),
@@ -100,6 +110,37 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
         "M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18" +
             "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
     ),
+    PLAY("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z", filled = true),
+    PAUSE(
+        "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" +
+            "M6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+        filled = true,
+    ),
+    MAXIMIZE("M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"),
+    MINIMIZE("M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"),
+    VOLUME(SPEAKER_OUTLINE + "M16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728"),
+    VOLUME_OFF(SPEAKER_OUTLINE + "M22 9l-6 6M16 9l6 6"),
+    SUN(
+        "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41" +
+            "M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
+    ),
+    LOCK(PADLOCK_BODY + "M7 11V7a5 5 0 0 1 10 0v4"),
+    UNLOCK(PADLOCK_BODY + "M7 11V7a5 5 0 0 1 9.9-1"),
+    SLIDERS("M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3"),
+    GAUGE("M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0"),
+    FAST_FORWARD(
+        "M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18z" +
+            "M2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z",
+        filled = true,
+    ),
+    REWIND(
+        "M12 6a2 2 0 0 0-3.414-1.414l-6 6a2 2 0 0 0 0 2.828l6 6A2 2 0 0 0 12 18z" +
+            "M22 6a2 2 0 0 0-3.414-1.414l-6 6a2 2 0 0 0 0 2.828l6 6A2 2 0 0 0 22 18z",
+        filled = true,
+    ),
+    WIFI("M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.859a10 10 0 0 1 14 0M8.5 16.429a5 5 0 0 1 7 0"),
+    SIGNAL("M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"),
+    PROPORTIONS("M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 9v11M2 9h13a2 2 0 0 1 2 2v9"),
     ARCHIVE("M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"),
 }
 
@@ -214,7 +255,7 @@ fun fileKindIcon(mimeType: String): ArielIcon {
     val mime = mimeType.lowercase(Locale.ROOT)
     return when {
         mime.startsWith("image/") -> ArielIcon.FILE_IMAGE
-        mime.startsWith("video/") -> ArielIcon.FILE_VIDEO
+        mime.startsWith("video/") -> ArielIcon.FILM
         mime.startsWith("audio/") -> ArielIcon.FILE_AUDIO
         listOf("zip", "tar", "rar", "7z", "compressed").any { it in mime } -> ArielIcon.ARCHIVE
         mime.startsWith("text/") || mime == "application/pdf" -> ArielIcon.FILE_TEXT

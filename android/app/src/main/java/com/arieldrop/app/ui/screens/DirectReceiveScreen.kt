@@ -47,6 +47,7 @@ import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
@@ -72,6 +73,8 @@ private fun DirectTransferFileDto.toRailFile() = RailFile(
     sizeBytes = size,
     mimeType = mimeType,
     isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    durationSec = durationSec,
     blockTag = "direct_receive_file_$id",
     previewTag = "direct_receive_preview_$id",
     actionTag = "",
@@ -123,7 +126,7 @@ fun DirectReceiveScreen(
 
     if (transfer != null && previewFileId != null) {
         val images = remember(transfer.files) {
-            transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() }.map { it.toFileDto() }
+            transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() || it.isVideoFile() }.map { it.toFileDto() }
         }
         val initialIndex = images.indexOfFirst { it.id == previewFileId }
         if (initialIndex >= 0) {

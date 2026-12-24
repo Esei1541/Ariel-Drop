@@ -1,15 +1,18 @@
 package com.arieldrop.app.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.arieldrop.app.core.model.FileDto
@@ -262,6 +265,58 @@ object LocalDraftThumbnailCache {
     }
 }
 
+/** Lengths of picked videos in seconds. Cards that read one here follow as soon as it is known. */
+internal object LocalVideoDurations {
+    private val seconds = mutableStateMapOf<String, Double>()
+
+    fun get(uriString: String): Double? = seconds[uriString]
+
+    fun put(uriString: String, durationSec: Double) {
+        seconds[uriString] = durationSec
+    }
+}
+
+/** Where the picture of a card is taken from: the very first frame is often black. */
+private const val VIDEO_THUMB_TIME_US = 1_000_000L
+
+private fun Bitmap.scaledDownTo(maxDimension: Int): Bitmap {
+    val largest = max(width, height)
+    if (largest <= maxDimension) return this
+    val scale = maxDimension.toFloat() / largest.toFloat()
+    return Bitmap.createScaledBitmap(
+        this,
+        (width * scale).roundToInt().coerceAtLeast(1),
+        (height * scale).roundToInt().coerceAtLeast(1),
+        true,
+    )
+}
+
+/** A frame of a picked video. Null when the device cannot read the file. */
+private fun decodeVideoFrame(context: Context, uri: Uri, maxDimension: Int): ImageBitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        fun number(key: Int): Long? = retriever.extractMetadata(key)?.toLongOrNull()?.takeIf { it > 0L }
+        number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.let { LocalVideoDurations.put(uri.toString(), it / 1000.0) }
+        val largest = max(
+            number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) ?: 0L,
+            number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) ?: 0L,
+        )
+        val sync = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && largest > maxDimension) {
+            retriever.getScaledFrameAtTime(VIDEO_THUMB_TIME_US, sync, maxDimension, maxDimension)
+        } else {
+            retriever.getFrameAtTime(VIDEO_THUMB_TIME_US, sync)
+        }
+        (frame ?: retriever.frameAtTime)?.scaledDownTo(maxDimension)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
 internal fun decodeSampledUriBitmapLegacy(context: Context, uri: Uri, maxDimension: Int): ImageBitmap? {
     val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -287,11 +342,14 @@ internal suspend fun loadLocalDraftThumbnail(
     context: Context,
     uriString: String,
     maxDimension: Int = 384,
+    isVideo: Boolean = false,
 ): ImageBitmap? {
     LocalDraftThumbnailCache.get(uriString)?.let { return it }
     val decoded = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (isVideo) {
+            decodeVideoFrame(context, uri, maxDimension)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             Api28ImageDecoderHelper.decodeUriBitmap(context, uri, maxDimension)
                 ?: decodeSampledUriBitmapLegacy(context, uri, maxDimension)
         } else {

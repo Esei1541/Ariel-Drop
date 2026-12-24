@@ -1,5 +1,10 @@
+import { isVideoMimeType } from '../utils/format';
+
 const FILE_OUTLINE =
   'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2zM14 2v5a1 1 0 0 0 1 1h5';
+
+const SPEAKER =
+  'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z';
 
 /** 24x24 stroke icons with the exact path data used by the UI design. */
 const PATHS = {
@@ -19,7 +24,6 @@ const PATHS = {
   file: FILE_OUTLINE,
   fileText: `${FILE_OUTLINE}M10 9H8M16 13H8M16 17H8`,
   fileImage: `${FILE_OUTLINE}M8 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M20 17l-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22`,
-  fileVideo: `${FILE_OUTLINE}M10 11.5v6l5-3z`,
   fileAudio: `${FILE_OUTLINE}M8 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 17v-6l3 1.5`,
   shieldCheck:
     'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1zM9 12l2 2 4-4',
@@ -33,6 +37,22 @@ const PATHS = {
     'M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
   archive:
     'M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4',
+  play: 'M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z',
+  maximize:
+    'M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3',
+  minimize:
+    'M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3',
+  volume2: `${SPEAKER}M16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728`,
+  volumeX: `${SPEAKER}M22 9l-6 6M16 9l6 6`,
+  sliders:
+    'M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3',
+  gauge: 'm12 14 4-4M3.34 19a10 10 0 1 1 17.32 0',
+  fastForward:
+    'M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18zM2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z',
+  rewind:
+    'M12 6a2 2 0 0 0-3.414-1.414l-6 6a2 2 0 0 0 0 2.828l6 6A2 2 0 0 0 12 18zM22 6a2 2 0 0 0-3.414-1.414l-6 6a2 2 0 0 0 0 2.828l6 6A2 2 0 0 0 22 18z',
+  wifi: 'M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.859a10 10 0 0 1 14 0M8.5 16.429a5 5 0 0 1 7 0',
+  signal: 'M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16',
 } as const;
 
 /** Icons of the design with more than one shape or a filled part. */
@@ -72,6 +92,36 @@ const SHAPES = {
       <path d="M3 3v5h5" />
     </>
   ),
+  pause: (
+    <>
+      <rect x="14" y="3" width="5" height="18" rx="1" />
+      <rect x="5" y="3" width="5" height="18" rx="1" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </>
+  ),
+  unlock: (
+    <>
+      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+    </>
+  ),
+  film: (
+    <>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4" />
+    </>
+  ),
+  proportions: (
+    <>
+      <rect width="20" height="16" x="2" y="4" rx="2" />
+      <path d="M12 9v11M2 9h13a2 2 0 0 1 2 2v9" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS | keyof typeof SHAPES;
@@ -106,10 +156,10 @@ export function Icon({ name, size = 20, strokeWidth = 1.9, className = '' }: Ico
   );
 }
 
-export function fileIconName(mimeType: string): IconName {
+export function fileIconName(mimeType: string, fileName = ''): IconName {
   const mime = mimeType.toLowerCase();
   if (mime.startsWith('image/')) return 'fileImage';
-  if (mime.startsWith('video/')) return 'fileVideo';
+  if (isVideoMimeType(mimeType, fileName)) return 'film';
   if (mime.startsWith('audio/')) return 'fileAudio';
   if (/zip|x-tar|x-7z|x-rar|vnd\.rar|compressed/.test(mime)) return 'archive';
   if (mime.startsWith('text/') || mime === 'application/pdf') return 'fileText';
