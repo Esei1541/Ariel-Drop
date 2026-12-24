@@ -11,6 +11,9 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,7 +33,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,13 +40,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -62,6 +65,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -85,6 +92,7 @@ import com.arieldrop.app.core.video.VideoNetworkType
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
+import com.arieldrop.app.ui.theme.cssShadow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -96,6 +104,9 @@ private const val MENU_VS = 1.05f
 private const val HUD_TIMEOUT_MS = 3_000L
 private const val LEVEL_HINT_MS = 500L
 private const val HUD_FADE_MS = 180
+private const val HANDLE_SLIDE_MS = 200
+private const val HANDLE_BOUNCE_MS = 160
+private const val HANDLE_BOUNCE = 1.12f
 
 /** Level the sound comes back with when the media volume itself is zero. */
 private const val UNMUTED_LEVEL = 0.5f
@@ -723,16 +734,72 @@ private fun BoxScope.UnlockButton(onClick: () -> Unit) {
     }
 }
 
-/** Half ellipses that lie against the left and the right edge of the screen. */
-private val LeftRipple = GenericShape { size, _ ->
-    moveTo(0f, 0f)
-    arcTo(Rect(-size.width, 0f, size.width, size.height), -90f, 180f, forceMoveTo = false)
-    close()
+private val LeftHandle = RoundedCornerShape(topEnd = 999.dp, bottomEnd = 999.dp)
+private val RightHandle = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp)
+private val HandleEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/** The gold line of a handle, open on the side that lies against the edge of the screen. */
+private fun Modifier.handleLine(back: Boolean): Modifier = drawWithCache {
+    val stroke = 1.dp.toPx()
+    val inset = stroke / 2f
+    val radius = size.height / 2f
+    val line = Path().apply {
+        if (back) {
+            moveTo(0f, inset)
+            arcTo(Rect(Offset(size.width - radius, radius), radius - inset), -90f, 180f, forceMoveTo = false)
+            lineTo(0f, size.height - inset)
+        } else {
+            moveTo(size.width, inset)
+            arcTo(Rect(Offset(radius, radius), radius - inset), -90f, -180f, forceMoveTo = false)
+            lineTo(size.width, size.height - inset)
+        }
+    }
+    onDrawBehind { drawPath(line, ArielColors.GoldLine.copy(alpha = 0.56f), style = Stroke(stroke)) }
 }
-private val RightRipple = GenericShape { size, _ ->
-    moveTo(size.width, 0f)
-    arcTo(Rect(0f, 0f, size.width * 2f, size.height), -90f, -180f, forceMoveTo = false)
-    close()
+
+/** Design `.vid-ripple`: slides in from the edge once, and only its number bounces as [seconds] grows. */
+@Composable
+private fun SkipHandle(back: Boolean, seconds: Int, modifier: Modifier) {
+    val shape = if (back) LeftHandle else RightHandle
+    val slide = remember { Animatable(0f) }
+    LaunchedEffect(slide) { slide.animateTo(1f, tween(HANDLE_SLIDE_MS, easing = HandleEasing)) }
+    val firstSeconds = remember { seconds }
+    val bounce = remember(seconds) { Animatable(if (seconds == firstSeconds) 1f else HANDLE_BOUNCE) }
+    LaunchedEffect(bounce) { bounce.animateTo(1f, tween(HANDLE_BOUNCE_MS, easing = EaseOut)) }
+
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                translationX = (if (back) -size.width else size.width) * (1f - slide.value)
+                alpha = 0.2f + 0.8f * slide.value
+                // An offscreen buffer would cut the shadow off while the handle is still pale.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            .cssShadow(shape, 8.dp, 24.dp, Color.Black.copy(alpha = 0.36f))
+            .background(LightboxInk.copy(alpha = 0.78f), shape)
+            .handleLine(back)
+            .testTag("video_skip_mark")
+            .padding(
+                start = if (back) sidePadding(14.dp * VS, start = true) else 18.dp * VS,
+                end = if (back) 18.dp * VS else sidePadding(14.dp * VS, start = false),
+                top = 11.dp * VS,
+                bottom = 11.dp * VS,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(7.dp * VS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (back) ArielIconImage(ArielIcon.REWIND, Color(0xFFEED082), 20.dp * VS)
+        VideoText(
+            text = "${if (back) "-" else "+"}${seconds}초",
+            size = 16f * VS,
+            weight = FontWeight.ExtraBold,
+            modifier = Modifier.graphicsLayer {
+                scaleX = bounce.value
+                scaleY = bounce.value
+            },
+        )
+        if (!back) ArielIconImage(ArielIcon.FAST_FORWARD, Color(0xFFEED082), 20.dp * VS)
+    }
 }
 
 @Composable
@@ -740,19 +807,9 @@ private fun BoxScope.GestureMarks(mark: GestureMark, controller: VideoPlaybackCo
     when (mark) {
         is GestureMark.Skip -> {
             val back = mark.zone == VideoTapZone.LEFT
-            Row(
-                modifier = Modifier
-                    .align(if (back) Alignment.CenterStart else Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.35f)
-                    .background(ArielColors.OnRoyal.copy(alpha = 0.15f), if (back) LeftRipple else RightRipple)
-                    .testTag("video_skip_mark"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp * VS, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (back) ArielIconImage(ArielIcon.REWIND, ArielColors.OnRoyal, 22.dp * VS)
-                VideoText("${if (back) "-" else "+"}${mark.seconds}초", 17f * VS, FontWeight.ExtraBold)
-                if (!back) ArielIconImage(ArielIcon.FAST_FORWARD, ArielColors.OnRoyal, 22.dp * VS)
+            // A new handle for each side, so that a change of direction slides in again.
+            key(back) {
+                SkipHandle(back, mark.seconds, Modifier.align(if (back) Alignment.CenterStart else Alignment.CenterEnd))
             }
         }
         is GestureMark.Seek -> SeekCard(mark, controller)

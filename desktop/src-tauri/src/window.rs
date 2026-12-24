@@ -11,14 +11,19 @@ use crate::commands;
 const LABEL: &str = "main";
 
 pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
+    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("ArielDrop")
         .inner_size(1440.0, 940.0)
         // The desktop layout does not fit into less.
         .min_inner_size(1180.0, 760.0)
         .center()
-        .visible(false)
-        .build()?;
+        .visible(false);
+    // Runs before the page, which may show a video right away.
+    if let Some(proxy) = app.try_state::<commands::MediaProxyBase>() {
+        let base = json!(proxy.inner().0);
+        builder = builder.initialization_script(format!("window.__ARIEL_MEDIA_BASE__ = {base};"));
+    }
+    let window = builder.build()?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {

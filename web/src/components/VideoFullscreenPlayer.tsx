@@ -26,6 +26,8 @@ type Side = 'left' | 'right' | 'mid';
 interface Gesture {
   left?: number;
   right?: number;
+  /** A further skip the same way, which leaves the handle where it is. */
+  repeat?: boolean;
   seek?: { from: number; to: number };
   vol?: boolean;
 }
@@ -141,7 +143,7 @@ export function VideoFullscreenPlayer({
     const skipped = gesture?.[side] ?? 0;
     if (skipped > 0 || doubled) {
       playback.seekBy(side === 'left' ? -SKIP_SECONDS : SKIP_SECONDS);
-      setGesture({ [side]: skipped + SKIP_SECONDS });
+      setGesture({ [side]: skipped + SKIP_SECONDS, repeat: skipped > 0 });
       endGesture(750);
       return;
     }
@@ -275,15 +277,21 @@ export function VideoFullscreenPlayer({
 
       <div className="vid-layer">
         {gesture?.left && (
-          <div className="vid-ripple left" data-testid="video-ripple-left">
-            <Icon name="rewind" size={22} />
-            <span>-{gesture.left}초</span>
+          <div
+            className={`vid-ripple left${gesture.repeat ? ' is-repeat' : ''}`}
+            data-testid="video-ripple-left"
+          >
+            <Icon name="rewind" size={20} />
+            <span key={gesture.left}>-{gesture.left}초</span>
           </div>
         )}
         {gesture?.right && (
-          <div className="vid-ripple right" data-testid="video-ripple-right">
-            <span>+{gesture.right}초</span>
-            <Icon name="fastForward" size={22} />
+          <div
+            className={`vid-ripple right${gesture.repeat ? ' is-repeat' : ''}`}
+            data-testid="video-ripple-right"
+          >
+            <span key={gesture.right}>+{gesture.right}초</span>
+            <Icon name="fastForward" size={20} />
           </div>
         )}
         {gesture?.seek && (

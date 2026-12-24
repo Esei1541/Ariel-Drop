@@ -28,6 +28,18 @@ if [[ ! -f "$CACHE/libraries/complete" ]]; then
   touch "$CACHE/libraries/complete"
 fi
 
+if [[ -d "$CACHE/libraries/usr/share/glib-2.0/schemas" && ! -f "$CACHE/libraries/usr/share/glib-2.0/schemas/gschemas.compiled" ]]; then
+  SCHEMA_COMPILER="$(command -v glib-compile-schemas || true)"
+  if [[ -z "$SCHEMA_COMPILER" && -x "$CACHE/libraries/usr/bin/glib-compile-schemas" ]]; then
+    SCHEMA_COMPILER="$CACHE/libraries/usr/bin/glib-compile-schemas"
+  fi
+  if [[ -z "$SCHEMA_COMPILER" ]]; then
+    echo "Error: glib-compile-schemas is required" >&2
+    exit 1
+  fi
+  "$SCHEMA_COMPILER" "$CACHE/libraries/usr/share/glib-2.0/schemas"
+fi
+
 export RUSTUP_HOME="$CACHE/rustup" CARGO_HOME="$CACHE/cargo"
 if ! "$CARGO_HOME/bin/cargo" --version > /dev/null 2>&1; then
   echo "Downloading Rust (only the first time)"

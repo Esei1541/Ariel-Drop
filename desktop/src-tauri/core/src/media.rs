@@ -1,4 +1,4 @@
-//! What `ariel://` hands to pictures and players. Videos go in pieces, so that a large one is never
+//! What `ariel://` and the local proxy hand to pictures and players. Videos go in pieces, so that a large one is never
 //! held in memory as a whole.
 
 use std::{io::SeekFrom, path::Path};
@@ -29,6 +29,11 @@ impl MediaResponse {
         Self { status: 200, media_type, content_range: None, accept_ranges: None, cache_control: None, bytes }
     }
 
+    /// What a page may keep of this. Pictures never change under their address.
+    pub fn page_cache_control(&self) -> &str {
+        page_cache_control(&self.media_type, self.cache_control.as_deref())
+    }
+
     /// A piece that turned out to be everything becomes a plain answer, for whoever asked for no range.
     pub(crate) fn make_whole(&mut self) {
         let size = self.bytes.len();
@@ -40,12 +45,68 @@ impl MediaResponse {
     }
 }
 
+pub(crate) fn page_cache_control<'a>(media_type: &str, given: Option<&'a str>) -> &'a str {
+    if media_type.starts_with("image/") {
+        "private, max-age=3600"
+    } else {
+        given.unwrap_or("no-store")
+    }
+}
+
+/// What is known of a file without its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub size: u64,
+    pub media_type: String,
+    pub cache_control: Option<String>,
+    pub accept_ranges: bool,
+}
+
+impl MediaInfo {
+    /// What an answer tells about the whole file, also when it carries a part of it.
+    pub(crate) fn of(answer: &MediaResponse) -> Self {
+        let total = answer.content_range.as_deref().and_then(|range| range.rsplit_once('/')?.1.parse().ok());
+        Self {
+            size: total.unwrap_or(answer.bytes.len() as u64),
+            media_type: answer.media_type.clone(),
+            cache_control: answer.cache_control.clone(),
+            accept_ranges: answer.accept_ranges.as_deref() == Some("bytes"),
+        }
+    }
+
+    /// The bytes from the first to the last of `piece`, or the whole file without one.
+    pub(crate) fn answer(&self, piece: Option<(u64, u64)>, bytes: Vec<u8>) -> MediaResponse {
+        MediaResponse {
+            status: if piece.is_some() { 206 } else { 200 },
+            media_type: self.media_type.clone(),
+            content_range: piece.map(|(first, last)| format!("bytes {first}-{last}/{}", self.size)),
+            accept_ranges: Some("bytes".into()),
+            cache_control: self.cache_control.clone(),
+            bytes,
+        }
+    }
+
+    /// The answer when nothing of the file was asked for.
+    pub(crate) fn beyond(&self) -> MediaResponse {
+        MediaResponse {
+            status: 416,
+            content_range: Some(format!("bytes */{}", self.size)),
+            cache_control: Some("no-store".into()),
+            ..self.answer(None, Vec::new())
+        }
+    }
+}
+
 /// `text/plain` of `Text/Plain; charset=utf-8`.
 pub(crate) fn essence(media_type: &str) -> String {
     media_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
 }
 
-/// Whether pages may get content of this type from `ariel://`.
+pub(crate) fn is_video(media_type: &str) -> bool {
+    essence(media_type).starts_with("video/")
+}
+
+/// Whether pages may get content of this type.
 pub fn is_media_type(media_type: &str) -> bool {
     let essence = essence(media_type);
     essence.starts_with("image/")
@@ -54,7 +115,7 @@ pub fn is_media_type(media_type: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ByteRange {
+pub(crate) enum ByteRange {
     /// `bytes=a-b` or `bytes=a-`.
     From(u64, Option<u64>),
     /// `bytes=-n`.
@@ -62,7 +123,7 @@ enum ByteRange {
 }
 
 /// One range of a `Range` header. None for anything else, which is then ignored as HTTP allows.
-fn parse_range(header: &str) -> Option<ByteRange> {
+pub(crate) fn parse_range(header: &str) -> Option<ByteRange> {
     let (unit, range) = header.trim().split_once('=')?;
     let (first, last) = range.trim().split_once('-')?;
     let number = |text: &str| {
@@ -99,13 +160,25 @@ pub(crate) fn first_chunk() -> String {
 }
 
 /// First and last byte to answer with from a file of `size`. None when nothing of it was asked for.
-fn piece(range: ByteRange, size: u64) -> Option<(u64, u64)> {
+pub(crate) fn piece(range: ByteRange, size: u64) -> Option<(u64, u64)> {
     let (first, last) = match range {
         ByteRange::From(first, last) => (first, last.unwrap_or(u64::MAX)),
         ByteRange::Last(0) => return None,
         ByteRange::Last(count) => (size.saturating_sub(count.min(MEDIA_CHUNK_BYTES)), u64::MAX),
     };
     (first < size).then(|| (first, last.min(size - 1).min(first.saturating_add(MEDIA_CHUNK_BYTES - 1))))
+}
+
+/// What a `HEAD` request learns about a video on this computer.
+pub(crate) async fn local_info(path: &Path, media_type: &str) -> Result<MediaInfo> {
+    let found = tokio::fs::metadata(path).await.ok().filter(std::fs::Metadata::is_file);
+    let found = found.ok_or_else(|| ArielError::local("FILE_NOT_FOUND", "파일을 찾을 수 없습니다"))?;
+    Ok(MediaInfo {
+        size: found.len(),
+        media_type: media_type.to_owned(),
+        cache_control: Some("no-store".into()),
+        accept_ranges: true,
+    })
 }
 
 /// Answers for a video on this computer the way the server does for one of its own.

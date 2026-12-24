@@ -18,7 +18,10 @@ const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
 
-/** Requests of hls.js in the desktop app, which only answers to addresses made by `mediaSrc`. */
+/**
+ * Requests of hls.js to `ariel://`, which wants its addresses escaped. Those to the local proxy of
+ * the desktop app go out as they are.
+ */
 function openThroughApp(xhr: XMLHttpRequest, address: string) {
   const src = playlistMediaSrc(address);
   if (src === null) return;

@@ -310,7 +310,7 @@ class VideoScreenTest {
         val badge = bounds("file_block_v1_play")
         assertEquals(38f, badge.width.value, 0.5f)
         assertEquals(card.left.value + 68f, badge.left.value + 19f, 0.5f)
-        assertEquals(card.top.value + 49f, badge.top.value + 19f, 0.5f)
+        assertEquals(card.top.value + 68f, badge.top.value + 19f, 0.5f)
         composeRule.onNodeWithTag("file_block_v1_duration", useUnmergedTree = true).assertTextEquals("03:45")
         assertMissing("file_block_p1_play")
         capture("video-card", "file_block_v1")
@@ -557,6 +557,65 @@ class VideoScreenTest {
         composeRule.mainClock.advanceTimeBy(600L)
         composeRule.onNodeWithTag("video_time", useUnmergedTree = true).assertTextEquals("00:20 / 03:45")
         assertShown("video_hud_top")
+    }
+
+    @Test
+    fun skipHandleLiesAgainstTheEdgeAndOnlySlidesInOnce() {
+        openFullscreen()
+        val screen = bounds("video_fullscreen")
+        val gestures = composeRule.onNodeWithTag("video_gestures")
+        fun tapAt(place: Float, times: Int) = gestures.performTouchInput {
+            repeat(times) {
+                click(Offset(width * place, height * 0.3f))
+                advanceEventTime(100L)
+            }
+        }
+        fun assertCompact(handle: DpRect) {
+            // Icon and both paddings: (20 + 11 * 2) * 1.18
+            assertEquals(49.56f, handle.height.value, 1f)
+            assertTrue("${handle.width}", handle.width < screen.width * 0.35f)
+            assertEquals((screen.top + screen.bottom).value / 2f, (handle.top + handle.bottom).value / 2f, 1f)
+        }
+        composeRule.mainClock.autoAdvance = false
+
+        tapAt(0.9f, times = 2)
+        composeRule.mainClock.advanceTimeBy(48L)
+        assertTrue("+10초" in texts())
+        assertTrue("The handle comes from outside", bounds("video_skip_mark").right > screen.right)
+        composeRule.mainClock.advanceTimeBy(250L)
+        val right = bounds("video_skip_mark")
+        assertEquals(screen.right.value, right.right.value, 0.5f)
+        assertCompact(right)
+        capture("video-fullscreen-skip-right", "video_fullscreen")
+
+        tapAt(0.9f, times = 1)
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            assertEquals("The handle stays", screen.right.value, bounds("video_skip_mark").right.value, 0.5f)
+        }
+        assertTrue("+20초" in texts())
+
+        tapAt(0.1f, times = 2)
+        composeRule.mainClock.advanceTimeBy(48L)
+        assertTrue("-10초" in texts())
+        assertTrue("The other side slides in again", bounds("video_skip_mark").left < screen.left)
+        composeRule.mainClock.advanceTimeBy(250L)
+        val left = bounds("video_skip_mark")
+        assertEquals(screen.left.value, left.left.value, 0.5f)
+        assertCompact(left)
+
+        tapAt(0.1f, times = 1)
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            assertEquals("The handle stays", screen.left.value, bounds("video_skip_mark").left.value, 0.5f)
+        }
+        assertTrue("-20초" in texts())
+        composeRule.mainClock.advanceTimeBy(250L)
+        capture("video-fullscreen-skip-left", "video_fullscreen")
+        assertCleanText()
+
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        assertMissing("video_skip_mark")
     }
 
     @Test
