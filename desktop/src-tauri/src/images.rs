@@ -71,15 +71,10 @@ fn answer(found: Result<MediaResponse, ArielError>) -> Response {
             return build(response(status), Vec::new());
         }
     };
-    let cache = if media.media_type.starts_with("image/") {
-        "private, max-age=3600"
-    } else {
-        media.cache_control.as_deref().unwrap_or("no-store")
-    };
     let mut builder = response(media.status)
         .header("Content-Type", &media.media_type)
         .header("Content-Length", media.bytes.len())
-        .header("Cache-Control", cache);
+        .header("Cache-Control", media.page_cache_control());
     if let Some(range) = &media.content_range {
         builder = builder.header("Content-Range", range);
     }

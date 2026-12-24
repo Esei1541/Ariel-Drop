@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ariel_core::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile};
+use ariel_core::{
+    start_media_proxy, DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile,
+    MEDIA_CHUNK_BYTES,
+};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -1087,4 +1090,209 @@ async fn recovers_from_a_silent_event_stream_and_catches_up() {
     .await;
     assert_eq!(app.saved(), [("silent.txt".to_owned(), b"recovered".to_vec())]);
     assert!(app.is_online());
+}
+
+/// A connection to the media proxy that stays open between requests, like the one of a player.
+struct Player {
+    stream: BufReader<TcpStream>,
+    /// `/m/<token>`.
+    prefix: String,
+}
+
+struct Answer {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Player {
+    async fn connect(base: &str) -> Self {
+        let (address, token) = base.strip_prefix("http://").unwrap().split_once("/m/").unwrap();
+        assert!(address.starts_with("127.0.0.1:"));
+        assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+        let stream = BufReader::new(TcpStream::connect(address).await.unwrap());
+        Self { stream, prefix: format!("/m/{token}") }
+    }
+
+    async fn ask(&mut self, method: &str, address: &str, extra: &str) -> Answer {
+        let request = format!("{method} {address} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n");
+        self.stream.write_all(request.as_bytes()).await.unwrap();
+        self.answer(method).await
+    }
+
+    async fn answer(&mut self, method: &str) -> Answer {
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert!(self.stream.read_line(&mut line).await.unwrap() > 0, "closed inside of a head");
+            match line.trim_end() {
+                "" => break,
+                line => lines.push(line.to_owned()),
+            }
+        }
+        let status = lines[0].split(' ').nth(1).unwrap().parse().unwrap();
+        let headers: BTreeMap<_, _> = lines[1..]
+            .iter()
+            .filter_map(|line| line.split_once(": "))
+            .map(|(name, value)| (name.to_lowercase(), value.to_owned()))
+            .collect();
+        let length = headers.get("content-length").map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; if method == "HEAD" { 0 } else { length }];
+        self.stream.read_exact(&mut body).await.unwrap();
+        Answer { status, headers, body }
+    }
+
+    async fn get(&mut self, path: &str, range: &str) -> Answer {
+        let address = format!("{}{path}", self.prefix);
+        self.ask("GET", &address, &format!("Range: {range}\r\n")).await
+    }
+
+    async fn is_closed(mut self) -> bool {
+        self.stream.read_u8().await.is_err()
+    }
+}
+
+#[track_caller]
+fn assert_piece(answer: &Answer, content: &[u8], first: usize, last: usize) {
+    assert_eq!(answer.status, 206);
+    assert_eq!(answer.headers["content-type"], "video/mp4");
+    assert_eq!(answer.headers["accept-ranges"], "bytes");
+    assert_eq!(answer.headers["content-range"], format!("bytes {first}-{last}/{}", content.len()));
+    assert!(answer.body == content[first..=last]);
+}
+
+/// Uploads a file that the server takes for a video and returns its address there.
+async fn upload_video(app: &App, backend: &Backend, content: &[u8]) -> (String, UploadFile) {
+    let video =
+        UploadFile { mime_type: "video/mp4".into(), ..file(backend.dir.path(), "영상.mp4", content) };
+    let sent = app.engine.upload_bundle("job", "", "", &[], vec![video.clone()]).await.unwrap();
+    (sent["bundle"]["files"][0]["videoStreamUrl"].as_str().unwrap().to_owned(), video)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_videos_over_the_local_proxy() {
+    let chunk = MEDIA_CHUNK_BYTES as usize;
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let content: Vec<u8> = (0..chunk * 2 + 1000).map(|i| (i % 251) as u8).collect();
+    let (stream, video) = upload_video(&app, &backend, &content).await;
+    let picture = UploadFile { mime_type: "image/png".into(), ..video.clone() };
+    let local = Box::new(move |id: &str| match id {
+        "7" => Some(video.clone()),
+        "8" => Some(picture.clone()),
+        _ => None,
+    });
+    let base = start_media_proxy(app.engine.clone(), local).await.unwrap();
+    let mut player = Player::connect(&base).await;
+    let address = format!("{}{stream}", player.prefix);
+
+    let head = player.ask("HEAD", &address, "").await;
+    assert_eq!((head.status, &head.headers["content-length"]), (200, &content.len().to_string()));
+    assert_eq!(head.headers["accept-ranges"], "bytes");
+    assert_eq!(head.headers["content-type"], "video/mp4");
+    assert_eq!(head.headers["cache-control"], "no-store");
+    assert_eq!(player.get(&stream, "bytes=0-1").await.headers["cache-control"], "no-store");
+    for _ in 0..50 {
+        assert_piece(&player.get(&stream, "bytes=0-1").await, &content, 0, 1);
+    }
+    assert_piece(&player.get(&stream, "bytes=0-").await, &content, 0, chunk - 1);
+    let edge = format!("bytes={}-{}", chunk - 2, chunk + 1);
+    assert_piece(&player.get(&stream, &edge).await, &content, chunk - 2, chunk + 1);
+    assert_piece(&player.get(&stream, "bytes=-5").await, &content, content.len() - 5, content.len() - 1);
+    let beyond = player.get(&stream, &format!("bytes={}-", content.len())).await;
+    assert_eq!((beyond.status, beyond.body.len()), (416, 0));
+    assert_eq!(beyond.headers["content-range"], format!("bytes */{}", content.len()));
+    // Each of the three blocks came from the server once.
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+    // `ariel://` shares them.
+    let shared = app.engine.media(&stream, Some("bytes=9-10")).await.unwrap();
+    assert_eq!((shared.status, shared.bytes), (206, content[9..=10].to_vec()));
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+
+    let preflight = player.ask("OPTIONS", &address, "").await;
+    assert_eq!((preflight.status, preflight.body.len()), (204, 0));
+    assert_eq!(preflight.headers["access-control-allow-origin"], "*");
+    assert_eq!(preflight.headers["access-control-allow-headers"], "Range");
+    assert_eq!(player.ask("DELETE", &address, "").await.status, 405);
+
+    assert_piece(&player.get("/local/7", "bytes=100-199").await, &content, 100, 199);
+    let head = player.ask("HEAD", &format!("{}/local/7", player.prefix), "").await;
+    assert_eq!((head.status, &head.headers["content-length"]), (200, &content.len().to_string()));
+    let prefix = player.prefix.clone();
+    let wrong = format!("/m/{}{stream}", "0".repeat(64));
+    let refused = [
+        wrong,
+        format!("/m{stream}"),
+        format!("{}{stream}", &prefix[..prefix.len() - 1]),
+        stream.clone(),
+        "/".into(),
+        prefix.clone(),
+        format!("{prefix}/local/../7"),
+        format!("{prefix}/api/v1/devices/me"),
+        format!("{prefix}/api/v1/files/../devices/me"),
+        format!("{prefix}{stream}?x=1"),
+        format!("{prefix}{stream}/.."),
+    ];
+    // A file that was not picked, and one that is no video.
+    for id in ["9", "8"] {
+        assert_eq!(player.get(&format!("/local/{id}"), "bytes=0-1").await.status, 404, "{id}");
+        assert_eq!(player.ask("HEAD", &format!("{prefix}/local/{id}"), "").await.status, 404, "{id}");
+    }
+    for address in refused {
+        for method in ["GET", "HEAD", "OPTIONS", "POST"] {
+            assert_eq!(player.ask(method, &address, "").await.status, 404, "{method} {address}");
+        }
+    }
+
+    // Two requests at once are answered in their order.
+    let both = format!("GET {address} HTTP/1.1\r\nRange: bytes=1-1\r\n\r\nHEAD {address} HTTP/1.1\r\n\r\n");
+    player.stream.write_all(both.as_bytes()).await.unwrap();
+    assert_piece(&player.answer("GET").await, &content, 1, 1);
+    assert_eq!(player.answer("HEAD").await.status, 200);
+    let last = player.ask("GET", &address, "Range: bytes=2-3\r\nConnection: close\r\n").await;
+    assert_piece(&last, &content, 2, 3);
+    assert_eq!(last.headers["connection"], "close");
+    assert!(player.is_closed().await);
+
+    let mut player = Player::connect(&base).await;
+    let long = player.ask("GET", &address, &format!("X: {}\r\n", "x".repeat(20_000))).await;
+    assert_eq!(long.status, 431);
+    assert!(player.is_closed().await);
+    let mut player = Player::connect(&base).await;
+    player.stream.write_all(b"hello\r\n\r\n").await.unwrap();
+    assert_eq!(player.answer("GET").await.status, 400);
+
+    // A player that hangs up in the middle of a piece leaves the others alone.
+    for _ in 0..5 {
+        let mut player = Player::connect(&base).await;
+        let request = format!("GET {address} HTTP/1.1\r\n\r\n");
+        player.stream.write_all(request.as_bytes()).await.unwrap();
+        player.stream.read_u8().await.unwrap();
+    }
+    let mut player = Player::connect(&base).await;
+    assert_piece(&player.get(&stream, "bytes=0-3").await, &content, 0, 3);
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cached_videos_do_not_hide_the_state_of_the_connection() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.until_connected().await;
+    let (stream, _) = upload_video(&app, &backend, b"0123456789").await;
+    let media = |range: &'static str| app.engine.media(&stream, Some(range));
+    assert_eq!(media("bytes=0-1").await.unwrap().bytes, b"01");
+
+    backend.go_dark();
+    assert!(app.engine.request("GET", "/api/v1/bundles", None).await.is_err());
+    assert!(!app.is_online());
+    // Nothing was asked of the server, so this says nothing about it.
+    assert_eq!(media("bytes=2-3").await.unwrap().bytes, b"23");
+    assert!(!app.is_online());
+
+    backend.recover();
+    app.until("the connection", App::is_online).await;
+    backend.admin("revoke").await;
+    app.until("the revocation", |app| app.status() == "REVOKED").await;
+    assert_eq!(media("bytes=2-3").await.unwrap_err().status, 403);
 }

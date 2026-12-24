@@ -3917,13 +3917,14 @@
   margin-top: calc(10px * var(--inbox-scale));
 }
 
-/* 동영상 파일 카드: 사진 카드에 재생 배지와 재생 시간만 더한다. 배지는 아래 파일명 영역을 뺀 부분의 가운데에 둔다 */
+/* 동영상 파일 카드: 사진 카드에 재생 배지와 재생 시간만 더한다. 배지는 카드 정중앙, 파일명 영역 뒤에 둔다 */
 .file-block.photo.video { background: linear-gradient(160deg, #6f5f6b 0%, #2e232b 56%, #100b0f 100%); }
 .file-block.photo.video .name { word-break: break-all; }
 .video-play-badge {
   position: absolute;
   left: 50%;
-  top: 36%;
+  top: 50%;
+  z-index: 1;
   width: 38px;
   height: 38px;
   transform: translate(-50%, -50%);
@@ -3937,6 +3938,7 @@
   pointer-events: none;
 }
 .video-play-badge svg { fill: currentColor; transform: translateX(1px); }
+.file-block.marked-delete .video-play-badge { z-index: auto; }
 .video-duration-pill {
   position: absolute;
   top: 7px;
@@ -4074,13 +4076,17 @@
 .vid-chip.active { border-color: var(--gold-soft); background: linear-gradient(135deg, #dbaa47 0%, #9e6d17 100%); }
 
 /* 전체화면 제스처 표시와 화면 잠금 */
-.vid-ripple { position: absolute; top: 0; bottom: 0; width: 35%; display: flex; align-items: center; justify-content: center; gap: calc(8px * var(--vs)); background: rgba(255, 253, 248, 0.15); font-size: calc(17px * var(--vs)); font-weight: 800; line-height: 1; white-space: nowrap; animation: vidRipple 0.24s ease-out; }
-.vid-ripple svg { width: calc(22px * var(--vs)); height: calc(22px * var(--vs)); fill: currentColor; }
-.vid-ripple.left { left: 0; border-radius: 0 100% 100% 0 / 0 50% 50% 0; }
-.vid-ripple.right { right: 0; border-radius: 100% 0 0 100% / 50% 0 0 50%; }
+.vid-ripple { position: absolute; top: 50%; display: inline-flex; align-items: center; justify-content: center; gap: calc(7px * var(--vs)); padding: calc(11px * var(--vs)) calc(18px * var(--vs)) calc(11px * var(--vs)) calc(14px * var(--vs)); border: 1px solid rgba(206, 162, 78, 0.56); background: rgba(16, 11, 15, 0.78); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36); color: #fffdf8; font-size: calc(16px * var(--vs)); font-weight: 800; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vid-ripple svg { width: calc(20px * var(--vs)); height: calc(20px * var(--vs)); fill: currentColor; color: #eed082; }
+.vid-ripple.left { left: 0; transform: translateY(-50%); padding-left: max(calc(14px * var(--vs)), env(safe-area-inset-left)); padding-right: calc(18px * var(--vs)); border-left: none; border-radius: 0 999px 999px 0; animation: vidHandleLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.vid-ripple.right { right: 0; transform: translateY(-50%); padding-left: calc(18px * var(--vs)); padding-right: max(calc(14px * var(--vs)), env(safe-area-inset-right)); border-right: none; border-radius: 999px 0 0 999px; animation: vidHandleRight 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.vid-ripple.is-repeat { animation: none; }
+.vid-ripple.is-repeat span { animation: vidHandleBump 0.16s ease-out; }
 /* 세로 화면 미리보기에서는 10초 이동 글자를 장면 이동 카드 아래로 내린다 */
-.vid-player.port .g-seek .vid-ripple { padding-top: 300px; }
-@keyframes vidRipple { from { opacity: 0.2; } to { opacity: 1; } }
+.vid-player.port .g-seek .vid-ripple { top: calc(50% + 124px); }
+@keyframes vidHandleLeft { from { opacity: 0.2; transform: translate(-100%, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
+@keyframes vidHandleRight { from { opacity: 0.2; transform: translate(100%, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
+@keyframes vidHandleBump { from { transform: scale(1.12); } to { transform: scale(1); } }
 .vid-seek-card { position: absolute; left: 50%; top: 50%; width: calc(196px * var(--vs)); padding: calc(13px * var(--vs)) calc(18px * var(--vs)) calc(15px * var(--vs)); transform: translate(-50%, -50%); border-radius: calc(20px * var(--vs)); border: 1px solid rgba(206, 162, 78, 0.6); background: rgba(16, 11, 15, 0.8); display: flex; flex-direction: column; align-items: center; gap: calc(8px * var(--vs)); }
 .vid-seek-delta { font-size: calc(22px * var(--vs)); font-weight: 800; line-height: 1; color: #eed082; font-variant-numeric: tabular-nums; }
 .vid-level { position: absolute; top: 50%; width: calc(48px * var(--vs)); height: calc(186px * var(--vs)); padding: calc(14px * var(--vs)) 0 calc(13px * var(--vs)); transform: translateY(-50%); border-radius: 999px; border: 1px solid rgba(206, 162, 78, 0.5); background: rgba(16, 11, 15, 0.76); display: flex; flex-direction: column; align-items: center; gap: calc(9px * var(--vs)); }

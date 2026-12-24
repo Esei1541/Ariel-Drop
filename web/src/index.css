@@ -887,6 +887,12 @@ ul.file-rail {
   user-select: none;
 }
 
+.lightbox-overlay:has(.video-inline-stage, .vid-player) {
+  background: rgba(16, 11, 15, 0.96);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .lightbox-overlay .lightbox-top {
   padding-top: calc(env(safe-area-inset-top) + 6px);
 }

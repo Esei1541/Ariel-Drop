@@ -383,8 +383,7 @@ private val VideoCardSurface = cssLinearGradient(
 private fun BoxScope.VideoMarks(file: RailFile) {
     Box(
         modifier = Modifier
-            .align(Alignment.TopCenter)
-            .padding(top = 30.dp)
+            .align(Alignment.Center)
             .size(38.dp)
             .background(LightboxInk.copy(alpha = 0.62f), CircleShape)
             .border(1.5.dp, ArielColors.GoldLine, CircleShape)

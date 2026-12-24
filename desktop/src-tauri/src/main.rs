@@ -12,7 +12,7 @@ mod window;
 
 use std::sync::Arc;
 
-use ariel_core::{Engine, EngineConfig};
+use ariel_core::{start_media_proxy, Engine, EngineConfig};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_notification::NotificationExt;
 
@@ -57,6 +57,14 @@ fn main() {
             let updated = std::fs::remove_file(config.data_dir.join(commands::UPDATED_MARK)).is_ok();
             let engine = Engine::new(config, Box::new(host::Host(app.handle().clone())))?;
             app.manage(Arc::clone(&engine));
+            let files = app.handle().clone();
+            let picked = Box::new(move |id: &str| files.state::<commands::PickedFiles>().get(id));
+            let proxy = tauri::async_runtime::block_on(start_media_proxy(Arc::clone(&engine), picked));
+            // Without it videos still play through `ariel://`.
+            match proxy {
+                Ok(base) => _ = app.manage(commands::MediaProxyBase(base)),
+                Err(error) => eprintln!("could not start the media proxy: {error}"),
+            }
             tray::create(app.handle())?;
             window::create(app.handle())?;
             if updated || !std::env::args().any(|arg| arg == HIDDEN_ARG) {

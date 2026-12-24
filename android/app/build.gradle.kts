@@ -69,9 +69,9 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 22
+val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 23
 val configuredVersionName = providers.gradleProperty("arielVersionName").orNull
-    ?.takeIf { it.isNotBlank() } ?: "1.12.0"
+    ?.takeIf { it.isNotBlank() } ?: "1.13.0"
 
 android {
     namespace = "com.arieldrop.app"

@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     client::{disk_error, Api, OnProgress, Session, UploadFile},
     identity::DeviceKey,
-    media::MediaResponse,
+    media::{MediaInfo, MediaResponse},
+    media_cache::{MediaCache, Source},
     names,
     receive::{self, Ledger, Receipts, Transfer},
     server_url,
@@ -180,6 +181,7 @@ pub struct Engine {
     key: Arc<DeviceKey>,
     host: Box<dyn EngineHost>,
     inner: Mutex<Inner>,
+    media_cache: MediaCache,
     /// Wakes the background loop: the server, the registration or the settings changed.
     wake: Notify,
     /// Ends the current event stream so that the loop looks at the new registration.
@@ -222,6 +224,7 @@ impl Engine {
                 jobs: BTreeMap::new(),
                 downloads: Vec::new(),
             }),
+            media_cache: MediaCache::new(),
             wake: Notify::new(),
             disconnect: Notify::new(),
             offline_wake: Notify::new(),
@@ -610,11 +613,35 @@ impl Engine {
     }
 
     /// Like [`Self::image`], for pictures and players: answers a `Range` and hands out large videos in
-    /// pieces.
+    /// pieces. Videos come from the cache where it has them.
     pub async fn media(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        match self.media_source(path)? {
+            Some((remote, server)) => self.media_cache.media(&remote, &server, path, range).await,
+            None => self.fetch_media(path, range).await,
+        }
+    }
+
+    /// What a `HEAD` request for [`Self::media`] asks for.
+    pub async fn media_info(&self, path: &str) -> Result<MediaInfo> {
+        match self.media_source(path)? {
+            Some((remote, server)) => self.media_cache.info(&remote, &server, path).await,
+            None => Ok(MediaInfo::of(&self.fetch_media(path, None).await?)),
+        }
+    }
+
+    /// Where the cache gets a file from, and on which server that is. None when this computer may not see
+    /// files at the moment, which is for the server to say.
+    fn media_source(&self, path: &str) -> Result<Option<(Remote, String)>> {
         if !is_media_path(path) {
             return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
         }
+        if self.status() != Some(DeviceStatus::Approved) {
+            return Ok(None);
+        }
+        Ok(self.this.upgrade().map(|engine| (Remote(engine), self.lock().saved.server_url.clone())))
+    }
+
+    async fn fetch_media(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
         self.call(|s| async move { s.media(path, range).await }).await
     }
 
@@ -1391,6 +1418,16 @@ fn finish(inner: &mut Inner, transfer_id: &str) {
     inner.finished.insert(transfer_id.to_owned());
 }
 
+/// Lets the media cache ask the server, so that only real answers move the shown connection state.
+#[derive(Clone)]
+struct Remote(Arc<Engine>);
+
+impl Source for Remote {
+    async fn fetch(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        self.0.fetch_media(path, range).await
+    }
+}
+
 /// Drops what belongs to the server connection that just ended.
 fn forget_session(inner: &mut Inner) {
     inner.pending.clear();
@@ -1407,7 +1444,7 @@ fn forget_session(inner: &mut Inner) {
 }
 
 /// An id or a fixed word of an API address.
-fn is_plain(part: &str) -> bool {
+pub(crate) fn is_plain(part: &str) -> bool {
     !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
@@ -1418,9 +1455,10 @@ fn is_segment_name(name: &str) -> bool {
         .is_some_and(|number| (4..=6).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether a page may load this through `ariel://`: the pictures, the content and the video streams of
-/// a file. Every part is matched as a whole, so nothing can lead elsewhere, and no query is accepted.
-fn is_media_path(path: &str) -> bool {
+/// Whether a page may load this through `ariel://` or the local proxy: the pictures, the content and the
+/// video streams of a file. Every part is matched as a whole, so nothing can lead elsewhere, and no query
+/// is accepted.
+pub(crate) fn is_media_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/api/v1/") else { return false };
     let parts: Vec<&str> = rest.split('/').collect();
     let file = match parts.as_slice() {

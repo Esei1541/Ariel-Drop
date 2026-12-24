@@ -824,6 +824,56 @@ describe('video in full screen', () => {
     expect(hud()).toBe(false);
   });
 
+  it('keeps the skip handle in place while taps go on, and slides a new one in after a turn', async () => {
+    await openLightbox();
+    await loaded();
+    video().currentTime = 100;
+    const layer = await openFull();
+    vi.useFakeTimers();
+
+    tap(layer, 100);
+    expect(screen.queryByTestId('video-ripple-left')).toBeNull();
+    tap(layer, 100);
+    const left = screen.getByTestId('video-ripple-left');
+    const firstText = left.querySelector('span');
+    expect(left).toHaveClass('vid-ripple', 'left');
+    expect(left).not.toHaveClass('is-repeat');
+    expect(left).toHaveTextContent('-10초');
+
+    tap(layer, 100);
+    expect(screen.getByTestId('video-ripple-left')).toBe(left);
+    expect(left).toHaveClass('is-repeat');
+    expect(left).toHaveTextContent('-20초');
+    // Only a new element plays the bounce of the number again.
+    const secondText = left.querySelector('span');
+    expect(secondText).not.toBe(firstText);
+    tap(layer, 100);
+    expect(screen.getByTestId('video-ripple-left')).toBe(left);
+    expect(left).toHaveClass('is-repeat');
+    expect(left).toHaveTextContent('-30초');
+    expect(left.querySelector('span')).not.toBe(secondText);
+    expect(video().currentTime).toBe(70);
+
+    tap(layer, 900);
+    tap(layer, 900);
+    expect(screen.queryByTestId('video-ripple-left')).toBeNull();
+    const right = screen.getByTestId('video-ripple-right');
+    expect(right).toHaveClass('vid-ripple', 'right');
+    expect(right).not.toHaveClass('is-repeat');
+    expect(right).toHaveTextContent('+10초');
+    tap(layer, 900);
+    expect(screen.getByTestId('video-ripple-right')).toBe(right);
+    expect(right).toHaveClass('is-repeat');
+    expect(right).toHaveTextContent('+20초');
+
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(screen.queryByTestId('video-ripple-right')).toBeNull();
+    tap(layer, 900);
+    tap(layer, 900);
+    expect(screen.getByTestId('video-ripple-right')).not.toHaveClass('is-repeat');
+    expect(screen.getByTestId('video-ripple-right')).toHaveTextContent('+10초');
+  });
+
   it('leaves only the unlock button while locked, and changes speed and fit', async () => {
     const { onClose } = await openLightbox();
     await loaded();

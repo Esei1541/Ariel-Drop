@@ -2,6 +2,13 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DirectTransferDto } from '../types/api';
 
+declare global {
+  interface Window {
+    /** Address of the local media proxy with its secret. The app sets it before the page loads. */
+    __ARIEL_MEDIA_BASE__?: string;
+  }
+}
+
 /** Whether these screens run inside the desktop app instead of a browser. */
 export const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -52,6 +59,8 @@ export interface DesktopState {
   receiving: { transferId: string; moved: number; total: number } | null;
   update: DesktopUpdate;
   downloads: DesktopDownload[];
+  /** Address of the local media proxy, unless it could not start. */
+  mediaProxyUrl?: string;
 }
 
 /** What a failed command rejects with. `status` is 0 when no server answered. */
@@ -94,27 +103,49 @@ export function imageSrc(url: string): string {
   return isDesktop && url.startsWith('/api/') ? convertFileSrc(url.slice(1), 'ariel') : url;
 }
 
+/**
+ * Address that goes before `/api/...` to stream through the local HTTP proxy of the app, or null
+ * without one. WKWebView asks `ariel://` for videos in thousands of tiny pieces.
+ */
+export function mediaProxyBase(): string | null {
+  return (isDesktop && window.__ARIEL_MEDIA_BASE__) || null;
+}
+
 /** Address a `<video>` can load. The app signs these requests as it does for pictures. */
-export const mediaSrc = imageSrc;
+export function mediaSrc(url: string): string {
+  const base = mediaProxyBase();
+  return base && url.startsWith('/api/') ? `${base}${url}` : imageSrc(url);
+}
 
 /**
- * Address of an HLS playlist. The slashes stay as they are, unlike in `mediaSrc`, because the
+ * Address of an HLS playlist. The slashes stay as they are, unlike in `imageSrc`, because the
  * segments are found relative to it.
  */
 export function playlistSrc(url: string): string {
-  return isDesktop && url.startsWith('/api/') ? `${convertFileSrc('', 'ariel')}${url.slice(1)}` : url;
+  if (!isDesktop || !url.startsWith('/api/')) return url;
+  const base = mediaProxyBase();
+  return base ? `${base}${url}` : `${convertFileSrc('', 'ariel')}${url.slice(1)}`;
 }
 
-/** `mediaSrc` form of an address resolved against `playlistSrc`, or null for any other address. */
+/**
+ * Form that `ariel://` answers to of an address resolved against `playlistSrc`, or null for any
+ * other address. Those of the local proxy work as they are.
+ */
 export function playlistMediaSrc(address: string): string | null {
   const base = isDesktop ? convertFileSrc('', 'ariel') : '';
   return base && address.startsWith(`${base}api/`)
-    ? mediaSrc(`/${address.slice(base.length)}`)
+    ? imageSrc(`/${address.slice(base.length)}`)
     : null;
 }
 
 export function localImageSrc(file: DesktopFile): string {
   return convertFileSrc(`local/${file.desktopId}`, 'ariel');
+}
+
+/** Address a `<video>` can load for a picked file. */
+export function localVideoSrc(file: DesktopFile): string {
+  const base = mediaProxyBase();
+  return base ? `${base}/local/${encodeURIComponent(file.desktopId)}` : localImageSrc(file);
 }
 
 /** Calls `handler` for an event of the app until the returned function runs. */

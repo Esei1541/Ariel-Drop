@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { desktop, isDesktopFile, localImageSrc, type DesktopFile } from '../desktop/bridge';
+import {
+  desktop,
+  isDesktopFile,
+  localImageSrc,
+  localVideoSrc,
+  type DesktopFile,
+} from '../desktop/bridge';
 import type { FileDto } from '../types/api';
 import { canBrowserRenderImageDirectly, isVideoMimeType } from '../utils/format';
 
@@ -184,7 +190,8 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
       let url: string | null = null;
       if (isDesktopFile(file)) {
         desktopFilesRef.current.add(file);
-        if (isImage || isVideo) url = localImageSrc(file);
+        if (isVideo) url = localVideoSrc(file);
+        else if (isImage) url = localImageSrc(file);
       } else if ((isImage || isVideo) && typeof URL.createObjectURL === 'function') {
         url = URL.createObjectURL(file);
         objectUrlsRef.current.add(url);

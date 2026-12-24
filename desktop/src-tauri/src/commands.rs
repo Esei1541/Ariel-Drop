@@ -24,6 +24,9 @@ use crate::{
 /// Left behind by an update so that the new version opens its window.
 pub const UPDATED_MARK: &str = "updated";
 
+/// Where the local media proxy listens, with its secret. Not managed when it could not start.
+pub struct MediaProxyBase(pub String);
+
 type App<'a> = State<'a, Arc<Engine>>;
 
 /// Files the user picked, dropped or pasted. Pages only learn an id, a name and a size, never a path,
@@ -100,6 +103,9 @@ fn register_ephemeral_file(app: &AppHandle, mut file: UploadFile) -> PickedFile 
 pub fn state(app: &AppHandle) -> Value {
     let mut state = app.try_state::<Arc<Engine>>().map_or(Value::Null, |engine| engine.snapshot());
     state["launchAtStartup"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    if let Some(proxy) = app.try_state::<MediaProxyBase>() {
+        state["mediaProxyUrl"] = json!(proxy.inner().0);
+    }
     state
 }
 

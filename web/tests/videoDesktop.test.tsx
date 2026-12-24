@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DraftFileList } from '../src/components/DraftFileList';
 import { useDraftFiles } from '../src/hooks/useDraftFiles';
@@ -42,7 +42,16 @@ vi.mock('hls.js', () => ({
 
 import { LightboxModal } from '../src/components/LightboxModal';
 import { VideoSettingsContext } from '../src/components/VideoControls';
-import type { DesktopState } from '../src/desktop/bridge';
+import {
+  imageSrc,
+  localImageSrc,
+  localVideoSrc,
+  mediaProxyBase,
+  mediaSrc,
+  playlistMediaSrc,
+  playlistSrc,
+  type DesktopState,
+} from '../src/desktop/bridge';
 import { ReceivePanel } from '../src/desktop/ReceivePanel';
 import { SettingsPanel } from '../src/desktop/SettingsPanel';
 import type { FileDto } from '../src/types/api';
@@ -127,6 +136,7 @@ afterEach(() => {
   // Closes the players while the media calls are still replaced.
   cleanup();
   vi.restoreAllMocks();
+  delete window.__ARIEL_MEDIA_BASE__;
 });
 
 describe('video in the desktop app', () => {
@@ -252,5 +262,76 @@ describe('video in the desktop app', () => {
     expect(screen.getByTestId('upload-file-block-1')).toHaveClass('photo', 'video');
     expect(screen.getByTestId('upload-video-badge-1')).toHaveClass('video-play-badge');
     expect(screen.getByTestId('upload-video-duration-1')).toHaveTextContent('01:05');
+  });
+});
+
+describe('video over the local proxy of the desktop app', () => {
+  const BASE = `http://127.0.0.1:49152/m/${'0a'.repeat(32)}`;
+  const picked = (desktopId: string, name: string, type: string) => ({
+    desktopId,
+    name,
+    type,
+    size: 1024,
+    lastModified: 1,
+  });
+
+  beforeEach(() => {
+    window.__ARIEL_MEDIA_BASE__ = BASE;
+  });
+
+  it('sends only videos of the server and picked files there', () => {
+    const clip = picked('a/1', 'a.mp4', 'video/mp4');
+    expect(mediaProxyBase()).toBe(BASE);
+    expect(mediaSrc(VIDEO.videoStreamUrl)).toBe(`${BASE}${VIDEO.videoStreamUrl}`);
+    expect(playlistSrc(PLAYLIST)).toBe(`${BASE}${PLAYLIST}`);
+    expect(localVideoSrc(clip)).toBe(`${BASE}/local/a%2F1`);
+    for (const other of ['blob:x', `${BASE}/local/1`]) {
+      expect(mediaSrc(other)).toBe(other);
+      expect(playlistSrc(other)).toBe(other);
+    }
+    expect(imageSrc(VIDEO.thumbnailUrl)).toMatch(/^ariel:/);
+    expect(localImageSrc(clip)).toMatch(/^ariel:/);
+
+    delete window.__ARIEL_MEDIA_BASE__;
+    expect(mediaProxyBase()).toBeNull();
+    expect(mediaSrc(VIDEO.videoStreamUrl)).toBe(imageSrc(VIDEO.videoStreamUrl));
+    expect(playlistSrc(PLAYLIST)).toBe(`ariel://localhost${PLAYLIST}`);
+    expect(localVideoSrc(clip)).toBe(localImageSrc(clip));
+  });
+
+  it('plays the original from the proxy', async () => {
+    render(<LightboxModal files={[VIDEO]} initialIndex={0} onClose={vi.fn()} readOnly />);
+    await act(async () => {});
+    expect(screen.getByTestId('lightbox-video')).toHaveAttribute(
+      'src',
+      `${BASE}${VIDEO.videoStreamUrl}`,
+    );
+  });
+
+  it('lets hls.js load a stream and its segments from the proxy without a detour', async () => {
+    setDefaultQuality('desktop', '720p');
+    render(<LightboxModal files={[VIDEO]} initialIndex={0} onClose={vi.fn()} readOnly />);
+    await vi.waitFor(() => expect(hls.created[0]?.url).toBe(`${BASE}${PLAYLIST}`));
+
+    const segment = new URL('seg_0000.ts', hls.created[0]!.url).href;
+    expect(segment).toBe(`${BASE}${PLAYLIST.replace('index.m3u8', 'seg_0000.ts')}`);
+    expect(playlistMediaSrc(segment)).toBeNull();
+    const xhr = { open: vi.fn() } as unknown as XMLHttpRequest;
+    (hls.created[0]!.config.xhrSetup as (xhr: XMLHttpRequest, url: string) => void)(xhr, segment);
+    expect(xhr.open).not.toHaveBeenCalled();
+    expect(xhr.responseURL).toBeUndefined();
+  });
+
+  it('previews a picked video from the proxy and a picture through the app', () => {
+    const { result } = renderHook(() => useDraftFiles());
+    act(() => {
+      result.current.add([
+        picked('1', 'a.mp4', 'video/mp4'),
+        picked('2', 'b.png', 'image/png'),
+      ]);
+    });
+    const [video, image] = result.current.items;
+    expect(video?.videoUrl).toBe(`${BASE}/local/1`);
+    expect(image?.previewUrl).toBe(`ariel://localhost/${encodeURIComponent('local/2')}`);
   });
 });

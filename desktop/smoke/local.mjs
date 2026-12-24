@@ -134,6 +134,8 @@ function startApp() {
 async function startProxy(upstreamUrl) {
   const { hostname, port } = new URL(upstreamUrl);
   const sockets = new Set();
+  /** Path and range of every request that reached the backend through here. */
+  const requests = [];
   let blocked = false;
   const server = net.createServer((client) => {
     if (blocked) {
@@ -149,6 +151,13 @@ async function startProxy(upstreamUrl) {
       client.destroy();
       upstream.destroy();
     };
+    // The app writes the head of a request in one go.
+    client.on('data', (data) => {
+      const [, target] = /^[A-Z]+ (\S+) HTTP\/1\.1\r\n/.exec(data.subarray(0, 2048).toString('latin1')) ?? [];
+      if (!target) return;
+      const [head] = data.toString('latin1').split('\r\n\r\n', 1);
+      requests.push({ path: target, range: /^range: (.+)$/im.exec(head)?.[1].trim() ?? null });
+    });
     client.on('error', drop);
     upstream.on('error', drop);
     client.on('close', drop);
@@ -160,6 +169,8 @@ async function startProxy(upstreamUrl) {
   const addr = server.address();
   return {
     url: `http://127.0.0.1:${addr.port}`,
+    /** Ranges the backend was asked for of one path. */
+    rangesOf: (path) => requests.filter((request) => request.path === path).map(({ range }) => range),
     cut() {
       blocked = true;
       for (const s of [...sockets]) s.destroy();
@@ -551,15 +562,16 @@ await step('stream a video through the app', async () => {
   await command('smoke_drop', { paths: [clip] });
   const [file] = await uploadPasted('영상');
 
-  /** Asks `ariel://` as a player does, from the page. */
-  const fetchIn = (address, range) =>
-    inPage(`const response = await fetch(${address}, { headers: ${JSON.stringify(range ? { Range: range } : {})} });
+  /** Asks as a player does, from the page. */
+  const fetchIn = (address, range, method = 'GET') =>
+    inPage(`const response = await fetch(${address}, ${JSON.stringify({ method, cache: 'no-store', headers: range ? { Range: range } : {} })});
       const bytes = await response.arrayBuffer();
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       return {
         status: response.status,
         type: response.headers.get('content-type'),
         range: response.headers.get('content-range'),
+        length: response.headers.get('content-length'),
         size: bytes.byteLength,
         first: new Uint8Array(bytes)[0],
         sha256: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join(''),
@@ -577,14 +589,60 @@ await step('stream a video through the app', async () => {
 
   const manifest = await command('request', { method: 'GET', path: `${file.videoManifestUrl}?prefer=360p` });
   assert.deepEqual(manifest.qualities.map(({ id }) => id), ['original', '360p']);
+  const playlistUrl = manifest.qualities[1].url;
+
+  // The local proxy, which the page knows from its first moment on.
+  const base = await inPage('return window.__ARIEL_MEDIA_BASE__');
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+\/m\/[0-9a-f]{64}$/);
+  assert.equal((await state()).mediaProxyUrl, base);
+  const proxied = (url) => JSON.stringify(`${base}${url}`);
+  const http = proxied(file.videoStreamUrl);
+  const asked = () => proxy.rangesOf(file.videoStreamUrl);
+  assert.deepEqual(asked(), []);
+  // Many at once share a request, and later ones need none.
+  const together = await inPage(`const answers = await Promise.all(Array.from({ length: 6 }, () =>
+      fetch(${http}, { cache: 'no-store', headers: { Range: 'bytes=0-1' } })));
+    return answers.map((answer) => answer.status);`);
+  assert.deepEqual(together, Array(6).fill(206));
+  for (let again = 0; again < 5; again += 1) assertPiece(await fetchIn(http, 'bytes=0-1'), 0, 1);
+  assertPiece(await fetchIn(http), 0, chunk - 1);
+  assertPiece(await fetchIn(http, 'bytes=0-'), 0, chunk - 1);
+  assertPiece(await fetchIn(http, `bytes=${chunk}-`), chunk, size - 1);
+  assertPiece(await fetchIn(http, `bytes=${chunk - 10}-${chunk + 9}`), chunk - 10, chunk + 9);
+  assertPiece(await fetchIn(http, 'bytes=-100'), size - 100, size - 1);
+  const past = await fetchIn(http, `bytes=${size}-`);
+  assert.deepEqual([past.status, past.range, past.size], [416, `bytes */${size}`, 0]);
+  const head = await fetchIn(http, null, 'HEAD');
+  assert.deepEqual([head.status, head.type, head.length, head.size], [200, 'video/mp4', String(size), 0]);
+  const blocks = [`bytes=0-${chunk - 1}`, `bytes=${chunk}-${2 * chunk - 1}`];
+  assert.deepEqual(asked(), blocks);
+
+  // A playlist grows while the server encodes, so each look at it has to reach the server.
+  for (let look = 1; look <= 2; look += 1) {
+    const list = await fetchIn(proxied(playlistUrl));
+    assert.equal(list.status, 200);
+    assert.match(list.text, /^#EXTM3U[\s\S]*seg_0000\.ts/);
+    assert.equal(proxy.rangesOf(playlistUrl).length, look);
+  }
+  const relative = JSON.stringify(new URL('seg_0000.ts', `${base}${playlistUrl}`).href);
+  const part = await fetchIn(relative);
+  assert.deepEqual([part.status, part.type, part.first], [200, 'video/mp2t', 0x47]);
+
+  const wrong = base.replace(/[0-9a-f]{64}$/, '0'.repeat(64));
+  assert.equal((await fetch(`${wrong}${file.videoStreamUrl}`)).status, 404);
+  assert.equal((await fetch(`${new URL(base).origin}${file.videoStreamUrl}`)).status, 404);
+  assert.equal((await fetchIn(proxied('/api/v1/devices/me'))).status, 404);
+  assert.equal((await fetch(`${base}${file.videoStreamUrl}`, { method: 'POST' })).status, 405);
+
+  // `ariel://` still answers, from the same blocks.
   const stream = src(file.videoStreamUrl);
   assertPiece(await fetchIn(stream), 0, chunk - 1);
   assertPiece(await fetchIn(stream, 'bytes=0-'), 0, chunk - 1);
   assertPiece(await fetchIn(stream, `bytes=${chunk}-`), chunk, size - 1);
   const beyond = await fetchIn(stream, `bytes=${size}-`);
   assert.deepEqual([beyond.status, beyond.range, beyond.size], [416, `bytes */${size}`, 0]);
+  assert.deepEqual(asked(), blocks);
 
-  const playlistUrl = manifest.qualities[1].url;
   const playlist = await fetchIn(playlistSrc(playlistUrl));
   assert.equal(playlist.status, 200);
   assert.match(playlist.text, /^#EXTM3U[\s\S]*seg_0000\.ts/);
@@ -598,7 +656,12 @@ await step('stream a video through the app', async () => {
   const local = `window.__TAURI_INTERNALS__.convertFileSrc('local/${picked.id}', 'ariel')`;
   assertPiece(await fetchIn(local), 0, chunk - 1);
   assertPiece(await fetchIn(local, 'bytes=100-199'), 100, 199);
+  const localHttp = proxied(`/local/${picked.id}`);
+  assertPiece(await fetchIn(localHttp), 0, chunk - 1);
+  assertPiece(await fetchIn(localHttp, 'bytes=100-199'), 100, 199);
+  assertPiece(await fetchIn(localHttp, `bytes=${chunk}-`), chunk, size - 1);
   await command('forget_files', { ids: [picked.id] });
+  assert.equal((await fetchIn(localHttp)).status, 404);
 
   await home();
   await click('[data-testid=pc-nav-settings]');
