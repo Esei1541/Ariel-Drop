@@ -1,5 +1,6 @@
 import type { KeyboardEvent } from 'react';
 import { PORTRAIT_ASSETS, STANDING_ASSETS } from '../assets/ariel';
+import { Icon } from './Icon';
 import type { CharacterStageProps } from './panelTypes';
 
 function tapProps(onTap: () => void) {
@@ -64,7 +65,11 @@ export function PcCharacterStage({ dialogue, onTapCharacter }: CharacterStagePro
   );
 }
 
-export function MobileLobbyCharacter({ dialogue, onTapCharacter }: CharacterStageProps) {
+export function MobileLobbyCharacter({
+  dialogue,
+  onTapCharacter,
+  onOpenSettings,
+}: CharacterStageProps & { onOpenSettings: () => void }) {
   return (
     <div className="mobile-lobby-stage">
       <div className="ariel-standing-anchor mobile-anchor">
@@ -89,6 +94,21 @@ export function MobileLobbyCharacter({ dialogue, onTapCharacter }: CharacterStag
             data-expr={dialogue.expr}
             draggable={false}
           />
+        </button>
+      </div>
+      <div className="lobby-side-actions">
+        <button
+          type="button"
+          className="side-action-btn"
+          data-testid="mobile-nav-settings"
+          onClick={onOpenSettings}
+        >
+          <span className="side-action-circle">
+            <span className="side-action-icon-wrap">
+              <Icon name="settings" size={20} />
+            </span>
+          </span>
+          <span className="side-action-label">설정</span>
         </button>
       </div>
     </div>

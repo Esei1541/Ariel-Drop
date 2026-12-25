@@ -1,7 +1,5 @@
 package com.arieldrop.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +33,7 @@ import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ClearFilesLink
 import com.arieldrop.app.ui.components.DashedBox
+import com.arieldrop.app.ui.components.EvictionDialog
 import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
 import com.arieldrop.app.ui.components.FileRail
@@ -92,8 +90,8 @@ fun UploadScreen(
     }
 
     val knownTotalBytes = state.selectedUploadBytes
-    val maxBytes = state.storage?.maxBytes ?: 0L
-    val exceedsMax = !state.isBookmarkStorageFull && maxBytes > 0L && knownTotalBytes > maxBytes
+    val maxBytes = state.uploadStorage?.maxBytes ?: 0L
+    val exceedsMax = state.uploadExceedsMaxStorage
 
     InnerScreen(
         title = "업로드",
@@ -101,6 +99,7 @@ fun UploadScreen(
         state = if (exceedsMax || state.isBlockedByBookmarks) state.copy(errorMessage = null) else state,
         onIntent = onIntent,
         modifier = modifier.tagSuggestionScreen(tagAnchor),
+        besideTitle = { StorageBesideTitle(state, onIntent) },
         bottomBar = { UploadActionBar(state, onIntent) },
     ) { bodyModifier ->
         val scrollState = rememberScrollState()
@@ -193,7 +192,7 @@ fun UploadScreen(
                             } else {
                                 "북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다"
                             },
-                            trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
+                            trailing = "북마크 ${formatBytes(state.uploadStorage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
                             modifier = Modifier.testTag("upload_bookmark_banner"),
                         )
                     }
@@ -233,6 +232,16 @@ fun UploadScreen(
                 onIntent(ArielIntent.PickMedia)
             },
             bottomInset = LocalSafeInsets.current.asPaddingValues().calculateBottomPadding(),
+        )
+    }
+
+    state.uploadEviction?.takeIf { !state.isUploading && !state.isBlockedByBookmarks }?.let {
+        EvictionDialog(
+            action = "업로드",
+            eviction = it,
+            onConfirm = { onIntent(ArielIntent.ConfirmUploadEviction) },
+            onDismiss = { onIntent(ArielIntent.CancelUploadEviction) },
+            tag = "upload_eviction",
         )
     }
 
@@ -332,33 +341,45 @@ internal fun LabeledField(
     max: Int,
     countTag: String,
     field: @Composable () -> Unit,
+) = NotedField(label, note = "$count / $max", noteTag = countTag, field = field)
+
+/** Field between its label and a line of small print. */
+@Composable
+internal fun NotedField(
+    label: String,
+    note: String,
+    noteTag: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    field: @Composable () -> Unit,
 ) {
-    Column {
+    Column(modifier) {
         FieldLabel(label)
         field()
         ArielText(
-            text = "$count / $max",
+            text = note,
             size = 11.5f,
-            color = ArielColors.InkMuted,
+            weight = if (isError) FontWeight.Bold else FontWeight.Normal,
+            color = if (isError) ArielColors.Rose else ArielColors.InkMuted,
             align = TextAlign.End,
             tabular = true,
             modifier = Modifier
                 .padding(top = 4.dp)
                 .fillMaxWidth()
-                .testTag(countTag),
+                .testTag(noteTag),
         )
     }
 }
 
-/** Upload button, running progress, or the automatic deletion notice, right above the dock. */
+/** Upload button or running progress, right above the dock. */
 @Composable
 private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
     val bar = Modifier
         .testTag("upload_bottom_action_bar")
         .fillMaxWidth()
         .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
-    when {
-        state.isUploading -> Row(
+    if (state.isUploading) {
+        Row(
             modifier = bar,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -381,43 +402,8 @@ private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
                 modifier = Modifier.testTag("upload_cancel_button"),
             )
         }
-        state.confirmingFifoUpload && !state.isBlockedByBookmarks -> {
-            val shape = RoundedCornerShape(12.dp)
-            Column(
-                modifier = bar
-                    .testTag("upload_fifo_confirm")
-                    .background(ArielColors.NoteSurface, shape)
-                    .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.42f), shape)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ArielText(
-                    text = "용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다.",
-                    size = 12.5f,
-                    weight = FontWeight.SemiBold,
-                    color = ArielColors.GoldDeep,
-                    lineHeight = 18.75f,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ArielButton(
-                        text = "취소",
-                        onClick = { onIntent(ArielIntent.CancelFifoUpload) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("upload_fifo_cancel_button"),
-                    )
-                    ArielButton(
-                        text = "확인 후 업로드",
-                        onClick = { onIntent(ArielIntent.ConfirmFifoUpload) },
-                        style = ArielButtonStyle.ROYAL,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("upload_fifo_confirm_button"),
-                    )
-                }
-            }
-        }
-        else -> Column(bar) {
+    } else {
+        Column(bar) {
             ArielButton(
                 text = "업로드",
                 onClick = { onIntent(ArielIntent.SubmitUpload) },

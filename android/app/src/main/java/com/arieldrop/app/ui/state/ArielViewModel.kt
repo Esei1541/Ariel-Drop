@@ -33,16 +33,23 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferStatus
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
+import com.arieldrop.app.core.model.StorageDto
+import com.arieldrop.app.core.model.StorageListResponse
+import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VideoManifestDto
+import com.arieldrop.app.core.model.formatWithKoreanRo
 import java.io.File
+import com.arieldrop.app.core.network.STORAGE_NOT_FOUND
+import com.arieldrop.app.core.network.apiErrorMessage
 import com.arieldrop.app.core.network.bundleEditErrorMessage
-import com.arieldrop.app.core.network.tagAndBookmarkErrorMessage
+import com.arieldrop.app.core.network.requiredEviction
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import com.arieldrop.app.core.video.VideoNetworkType
 import kotlinx.coroutines.CancellationException
@@ -115,6 +122,9 @@ class ArielViewModel(
     private val bookmarkMutex = Mutex()
     private var pollJob: Job? = null
     private var loadJob: Job? = null
+    private var seenJob: Job? = null
+    private var evictionJob: Job? = null
+    private var storageChangeJob: Job? = null
     private var uploadJob: Job? = null
     private var editSaveJob: Job? = null
     private var updateCheckJob: Job? = null
@@ -170,6 +180,7 @@ class ArielViewModel(
                 deviceStatus = registration?.status ?: DeviceStatus.UNREGISTERED,
                 deviceId = registration?.deviceId,
                 fingerprint = registration?.fingerprint,
+                selectedStorageId = preferencesStore.getSelectedStorageId(serverUrl),
                 appUpdate = AppUpdateUiState(
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
@@ -256,28 +267,8 @@ class ArielViewModel(
             }
             is ArielIntent.FilesPicked -> onFilesPicked(intent.files)
             is ArielIntent.OnSharedFilesReceived -> onSharedFilesReceived(intent.files)
-            is ArielIntent.RemoveFile -> _state.update { current ->
-                if (current.isUploading) {
-                    current
-                } else {
-                    current.copy(
-                        uploadFiles = current.uploadFiles.filterNot { it.uriString == intent.uriString },
-                        confirmingFifoUpload = false,
-                        errorMessage = null,
-                    )
-                }
-            }
-            ArielIntent.ClearUploadFiles -> _state.update { current ->
-                if (current.isUploading) {
-                    current
-                } else {
-                    current.copy(
-                        uploadFiles = emptyList(),
-                        confirmingFifoUpload = false,
-                        errorMessage = null,
-                    )
-                }
-            }
+            is ArielIntent.RemoveFile -> removeUploadFiles { it.uriString == intent.uriString }
+            ArielIntent.ClearUploadFiles -> removeUploadFiles { true }
             is ArielIntent.TitleChanged -> _state.update {
                 it.copy(titleInput = limitTrimmed(intent.value, TITLE_MAX_LENGTH))
             }
@@ -305,9 +296,11 @@ class ArielViewModel(
                     current.copy(uploadTags = current.uploadTags - intent.tag, uploadTagError = null)
                 }
             }
-            ArielIntent.SubmitUpload -> submitUpload(bypassFifoConfirm = false)
-            ArielIntent.CancelFifoUpload -> _state.update { it.copy(confirmingFifoUpload = false) }
-            ArielIntent.ConfirmFifoUpload -> submitUpload(bypassFifoConfirm = true)
+            ArielIntent.SubmitUpload -> submitUpload(evictionConfirmed = false)
+            ArielIntent.CancelUploadEviction -> _state.update { it.copy(uploadEviction = null) }
+            ArielIntent.ConfirmUploadEviction -> {
+                if (_state.value.uploadEviction != null) submitUpload(evictionConfirmed = true)
+            }
             ArielIntent.CancelUpload -> cancelUpload()
             is ArielIntent.DownloadZip -> requestDownload(DownloadRequest.Zip(intent.bundle))
             is ArielIntent.DownloadAll -> requestDownload(DownloadRequest.All(intent.bundle))
@@ -416,10 +409,45 @@ class ArielViewModel(
                 )
             }
             ArielIntent.RestoreAllEditFiles -> updateEditFiles { it.copy(markedForDeleteIds = emptySet()) }
-            ArielIntent.RequestSaveBundleEdit -> saveBundleEdit(bypassFifoConfirm = false)
-            ArielIntent.CancelFifoBundleEdit -> updateEdit { it.copy(confirmingFifoSave = false) }
-            ArielIntent.ConfirmFifoBundleEdit -> saveBundleEdit(bypassFifoConfirm = true)
+            ArielIntent.RequestSaveBundleEdit -> saveBundleEdit(evictionConfirmed = false)
+            ArielIntent.CancelBundleEditEviction -> updateEdit { it.copy(eviction = null) }
+            ArielIntent.ConfirmBundleEditEviction -> {
+                if (_state.value.bundleEdit.eviction != null) saveBundleEdit(evictionConfirmed = true)
+            }
             ArielIntent.CancelActiveBundleEditSave -> cancelActiveBundleEditSave()
+
+            ArielIntent.OpenStoragePicker -> {
+                cancelEvictionCheck()
+                _state.update { it.copy(storagePickerOpen = it.canPickStorage) }
+            }
+            ArielIntent.CloseStoragePicker -> _state.update { it.copy(storagePickerOpen = false) }
+            is ArielIntent.PickStorage -> pickStorage(intent.storageId)
+            is ArielIntent.OpenStorageForm -> openStorageForm(intent.storageId)
+            ArielIntent.CloseStorageForm -> updateStorageSettings { it.copy(form = null) }
+            is ArielIntent.StorageNameChanged -> updateStorageForm {
+                it.copy(name = intent.value.takeWithoutHalfPair(STORAGE_NAME_MAX_LENGTH))
+            }
+            is ArielIntent.StorageCapacityChanged -> updateStorageForm {
+                it.copy(
+                    capacity = intent.value.substringBefore('.')
+                        .filter { char -> char in '0'..'9' }
+                        .take(STORAGE_CAPACITY_MAX_DIGITS),
+                )
+            }
+            ArielIntent.SubmitStorageForm -> submitStorageForm(confirmEviction = false)
+            is ArielIntent.AskDeleteStorage -> updateStorageSettings {
+                if (_state.value.hasSeveralStorages) {
+                    it.copy(form = null, alert = StorageAlert.Delete(intent.storageId))
+                } else {
+                    it
+                }
+            }
+            ArielIntent.CancelStorageAlert -> updateStorageSettings { it.copy(alert = null) }
+            ArielIntent.ConfirmStorageAlert -> when (val alert = _state.value.storageSettings.alert) {
+                is StorageAlert.Shrink -> submitStorageForm(confirmEviction = true)
+                is StorageAlert.Delete -> deleteStorage(alert.storageId)
+                null -> Unit
+            }
 
             ArielIntent.CheckForAppUpdate -> checkAppUpdate(manual = true)
             ArielIntent.StartAppUpdate -> startAppUpdate()
@@ -525,18 +553,15 @@ class ArielViewModel(
         if (files.isEmpty()) return
         if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
             clearStatusDialogueRevert()
+            updateShownStorage { it.copy(viewStorageId = null) }
             _state.update {
                 val merged = mergeDrafts(it.uploadFiles, files)
-                val isStorageHigh = it.storage != null &&
-                    it.storage.maxBytes > 0L &&
-                    it.storage.usageRatio >= STORAGE_HIGH_RATIO
                 it.copy(
                     uploadFiles = merged,
-                    confirmingFifoUpload = false,
                     dialogue = line(
                         when {
                             merged.size >= MANY_FILES_THRESHOLD -> DialogueAction.MANY_FILES
-                            isStorageHigh -> DialogueAction.STORAGE_HIGH
+                            it.isStorageHigh() -> DialogueAction.STORAGE_HIGH
                             else -> DialogueAction.ENTER_UPLOAD
                         },
                     ),
@@ -663,8 +688,73 @@ class ArielViewModel(
 
     /** Every way out of the download screen also ends its delete mode. */
     private fun setRoute(route: ScreenRoute) {
-        _state.update { it.withoutDeleteMode().copy(route = route) }
+        cancelEvictionCheck()
+        updateShownStorage {
+            it.withoutDeleteMode().withoutStorageOverlays().copy(
+                route = route,
+                viewStorageId = it.viewStorageId.takeIf { route in STORAGE_VIEW_ROUTES },
+            )
+        }
         updatePolling()
+    }
+
+    private fun ArielUiState.isStorageHigh(): Boolean = (storage?.usageRatio ?: 0f) >= STORAGE_HIGH_RATIO
+
+    /** Closes whatever asks for or about a storage. */
+    private fun ArielUiState.withoutStorageOverlays(): ArielUiState = copy(
+        storagePickerOpen = false,
+        storageSettings = storageSettings.copy(form = null, alert = null),
+        uploadEviction = null,
+        bundleEdit = bundleEdit.copy(eviction = null),
+    )
+
+    /** Applies a change that can make another storage the shown one, whose bundles are not loaded yet. */
+    private fun updateShownStorage(change: (ArielUiState) -> ArielUiState) {
+        val before = _state.value.storage?.id
+        val after = _state.updateAndGet {
+            val next = change(it)
+            if (next.storage?.id == it.storage?.id) {
+                next
+            } else {
+                next.copy(bundles = emptyList(), selectedBundleIds = emptySet(), uploadEviction = null)
+            }
+        }
+        if (after.storage?.id != before) cancelLoad()
+    }
+
+    private fun ArielUiState.withStorages(list: StorageListResponse): ArielUiState {
+        val ids = list.items.mapTo(HashSet()) { it.id }
+        val next = copy(
+            storages = list.items,
+            serverCapacity = list.server,
+            selectedStorageId = selectedStorageId?.takeIf { it in ids } ?: list.items.firstOrNull()?.id,
+            viewStorageId = viewStorageId?.takeIf { it in ids },
+            storagePickerOpen = storagePickerOpen && ids.size > 1,
+            storageSettings = storageSettings.copy(
+                form = storageSettings.form?.takeIf { it.original == null || it.original.id in ids },
+                alert = storageSettings.alert?.takeIf { it.storageId in ids },
+            ),
+        )
+        if (bundleEdit.bundleId.isEmpty() || bundleEdit.storageId in ids) return next
+        return next.copy(
+            bundleEdit = bundleEdit.copy(
+                storageId = bundleEdit.sourceStorageId?.takeIf { it in ids } ?: next.storage?.id,
+                eviction = null,
+            ),
+        )
+    }
+
+    /** The numbers belong to the storage they name, which may not be the shown one. */
+    private fun ArielUiState.withStorageStats(stats: StorageStatsDto): ArielUiState =
+        copy(storages = storages.map { if (it.id == stats.id) it.withStats(stats) else it })
+
+    /** The pick of the device follows when its storage is gone. */
+    private fun storeSelectedStorage() {
+        val current = _state.value
+        val storageId = current.selectedStorageId ?: return
+        if (preferencesStore.getSelectedStorageId(current.serverUrl) != storageId) {
+            preferencesStore.setSelectedStorageId(current.serverUrl, storageId)
+        }
     }
 
     private fun ArielUiState.withoutDeleteMode(): ArielUiState = copy(
@@ -676,9 +766,13 @@ class ArielViewModel(
 
     /** For another device or server, whose bundles have nothing to do with the ones listed so far. */
     private fun ArielUiState.withoutBundles(): ArielUiState = withoutDeleteMode().withoutSearchInput().copy(
-        storage = null,
+        storages = emptyList(),
+        serverCapacity = null,
+        viewStorageId = null,
+        storagePickerOpen = false,
+        storageSettings = StorageSettingsUiState(),
+        uploadEviction = null,
         bundles = emptyList(),
-        bundleTotal = 0,
         isLoadingData = false,
         searchCategory = BundleSearchCategory.ALL,
         bookmarkOnly = false,
@@ -732,7 +826,7 @@ class ArielViewModel(
             else -> null
         }
         return if (refusal != null) {
-            TypedTags(current, input = tag, error = tagAndBookmarkErrorMessage(refusal))
+            TypedTags(current, input = tag, error = apiErrorMessage(refusal))
         } else {
             TypedTags(current + tag, input = "", error = null)
         }
@@ -758,7 +852,7 @@ class ArielViewModel(
                     tags.size >= TAGS_MAX_COUNT -> "TOO_MANY_TAGS"
                     else -> null
                 }
-                if (refusal != null) return TypedTags(tags, rest, tagAndBookmarkErrorMessage(refusal))
+                if (refusal != null) return TypedTags(tags, rest, apiErrorMessage(refusal))
                 tags = tags + tag
             }
             if (separator == null) return TypedTags(tags, input = "", error = null)
@@ -778,13 +872,10 @@ class ArielViewModel(
         }
         clearStatusDialogueRevert()
         _state.update {
-            val isStorageHigh = it.storage != null &&
-                it.storage.maxBytes > 0L &&
-                it.storage.usageRatio >= STORAGE_HIGH_RATIO
             it.copy(
                 dialogue = when (route) {
                     ScreenRoute.UPLOAD -> line(
-                        if (isStorageHigh) DialogueAction.STORAGE_HIGH else DialogueAction.ENTER_UPLOAD,
+                        if (it.isStorageHigh()) DialogueAction.STORAGE_HIGH else DialogueAction.ENTER_UPLOAD,
                     )
                     ScreenRoute.DOWNLOAD -> line(DialogueAction.ENTER_DOWNLOAD)
                     ScreenRoute.SETTINGS -> DialogueLine(
@@ -802,7 +893,6 @@ class ArielViewModel(
                     }
                     else -> it.dialogue
                 },
-                confirmingFifoUpload = false,
                 errorMessage = null,
                 noticeMessage = null,
                 directTransfer = when {
@@ -821,6 +911,8 @@ class ArielViewModel(
             loadData(allowStorageHighLine = false)
         } else if (route == ScreenRoute.UPLOAD) {
             loadTagsForUpload()
+        } else if (route == ScreenRoute.SETTINGS && _state.value.deviceStatus == DeviceStatus.APPROVED) {
+            loadData(allowStorageHighLine = false, quiet = true)
         } else if (route == ScreenRoute.DIRECT_TRANSFER && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             refreshDirectTargets()
         } else if (route == ScreenRoute.INBOX) {
@@ -846,7 +938,6 @@ class ArielViewModel(
         _state.update {
             it.withoutSearchInput().copy(
                 dialogue = line(DialogueAction.RETURN_HOME),
-                confirmingFifoUpload = false,
                 searchCategory = BundleSearchCategory.ALL,
                 bookmarkOnly = false,
                 errorMessage = null,
@@ -919,6 +1010,7 @@ class ArielViewModel(
             serverUrl,
             StoredDeviceRegistration(device.id, device.name, device.fingerprint, device.status),
         )
+        if (device.status != previous) closeStorageOverlays()
         _state.update {
             val shouldSyncInput = previousRegisteredName == null || it.deviceNameInput == previousRegisteredName
             it.copy(
@@ -979,6 +1071,7 @@ class ArielViewModel(
                     preferencesStore.saveDeviceRegistration(serverUrl, it.copy(status = DeviceStatus.PENDING))
                 }
             }
+            closeStorageOverlays()
             _state.update { it.copy(deviceStatus = DeviceStatus.PENDING) }
             updatePolling()
             return true
@@ -1003,8 +1096,8 @@ class ArielViewModel(
                 preferencesStore.saveDeviceRegistration(serverUrl, it.copy(status = DeviceStatus.REVOKED))
             }
         }
-        loadJob?.cancel()
-        loadGeneration++
+        cancelLoad()
+        cancelStorageRequests()
         pendingDownload = null
         abortEditSave()
         clearStatusDialogueRevert()
@@ -1052,6 +1145,32 @@ class ArielViewModel(
         }
     }
 
+    private fun closeStorageOverlays() {
+        cancelEvictionCheck()
+        _state.update { it.withoutStorageOverlays() }
+    }
+
+    private fun cancelEvictionCheck() {
+        evictionJob?.cancel()
+        evictionJob = null
+    }
+
+    /** What was asked about a storage says nothing about the one that takes its place once it is deleted. */
+    private fun dropEvictionOfGoneStorage(before: ArielUiState) {
+        val now = _state.value
+        if (now.storage?.id == before.storage?.id && now.editStorage?.id == before.editStorage?.id) return
+        cancelEvictionCheck()
+        _state.update { it.copy(uploadEviction = null, bundleEdit = it.bundleEdit.copy(eviction = null)) }
+    }
+
+    private fun cancelStorageRequests() {
+        cancelEvictionCheck()
+        seenJob?.cancel()
+        seenJob = null
+        storageChangeJob?.cancel()
+        storageChangeJob = null
+    }
+
     /** The upload screen suggests the tags of the stored bundles, which may not be loaded yet. */
     private fun loadTagsForUpload() {
         val current = _state.value
@@ -1059,7 +1178,16 @@ class ArielViewModel(
         loadData(allowStorageHighLine = false, quiet = true)
     }
 
-    /** A [quiet] load was not asked for by the user, so its failure is not reported. */
+    private fun cancelLoad() {
+        loadJob?.cancel()
+        loadGeneration++
+        _state.update { it.copy(isLoadingData = false) }
+    }
+
+    /**
+     * Loads the storages and the bundles of the shown one. A [quiet] load was not asked for by the user, so
+     * its failure is not reported.
+     */
     private fun loadData(allowStorageHighLine: Boolean, quiet: Boolean = false) {
         val snapshot = _state.value
         val deviceId = snapshot.deviceId ?: return
@@ -1070,26 +1198,24 @@ class ArielViewModel(
         loadJob = viewModelScope.launch {
             var activeUrl = initialUrl
             try {
+                // The server has to know what was seen before it counts what was not.
+                seenJob?.join()
                 val (resolvedUrl, loaded) = executeWithPortFallback(
                     initialUrl = activeUrl,
                     onSwitched = { activeUrl = it },
-                ) { url ->
-                    val stats = withContext(ioDispatcher) { backendClient.getStorageStats(url, deviceId) }
-                    val bundlesPair = withContext(ioDispatcher) { fetchAllBundles(url, deviceId) }
-                    stats to bundlesPair
-                }
+                ) { url -> fetchStorages(url, deviceId) }
                 activeUrl = resolvedUrl
-                val (stats, bundlesPair) = loaded
-                val (bundles, total) = bundlesPair
                 if (generation != loadGeneration || !isCurrent(activeUrl, deviceId)) return@launch
+                val showsBundles = _state.value.route in setOf(ScreenRoute.DOWNLOAD, ScreenRoute.BUNDLE_EDIT)
+                val before = _state.value
                 _state.update {
-                    it.copy(
-                        storage = stats,
-                        bundles = bundles,
-                        bundleTotal = total,
+                    val next = it.withStorages(loaded.list)
+                    next.copy(
+                        storages = if (showsBundles) next.storages.withSeen(loaded.storageId) else next.storages,
+                        bundles = loaded.bundles,
                         dialogue = if (allowStorageHighLine &&
                             it.route == ScreenRoute.LOBBY &&
-                            stats.usageRatio >= STORAGE_HIGH_RATIO
+                            next.isStorageHigh()
                         ) {
                             line(DialogueAction.STORAGE_HIGH)
                         } else {
@@ -1097,6 +1223,9 @@ class ArielViewModel(
                         },
                     ).withStoredSelection().withStoredEditBaseline()
                 }
+                dropEvictionOfGoneStorage(before)
+                storeSelectedStorage()
+                if (showsBundles) reportSeen(activeUrl, deviceId, loaded.storageId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1110,15 +1239,262 @@ class ArielViewModel(
         }
     }
 
-    private suspend fun fetchAllBundles(serverUrl: String, deviceId: String): Pair<List<BundleDto>, Int> {
+    private class LoadedStorages(
+        val list: StorageListResponse,
+        /** The shown storage, which [bundles] lie in. */
+        val storageId: String,
+        val bundles: List<BundleDto>,
+    )
+
+    private suspend fun fetchStorages(serverUrl: String, deviceId: String, retry: Boolean = true): LoadedStorages {
+        val list = withContext(ioDispatcher) { backendClient.listStorages(serverUrl, deviceId) }
+        val storageId = checkNotNull(_state.value.withStorages(list).storage).id
+        val bundles = try {
+            withContext(ioDispatcher) { fetchAllBundles(serverUrl, deviceId, storageId) }
+        } catch (e: ArielApiException) {
+            // Another device deleted the storage between the two requests.
+            if (!retry || e.code != STORAGE_NOT_FOUND) throw e
+            return fetchStorages(serverUrl, deviceId, retry = false)
+        }
+        return LoadedStorages(list, storageId, bundles)
+    }
+
+    private suspend fun fetchAllBundles(serverUrl: String, deviceId: String, storageId: String): List<BundleDto> {
         val collected = LinkedHashMap<String, BundleDto>()
         var offset = 0
         while (true) {
-            val page = backendClient.listBundles(serverUrl, deviceId, limit = PAGE_SIZE, offset = offset)
+            val page = backendClient.listBundles(serverUrl, deviceId, storageId, limit = PAGE_SIZE, offset = offset)
             page.items.forEach { collected[it.id] = it }
             offset += page.items.size
-            if (page.items.isEmpty() || offset >= page.total) {
-                return collected.values.toList() to page.total
+            if (page.items.isEmpty() || offset >= page.total) return collected.values.toList()
+        }
+    }
+
+    private fun List<StorageDto>.withSeen(storageId: String): List<StorageDto> =
+        map { if (it.id == storageId) it.copy(unseenCount = 0) else it }
+
+    /** The download screen has shown every bundle of the storage. */
+    private fun reportSeen(serverUrl: String, deviceId: String, storageId: String) {
+        val previous = seenJob
+        seenJob = viewModelScope.launch {
+            previous?.join()
+            try {
+                withContext(ioDispatcher) { backendClient.markStorageSeen(serverUrl, deviceId, storageId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Without it the bundles only stay unseen, which is not worth a message.
+                if (isCurrent(serverUrl, deviceId) && !handleRevoked(e)) {
+                    handlePendingForbidden(e)
+                    reloadMissingStorage(e)
+                }
+            }
+        }
+    }
+
+    /** Another device deleted the storage of a request, so the list is out of date. */
+    private fun reloadMissingStorage(error: Throwable) {
+        if (error is ArielApiException && error.code == STORAGE_NOT_FOUND) {
+            loadData(allowStorageHighLine = false, quiet = true)
+        }
+    }
+
+    private fun pickStorage(storageId: String) {
+        val current = _state.value
+        _state.update { it.copy(storagePickerOpen = false) }
+        if (!current.canPickStorage || current.findStorage(storageId) == null) return
+        if (current.route == ScreenRoute.BUNDLE_EDIT) {
+            updateEditFiles { it.copy(storageId = storageId) }
+            return
+        }
+        if (current.storage?.id == storageId) return
+        cancelEvictionCheck()
+        val isLobby = current.route == ScreenRoute.LOBBY
+        updateShownStorage {
+            if (isLobby) {
+                it.copy(selectedStorageId = storageId, errorMessage = null)
+            } else {
+                it.copy(viewStorageId = storageId, errorMessage = null)
+            }
+        }
+        if (isLobby) storeSelectedStorage()
+        loadData(allowStorageHighLine = false, quiet = current.route == ScreenRoute.UPLOAD)
+    }
+
+    /** What is on its way to the server cannot be changed any more. */
+    private fun updateStorageSettings(change: (StorageSettingsUiState) -> StorageSettingsUiState) = _state.update {
+        if (it.storageSettings.isBusy) it else it.copy(storageSettings = change(it.storageSettings))
+    }
+
+    private fun updateStorageForm(change: (StorageFormUiState) -> StorageFormUiState) = updateStorageSettings {
+        it.copy(form = it.form?.let(change)?.copy(errorMessage = null))
+    }
+
+    private fun openStorageForm(storageId: String?) {
+        val current = _state.value
+        val form = if (storageId == null) {
+            val assignable = (current.serverCapacity?.assignableBytes ?: 0L) / BYTES_PER_GB
+            StorageFormUiState(capacity = minOf(DEFAULT_STORAGE_CAPACITY_GB, assignable).toString())
+        } else {
+            val storage = current.findStorage(storageId) ?: return
+            StorageFormUiState(storage, name = storage.name, capacity = capacityInGb(storage.maxBytes))
+        }
+        updateStorageSettings { it.copy(form = form, alert = null) }
+    }
+
+    private fun submitStorageForm(confirmEviction: Boolean) {
+        val current = _state.value
+        val form = current.storageSettings.form ?: return
+        if (!current.canSaveStorageForm) return
+        val name = form.name.trim()
+        val maxBytes = form.capacityBytes?.takeIf { form.isCapacityChanged }
+        val original = form.original
+        if (original == null) {
+            if (maxBytes == null) return
+            changeStorages({ url, deviceId -> backendClient.createStorage(url, deviceId, name, maxBytes) }) { response ->
+                _state.update {
+                    it.copy(
+                        storages = it.storages + response.storage,
+                        storageSettings = it.storageSettings.copy(form = null),
+                    )
+                }
+            }
+            return
+        }
+        val changedName = name.takeIf { it != original.name }
+        if (changedName == null && maxBytes == null) {
+            updateStorageSettings { it.copy(form = null, alert = null) }
+            return
+        }
+        changeStorages(
+            { url, deviceId ->
+                backendClient.updateStorage(url, deviceId, original.id, changedName, maxBytes, confirmEviction)
+            },
+        ) { response ->
+            val evicted = response.evictedBundleIds.toSet()
+            _state.update {
+                it.copy(
+                    storages = it.storages.map { old -> if (old.id == original.id) response.storage else old },
+                    storageSettings = it.storageSettings.copy(form = null),
+                    bundles = it.bundles.filterNot { bundle -> bundle.id in evicted },
+                )
+            }
+        }
+    }
+
+    private fun deleteStorage(storageId: String) {
+        changeStorages({ url, deviceId -> backendClient.deleteStorage(url, deviceId, storageId) }) {
+            updateShownStorage {
+                val remaining = it.storages.filterNot { storage -> storage.id == storageId }
+                it.copy(
+                    storages = remaining,
+                    selectedStorageId = it.selectedStorageId.takeIf { id -> id != storageId }
+                        ?: remaining.firstOrNull()?.id,
+                )
+            }
+            storeSelectedStorage()
+        }
+    }
+
+    /**
+     * Sends one change of the settings screen. It is not repeated on another port, because the first try may
+     * have reached the server. Every answer changes what the other storages can be given, so the list is
+     * loaded again.
+     */
+    private fun <T> changeStorages(request: suspend (url: String, deviceId: String) -> T, onSuccess: (T) -> Unit) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.storageSettings.isBusy || snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        val serverUrl = snapshot.serverUrl
+        _state.update {
+            it.copy(
+                storageSettings = it.storageSettings.copy(
+                    form = it.storageSettings.form?.copy(errorMessage = null),
+                    alert = null,
+                    isBusy = true,
+                ),
+                errorMessage = null,
+            )
+        }
+        storageChangeJob = viewModelScope.launch {
+            try {
+                val response = withContext(ioDispatcher) { request(serverUrl, deviceId) }
+                if (!isCurrent(serverUrl, deviceId)) return@launch
+                onSuccess(response)
+                loadData(allowStorageHighLine = false, quiet = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(serverUrl, deviceId) && !handleRevoked(e) && !handlePendingForbidden(e)) {
+                    onStorageChangeFailed(e)
+                }
+            } finally {
+                _state.update { it.copy(storageSettings = it.storageSettings.copy(isBusy = false)) }
+            }
+        }
+    }
+
+    private fun onStorageChangeFailed(error: Exception) {
+        val eviction = (error as? ArielApiException)?.requiredEviction()
+        _state.update {
+            val form = it.storageSettings.form
+            when {
+                it.route != ScreenRoute.SETTINGS -> it
+                eviction != null && form?.original != null -> it.copy(
+                    storageSettings = it.storageSettings.copy(
+                        alert = StorageAlert.Shrink(form.original.id, form.capacity, eviction),
+                    ),
+                )
+                form == null || (error is ArielApiException && error.code == STORAGE_NOT_FOUND) -> it.copy(
+                    storageSettings = it.storageSettings.copy(form = null),
+                    errorMessage = describeError(error),
+                )
+                else -> it.copy(
+                    storageSettings = it.storageSettings.copy(form = form.copy(errorMessage = describeError(error))),
+                )
+            }
+        }
+        if (eviction == null) loadData(allowStorageHighLine = false, quiet = true)
+    }
+
+    /**
+     * Asks the server which bundles have to go for [addBytes]. Without any [onRoom] goes on, otherwise
+     * [onEviction] asks the user.
+     */
+    private fun checkEviction(
+        storageId: String,
+        addBytes: Long,
+        bundleId: String?,
+        context: FailureContext,
+        onRoom: () -> Unit,
+        onEviction: (EvictionDto) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        if (evictionJob?.isActive == true) return
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        evictionJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, eviction) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) {
+                        backendClient.getEvictions(url, deviceId, storageId, addBytes, bundleId)
+                    }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                if (eviction.bundleCount > 0) onEviction(eviction) else onRoom()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
+                    handlePendingForbidden(e)
+                    onFailure(describeError(e, context))
+                    reloadMissingStorage(e)
+                }
             }
         }
     }
@@ -1155,8 +1531,8 @@ class ArielViewModel(
             _state.update { it.copy(serverUrlInput = serverUrl) }
             return
         }
-        loadJob?.cancel()
-        loadGeneration++
+        cancelLoad()
+        cancelStorageRequests()
         pendingDownload = null
         abortEditSave()
         clearStatusDialogueRevert()
@@ -1171,6 +1547,7 @@ class ArielViewModel(
                 deviceStatus = registration?.status ?: DeviceStatus.UNREGISTERED,
                 fingerprint = registration?.fingerprint,
                 registeredDeviceName = registration?.deviceName,
+                selectedStorageId = preferencesStore.getSelectedStorageId(serverUrl),
             )
         }
         updatePolling()
@@ -1238,6 +1615,7 @@ class ArielViewModel(
             preferencesStore.saveDeviceRegistration(toUrl, existingFrom)
         }
         preferencesStore.setServerUrl(toUrl)
+        current.selectedStorageId?.let { preferencesStore.setSelectedStorageId(toUrl, it) }
         _state.update { state ->
             val inputNormalized = normalizeServerUrl(state.serverUrlInput, allowInsecureHttp)
                 ?: state.serverUrlInput.trim().trimEnd('/')
@@ -1409,6 +1787,15 @@ class ArielViewModel(
         return if (current.route == ScreenRoute.BUNDLE_EDIT) !current.bundleEdit.isSaving else !current.isUploading
     }
 
+    /** Other files need another amount of storage, so what was asked for the old ones is void. */
+    private fun removeUploadFiles(isRemoved: (UploadFileDraft) -> Boolean) {
+        if (_state.value.isUploading) return
+        cancelEvictionCheck()
+        _state.update {
+            it.copy(uploadFiles = it.uploadFiles.filterNot(isRemoved), uploadEviction = null, errorMessage = null)
+        }
+    }
+
     private fun onFilesPicked(files: List<UploadFileDraft>) {
         if (files.isEmpty()) return
         val current = _state.value
@@ -1419,10 +1806,11 @@ class ArielViewModel(
         val merged = mergeDrafts(current.uploadFiles, files)
         val shouldSpeakMany = merged.size > current.uploadFiles.size && merged.size >= MANY_FILES_THRESHOLD
         if (shouldSpeakMany) clearStatusDialogueRevert()
+        cancelEvictionCheck()
         _state.update {
             it.copy(
                 uploadFiles = merged,
-                confirmingFifoUpload = false,
+                uploadEviction = null,
                 dialogue = if (shouldSpeakMany) {
                     line(DialogueAction.MANY_FILES)
                 } else {
@@ -1443,8 +1831,8 @@ class ArielViewModel(
         _state.update {
             it.copy(
                 isUploading = false,
+                uploadStorageId = null,
                 uploadProgress = null,
-                confirmingFifoUpload = false,
                 noticeMessage = null,
                 errorMessage = null,
             )
@@ -1456,74 +1844,53 @@ class ArielViewModel(
         )
     }
 
-    private fun submitUpload(bypassFifoConfirm: Boolean) {
+    private fun submitUpload(evictionConfirmed: Boolean) {
         val snapshot = _state.value
         if (snapshot.isUploading) return
         val files = snapshot.uploadFiles
         if (files.isEmpty()) return
         val deviceId = snapshot.deviceId
         if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
-            clearStatusDialogueRevert()
-            _state.update {
-                it.copy(
-                    confirmingFifoUpload = false,
-                    dialogue = line(DialogueAction.UPLOAD_FAIL),
-                    errorMessage = "기기 승인이 필요합니다",
-                    noticeMessage = null,
-                )
-            }
+            failUpload("기기 승인이 필요합니다")
             return
         }
-        val knownSum = files.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
-        val hasUnknownSize = files.any { it.sizeBytes < 0L }
-        val storage = snapshot.storage
-        if (snapshot.isBlockedByBookmarks) {
-            // The upload screen already says why; automatic deletion could not make enough room.
-            _state.update { it.copy(confirmingFifoUpload = false) }
+        // The upload screen already says why; automatic deletion could not make enough room.
+        if (snapshot.isBlockedByBookmarks) return
+        if (snapshot.uploadExceedsMaxStorage) {
+            failUpload("단일 묶음 상한을 초과했습니다 (413)")
             return
-        }
-        if (storage != null && storage.maxBytes > 0L) {
-            if (knownSum > storage.maxBytes) {
-                clearStatusDialogueRevert()
-                _state.update {
-                    it.copy(
-                        confirmingFifoUpload = false,
-                        dialogue = line(DialogueAction.UPLOAD_FAIL),
-                        errorMessage = "단일 묶음 상한을 초과했습니다 (413)",
-                        noticeMessage = null,
-                    )
-                }
-                return
-            }
         }
         // A tag typed without adding it belongs to the bundle too.
-        val tagged = _state.updateAndGet { it.withTypedTags(it.uploadTagInput, keepLast = false) }
-        if (tagged.uploadTagError != null) {
-            _state.update { it.copy(confirmingFifoUpload = false) }
+        val tagged = _state.updateAndGet {
+            it.withTypedTags(it.uploadTagInput, keepLast = false).copy(uploadEviction = null)
+        }
+        if (tagged.uploadTagError != null) return
+        val storage = snapshot.storage
+        val knownSum = snapshot.selectedUploadBytes
+        if (storage != null && !evictionConfirmed && snapshot.uploadNeedsEviction) {
+            _state.update { it.copy(errorMessage = null, noticeMessage = null) }
+            checkEviction(
+                storageId = storage.id,
+                addBytes = knownSum,
+                bundleId = null,
+                context = FailureContext.UPLOAD,
+                onRoom = { submitUpload(evictionConfirmed = true) },
+                onEviction = { eviction -> _state.update { it.copy(uploadEviction = eviction) } },
+                onFailure = ::failUpload,
+            )
             return
         }
-        if (storage != null && storage.maxBytes > 0L &&
-            !bypassFifoConfirm && !hasUnknownSize && storage.usedBytes + knownSum > storage.maxBytes
-        ) {
-            _state.update {
-                it.copy(
-                    confirmingFifoUpload = true,
-                    errorMessage = null,
-                    noticeMessage = null,
-                )
-            }
-            return
-        }
+        val storageId = storage?.id ?: snapshot.selectedStorageId
         val serverUrl = snapshot.serverUrl
         val title = snapshot.titleInput.trim().ifEmpty { null }
         val memo = snapshot.memoInput.trim().ifEmpty { null }
         val tags = tagged.uploadTags
-        val knownTotal = if (hasUnknownSize) -1L else knownSum
+        val knownTotal = if (files.any { it.sizeBytes < 0L }) -1L else knownSum
         val token = ++uploadToken
         _state.update {
             it.copy(
                 isUploading = true,
-                confirmingFifoUpload = false,
+                uploadStorageId = storageId,
                 uploadProgress = TransferProgress("업로드", 0L, knownTotal),
                 errorMessage = null,
                 noticeMessage = null,
@@ -1536,7 +1903,7 @@ class ArielViewModel(
                 val uploadAction: suspend (String) -> com.arieldrop.app.core.model.UploadBundleResponse = { url ->
                     withContext(ioDispatcher) {
                         backendClient.uploadBundle(
-                            url, deviceId, title, memo, files, uploadSourceReader, tags,
+                            url, deviceId, storageId, title, memo, files, uploadSourceReader, tags,
                         ) { progress ->
                             bytesSent = maxOf(bytesSent, progress.bytesTransferred)
                             _state.update {
@@ -1562,11 +1929,9 @@ class ArielViewModel(
                 if (uploadToken != token) return@launch
                 val uploadedUris = files.mapTo(HashSet()) { it.uriString }
                 val stillCurrent = isCurrent(activeUrl, deviceId)
-                if (stillCurrent) {
-                    // Invalidate a list request that started before this upload finished.
-                    loadJob?.cancel()
-                    loadGeneration++
-                }
+                val interruptedLoad = stillCurrent && _state.value.isLoadingData
+                // A list requested before this upload finished does not have the bundle.
+                if (stillCurrent) cancelLoad()
                 _state.update {
                     val cleared = it.copy(
                         uploadFiles = it.uploadFiles.filterNot { draft -> draft.uriString in uploadedUris },
@@ -1576,23 +1941,27 @@ class ArielViewModel(
                         uploadTagInput = "",
                         uploadTagError = null,
                         isUploading = false,
+                        uploadStorageId = null,
                         uploadProgress = null,
-                        confirmingFifoUpload = false,
                     )
-                    if (!stillCurrent) {
-                        cleared
-                    } else {
-                        val removed = response.evictedBundleIds.toSet() + response.bundle.id
-                        cleared.copy(
-                            storage = response.storage,
-                            bundles = listOf(response.bundle) + it.bundles.filterNot { b -> b.id in removed },
-                            bundleTotal = response.storage.bundleCount,
-                            isLoadingData = false,
-                            noticeMessage = null,
-                        ).withStoredSelection()
+                    when {
+                        !stillCurrent -> cleared
+                        // Another storage was opened while the upload was running.
+                        response.storage.id != cleared.storage?.id ->
+                            cleared.withStorageStats(response.storage).copy(noticeMessage = null)
+                        else -> {
+                            val removed = response.evictedBundleIds.toSet() + response.bundle.id
+                            cleared.withStorageStats(response.storage).copy(
+                                bundles = listOf(response.bundle) + it.bundles.filterNot { b -> b.id in removed },
+                                noticeMessage = null,
+                            ).withStoredSelection()
+                        }
                     }
                 }
                 if (stillCurrent) {
+                    if (interruptedLoad || _state.value.findStorage(response.storage.id) == null) {
+                        loadData(allowStorageHighLine = false, quiet = true)
+                    }
                     val statusText = if (response.evictedBundleIds.isNotEmpty()) {
                         "업로드를 마쳤어요. 오래된 묶음 ${response.evictedBundleIds.size}개를 정리했어요."
                     } else {
@@ -1619,14 +1988,27 @@ class ArielViewModel(
                                 noticeMessage = null,
                             )
                         }
+                        reloadMissingStorage(e)
                     }
                 }
             } finally {
                 if (uploadToken == token) {
                     uploadJob = null
-                    _state.update { it.copy(isUploading = false, uploadProgress = null) }
+                    _state.update { it.copy(isUploading = false, uploadStorageId = null, uploadProgress = null) }
                 }
             }
+        }
+    }
+
+    private fun failUpload(message: String) {
+        clearStatusDialogueRevert()
+        _state.update {
+            it.copy(
+                uploadEviction = null,
+                dialogue = line(DialogueAction.UPLOAD_FAIL),
+                errorMessage = message,
+                noticeMessage = null,
+            )
         }
     }
 
@@ -1886,14 +2268,10 @@ class ArielViewModel(
                     if (!isCurrent(activeUrl, deviceId)) return@withLock
                     val interruptedLoad = _state.value.isLoadingData
                     // A list requested before the change would bring the old bookmark back.
-                    loadJob?.cancel()
-                    loadGeneration++
+                    cancelLoad()
                     _state.update {
-                        it.copy(
+                        it.withStorageStats(response.storage).copy(
                             bundles = it.bundles.map { b -> if (b.id == bundleId) response.bundle else b },
-                            bundleTotal = response.storage.bundleCount,
-                            storage = response.storage,
-                            isLoadingData = false,
                         ).withStoredEditBaseline()
                     }
                     if (interruptedLoad) loadData(allowStorageHighLine = false)
@@ -1954,6 +2332,7 @@ class ArielViewModel(
             _state.update { it.copy(errorMessage = "기기 승인이 필요합니다", noticeMessage = null) }
             return
         }
+        val storageId = snapshot.storage?.id
         var activeUrl = snapshot.serverUrl
         _state.update { it.copy(isDeleting = true, errorMessage = null, noticeMessage = null) }
         viewModelScope.launch {
@@ -1963,20 +2342,16 @@ class ArielViewModel(
                         initialUrl = activeUrl,
                         onSwitched = { activeUrl = it },
                     ) { url ->
-                        withContext(ioDispatcher) { backendClient.batchDeleteBundles(url, deviceId, ids) }
+                        withContext(ioDispatcher) { backendClient.batchDeleteBundles(url, deviceId, storageId, ids) }
                     }
                     activeUrl = resolvedUrl
                     if (!isCurrent(activeUrl, deviceId)) return@launch
-                    loadJob?.cancel()
-                    loadGeneration++
+                    cancelLoad()
                     // The server only names bundles it still had, so the others of the request are gone as well.
                     val removed = ids.toSet() + response.deletedIds
                     _state.update {
-                        it.copy(
+                        it.withStorageStats(response.storage).copy(
                             bundles = it.bundles.filterNot { b -> b.id in removed },
-                            bundleTotal = response.storage.bundleCount,
-                            storage = response.storage,
-                            isLoadingData = false,
                             selectedBundleIds = it.selectedBundleIds - removed,
                         )
                     }
@@ -1989,6 +2364,7 @@ class ArielViewModel(
                 if (isCurrent(activeUrl, deviceId) && !handleRevoked(e)) {
                     handlePendingForbidden(e)
                     _state.update { it.copy(errorMessage = describeError(e), noticeMessage = null) }
+                    reloadMissingStorage(e)
                 }
             } finally {
                 _state.update { it.copy(isDeleting = false) }
@@ -2009,6 +2385,8 @@ class ArielViewModel(
             it.copy(
                 bundleEdit = BundleEditUiState(
                     bundleId = bundle.id,
+                    sourceStorageId = it.storage?.id,
+                    storageId = it.storage?.id,
                     originalTotalBytes = bundle.totalSize,
                     originalBookmarked = bundle.bookmarked,
                     existingFiles = bundle.files.sortedBy { file -> file.sortOrder },
@@ -2044,9 +2422,10 @@ class ArielViewModel(
         if (it.bundleEdit.isSaving) it else it.copy(bundleEdit = change(it.bundleEdit))
     }
 
-    /** Other files need another amount of storage, so an answer given for the old ones is void. */
-    private fun updateEditFiles(change: (BundleEditUiState) -> BundleEditUiState) = updateEdit {
-        change(it).copy(confirmingFifoSave = false, errorMessage = null)
+    /** Other files or another storage make another check necessary, so what was asked before is void. */
+    private fun updateEditFiles(change: (BundleEditUiState) -> BundleEditUiState) {
+        cancelEvictionCheck()
+        updateEdit { change(it).copy(eviction = null, errorMessage = null) }
     }
 
     private fun abortEditSave() {
@@ -2063,36 +2442,38 @@ class ArielViewModel(
                 bundleEdit = it.bundleEdit.copy(
                     isSaving = false,
                     saveProgress = null,
-                    confirmingFifoSave = false,
                     errorMessage = null,
                 ),
             )
         }
     }
 
-    private fun saveBundleEdit(bypassFifoConfirm: Boolean) {
+    private fun saveBundleEdit(evictionConfirmed: Boolean) {
         val snapshot = _state.value
-        if (snapshot.bundleEdit.isSaving || snapshot.bundleEdit.bundleId.isEmpty()) return
-        if (!snapshot.canSaveBundleEdit) {
-            // The edit screen already says why.
-            updateEdit { it.copy(confirmingFifoSave = false) }
-            return
-        }
+        // The edit screen already says why nothing can be saved.
+        if (snapshot.bundleEdit.bundleId.isEmpty() || !snapshot.canSaveBundleEdit) return
         val deviceId = snapshot.deviceId
         if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
-            updateEdit { it.copy(confirmingFifoSave = false, errorMessage = "기기 승인이 필요합니다") }
+            updateEdit { it.copy(eviction = null, errorMessage = "기기 승인이 필요합니다") }
             return
         }
         // A tag typed without adding it belongs to the bundle too.
         val edit = _state.updateAndGet {
-            it.copy(bundleEdit = it.bundleEdit.withTypedTags(it.bundleEdit.tagInput, keepLast = false))
+            it.copy(bundleEdit = it.bundleEdit.withTypedTags(it.bundleEdit.tagInput, keepLast = false).copy(eviction = null))
         }.bundleEdit
-        if (edit.tagError != null) {
-            updateEdit { it.copy(confirmingFifoSave = false) }
-            return
-        }
-        if (!bypassFifoConfirm && snapshot.editNeedsFifoEviction) {
-            updateEdit { it.copy(confirmingFifoSave = true, errorMessage = null) }
+        if (edit.tagError != null) return
+        val storage = snapshot.editStorage
+        if (storage != null && !evictionConfirmed && snapshot.editNeedsEviction) {
+            updateEdit { it.copy(errorMessage = null) }
+            checkEviction(
+                storageId = storage.id,
+                addBytes = edit.finalKnownBytes,
+                bundleId = edit.bundleId,
+                context = FailureContext.BUNDLE_EDIT,
+                onRoom = { saveBundleEdit(evictionConfirmed = true) },
+                onEviction = { eviction -> updateEdit { it.copy(eviction = eviction) } },
+                onFailure = { message -> updateEdit { it.copy(errorMessage = message) } },
+            )
             return
         }
         val newFiles = edit.newFiles
@@ -2103,7 +2484,6 @@ class ArielViewModel(
             it.copy(
                 isSaving = true,
                 saveProgress = TransferProgress("저장", 0L, knownTotal),
-                confirmingFifoSave = false,
                 errorMessage = null,
             )
         }
@@ -2114,6 +2494,7 @@ class ArielViewModel(
                 backendClient.updateBundle(
                     serverUrl = url,
                     deviceId = deviceId,
+                    storageId = edit.storageId,
                     bundleId = edit.bundleId,
                     title = edit.titleInput.trim(),
                     memo = edit.memoInput.trim(),
@@ -2146,28 +2527,31 @@ class ArielViewModel(
                 if (editSaveToken != token || !isCurrent(activeUrl, deviceId)) return@launch
                 val interruptedLoad = _state.value.isLoadingData
                 // A list requested before the save would bring the old bundle back.
-                loadJob?.cancel()
-                loadGeneration++
+                cancelLoad()
                 val evicted = response.evictedBundleIds.toSet()
                 val onEditScreen = _state.value.route == ScreenRoute.BUNDLE_EDIT
                 if (onEditScreen) setRoute(ScreenRoute.DOWNLOAD)
+                val gone = if (edit.isMoving) evicted + response.bundle.id else evicted
                 _state.update {
-                    it.copy(
+                    it.withStorageStats(response.storage).copy(
                         bundles = it.bundles
-                            .filterNot { b -> b.id in evicted }
+                            .filterNot { b -> b.id in gone }
                             .map { b -> if (b.id == response.bundle.id) response.bundle else b },
-                        bundleTotal = response.storage.bundleCount,
-                        storage = response.storage,
-                        isLoadingData = false,
                         bundleEdit = BundleEditUiState(),
                     ).withStoredSelection()
                 }
-                if (interruptedLoad) loadData(allowStorageHighLine = false)
+                // The answer only has the numbers of the storage the bundle moved to.
+                if (interruptedLoad || edit.isMoving) loadData(allowStorageHighLine = false, quiet = !interruptedLoad)
+                val done = if (edit.isMoving) {
+                    "${formatWithKoreanRo(response.storage.name)} 옮겨 뒀어요."
+                } else {
+                    "수정한 내용 반영해 뒀어요."
+                }
                 showTemporaryStatusDialogue(
                     text = if (evicted.isNotEmpty()) {
-                        "수정한 내용 반영해 뒀어요. 오래된 묶음 ${evicted.size}개를 정리했어요."
+                        "$done 오래된 묶음 ${evicted.size}개를 정리했어요."
                     } else {
-                        "수정한 내용 반영해 뒀어요. 확인해 봐요."
+                        "$done 확인해 봐요."
                     },
                     restoreTo = if (onEditScreen) line(DialogueAction.ENTER_DOWNLOAD) else null,
                 )
@@ -2183,6 +2567,7 @@ class ArielViewModel(
                             errorMessage = if (it.route == ScreenRoute.BUNDLE_EDIT) it.errorMessage else message,
                         )
                     }
+                    reloadMissingStorage(e)
                 }
             } finally {
                 if (editSaveToken == token) {
@@ -2676,7 +3061,7 @@ class ArielViewModel(
     }
 
     private fun describeErrorCode(code: String, context: FailureContext): String? =
-        if (context == FailureContext.BUNDLE_EDIT) bundleEditErrorMessage(code) else tagAndBookmarkErrorMessage(code)
+        if (context == FailureContext.BUNDLE_EDIT) bundleEditErrorMessage(code) else apiErrorMessage(code)
 
     private fun describeError(error: Throwable, context: FailureContext = FailureContext.GENERAL): String = when {
         error is ArielApiException -> describeErrorCode(error.code, context) ?: when (error.statusCode) {
@@ -3718,6 +4103,12 @@ class ArielViewModel(
         const val DEVICE_NAME_MAX_LENGTH = 100
         const val MANY_FILES_THRESHOLD = 10
         const val STORAGE_HIGH_RATIO = 0.85f
+        const val STORAGE_NAME_MAX_LENGTH = 10
+        private const val STORAGE_CAPACITY_MAX_DIGITS = 5
+        private const val DEFAULT_STORAGE_CAPACITY_GB = 30L
+
+        /** Screens that keep a storage picked on the upload or the download screen. */
+        private val STORAGE_VIEW_ROUTES = setOf(ScreenRoute.UPLOAD, ScreenRoute.DOWNLOAD, ScreenRoute.BUNDLE_EDIT)
         val DEFAULT_FALLBACK_PORTS = listOf(10000, 8443, 443)
         private const val PAGE_SIZE = 50
 
@@ -3807,10 +4198,14 @@ class ArielViewModel(
 
         internal fun limitTrimmed(value: String, maxLength: Int): String {
             if (value.trim().length <= maxLength) return value
-            val trimmed = value.trim()
-            var end = maxLength
-            if (Character.isHighSurrogate(trimmed[end - 1])) end--
-            return trimmed.substring(0, end)
+            return value.trim().takeWithoutHalfPair(maxLength)
+        }
+
+        /** Like [take], but never ends inside a surrogate pair. */
+        private fun String.takeWithoutHalfPair(maxLength: Int): String = when {
+            length <= maxLength -> this
+            Character.isHighSurrogate(this[maxLength - 1]) -> take(maxLength - 1)
+            else -> take(maxLength)
         }
 
         internal fun mergeDrafts(

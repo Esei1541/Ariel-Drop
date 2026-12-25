@@ -568,6 +568,7 @@ impl Engine {
             (
                 "GET",
                 "/api/v1/storage"
+                | "/api/v1/storages"
                 | "/api/v1/bundles"
                 | "/api/v1/tags"
                 | "/api/v1/direct-transfers/inbox"
@@ -579,15 +580,24 @@ impl Engine {
                     segments(route).as_slice(),
                     ["files", _, "video", "manifest"]
                         | ["direct-transfers", _, "files", _, "video", "manifest"]
+                        | ["storages", _, "evictions"]
                 ) =>
             {
                 Method::GET
             }
-            ("PATCH", route) if matches!(segments(route).as_slice(), ["bundles", _, "bookmark"]) => {
+            ("PATCH", route)
+                if matches!(
+                    segments(route).as_slice(),
+                    ["bundles", _, "bookmark"] | ["storages", _]
+                ) =>
+            {
                 Method::PATCH
             }
-            ("POST", "/api/v1/bundles/batch-delete") => Method::POST,
-            ("DELETE", route) if matches!(segments(route).as_slice(), ["bundles", _]) => Method::DELETE,
+            ("POST", "/api/v1/bundles/batch-delete" | "/api/v1/storages") => Method::POST,
+            ("POST", route) if matches!(segments(route).as_slice(), ["storages", _, "seen"]) => Method::POST,
+            ("DELETE", route) if matches!(segments(route).as_slice(), ["bundles" | "storages", _]) => {
+                Method::DELETE
+            }
             _ => return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
         };
         let body = body.filter(|_| matches!(method, Method::PATCH | Method::POST));
@@ -669,9 +679,11 @@ impl Engine {
         }
     }
 
+    /// Without a storage the server takes its first one.
     pub async fn upload_bundle(
         self: &Arc<Self>,
         job: &str,
+        storage: Option<&str>,
         title: &str,
         memo: &str,
         tags: &[String],
@@ -683,16 +695,18 @@ impl Engine {
         if !tags.is_empty() {
             fields.push(("tags", json!(tags).to_string()));
         }
-        self.upload(job, Method::POST, "/api/v1/bundles", fields, files).await
+        let path = in_storage("/api/v1/bundles", storage)?;
+        self.upload(job, Method::POST, &path, fields, files).await
     }
 
     /// Changes a shared bundle. Every field goes out even when it is empty, because leaving one out
-    /// would not clear it.
+    /// would not clear it. The bundle moves to the given storage, or stays where it is without one.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_bundle(
         self: &Arc<Self>,
         job: &str,
         bundle_id: &str,
+        storage: Option<&str>,
         title: &str,
         memo: &str,
         tags: &[String],
@@ -709,6 +723,7 @@ impl Engine {
             ("tags", json!(tags).to_string()),
             ("keepFileIds", json!(keep_file_ids).to_string()),
         ];
+        let path = in_storage(&path, storage)?;
         self.upload(job, Method::PATCH, &path, fields, files).await
     }
 
@@ -1472,6 +1487,15 @@ pub(crate) fn is_media_path(path: &str) -> bool {
             *name == "index.m3u8" || is_segment_name(name)
         }
         _ => false,
+    }
+}
+
+/// Names the storage a request is about.
+fn in_storage(path: &str, storage: Option<&str>) -> Result<String> {
+    match storage {
+        None => Ok(path.to_owned()),
+        Some(id) if is_plain(id) => Ok(format!("{path}?storageId={id}")),
+        Some(_) => Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
     }
 }
 

@@ -4,8 +4,8 @@ import type {} from '@fastify/multipart';
 import archiver from 'archiver';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { viewerIdOf } from '../auth/viewer.js';
 import type { AppConfig } from '../config.js';
-import type { ArielDatabase } from '../db/database.js';
 import { BadRequestError, NotFoundError, PayloadTooLargeError } from '../errors.js';
 import { loadLatestAppRelease } from '../storage/appReleaseService.js';
 import { DESKTOP_TARGETS, loadLatestDesktopRelease } from '../storage/desktopReleaseService.js';
@@ -17,6 +17,7 @@ import {
   sanitizeMimeType,
 } from '../storage/downloadUtils.js';
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
+import type { StorageRegistry } from '../storage/storageRegistry.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import type { VideoService } from '../storage/videoService.js';
@@ -30,8 +31,8 @@ import {
 } from './videoHttp.js';
 
 export interface SharedRoutesDeps {
-  db: ArielDatabase;
   storage: StorageService;
+  storages: StorageRegistry;
   video: VideoService;
   config: AppConfig;
 }
@@ -47,7 +48,10 @@ const bookmarkedQuerySchema = z
   .optional()
   .transform((value) => value === 'true' || value === '1');
 
-const listQuerySchema = z.object({
+/** Requests of earlier app versions name no storage and mean the first one. */
+const storageQuerySchema = z.object({ storageId: z.string().min(1).optional() });
+
+const listQuerySchema = storageQuerySchema.extend({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
   q: z.string().trim().optional(),
@@ -55,7 +59,7 @@ const listQuerySchema = z.object({
   bookmarked: bookmarkedQuerySchema,
 });
 
-const tagsQuerySchema = z.object({ bookmarked: bookmarkedQuerySchema });
+const tagsQuerySchema = storageQuerySchema.extend({ bookmarked: bookmarkedQuerySchema });
 
 const bookmarkBodySchema = z.object({ bookmarked: z.boolean() }).strict();
 
@@ -163,9 +167,22 @@ export async function registerSharedRoutes(
   app: FastifyInstance,
   deps: SharedRoutesDeps,
 ): Promise<void> {
-  const { db, storage, video, config } = deps;
+  const { storage, storages, video, config } = deps;
 
-  app.get('/api/v1/storage', async () => storage.getStorageStats());
+  const findFile = (id: string) => storages.findFile(id)?.file ?? null;
+
+  const findBundle = (id: string) => {
+    const bundle = storages.getByBundle(id).bundles.getBundleById(id);
+    if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    return bundle;
+  };
+
+  const requestedStorage = (request: FastifyRequest) =>
+    storages.resolve(storageQuerySchema.parse(request.query).storageId);
+
+  app.get('/api/v1/storage', async (request) =>
+    storage.getStorageStats(requestedStorage(request).record.id),
+  );
 
   app.get('/api/v1/app/update', async (request, reply) => {
     const loaded = await loadLatestAppRelease(config.apkReleaseDir, request.log);
@@ -211,7 +228,8 @@ export async function registerSharedRoutes(
       throw new BadRequestError('INVALID_CONTENT_TYPE', 'Content-Type must be multipart/form-data');
     }
 
-    const stagingSession: StagingSession = await storage.createStagingSession();
+    const storageId = requestedStorage(request).record.id;
+    const stagingSession: StagingSession = await storage.createStagingSession(storageId);
     let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
 
     try {
@@ -274,11 +292,13 @@ export async function registerSharedRoutes(
       }
 
       const result = await storage.commitBundle({
+        storageId,
         stagingSession,
         title,
         memo,
         tags: normalizeTags(rawTags),
         uploadedByDeviceId: request.authenticatedDevice?.id ?? null,
+        viewerId: viewerIdOf(request),
       });
 
       return reply.code(201).send({
@@ -313,14 +333,14 @@ export async function registerSharedRoutes(
       }
 
       const bundleId = request.params.id;
-      const stagingSession: BundleStagingSession = await storage.createStagingSession();
+      // Refuses an unknown bundle or storage before any file is received.
+      const { record: source } = storages.getByBundle(bundleId);
+      const { storageId: requestedId } = storageQuerySchema.parse(request.query);
+      const storageId = storages.get(requestedId ?? source.id).record.id;
+      const stagingSession: BundleStagingSession = await storage.createStagingSession(storageId);
       let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
 
       try {
-        // Refuses an unknown bundle before any file is received.
-        if (!db.getBundleById(bundleId)) {
-          throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
-        }
         if (request.raw.destroyed && !request.raw.readableEnded) {
           throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before upload started');
         }
@@ -345,7 +365,10 @@ export async function registerSharedRoutes(
               rawTags = (rawTags ?? []).concat(fieldTags);
             } else if (part.fieldname === 'keepFileIds') {
               keepFileIds = parseKeepFileIds(value, part.valueTruncated);
-              const { keptFiles } = db.splitBundleFiles(bundleId, keepFileIds);
+              // Looked up again, as the storage may have been deleted since the request began.
+              const { keptFiles } = storages
+                .getByBundle(bundleId)
+                .bundles.splitBundleFiles(bundleId, keepFileIds);
               // Kept files use up part of the size limit of the files still to come.
               stagingSession.reserveKeptBytes(keptFiles.reduce((sum, file) => sum + file.size, 0));
             }
@@ -390,12 +413,14 @@ export async function registerSharedRoutes(
 
         const result = await storage.updateBundle({
           bundleId,
+          storageId,
           stagingSession,
           keepFileIds,
           title,
           memo,
           tags: rawTags === undefined ? undefined : normalizeTags(rawTags),
           uploadedByDeviceId: request.authenticatedDevice?.id ?? null,
+          viewerId: viewerIdOf(request),
         });
 
         return reply.code(200).send({
@@ -423,19 +448,26 @@ export async function registerSharedRoutes(
   );
 
   app.get('/api/v1/bundles', async (request) => {
-    const { limit, offset, q, category, bookmarked } = listQuerySchema.parse(request.query);
-    const result = db.listBundles({ limit, offset, q, category, bookmarkedOnly: bookmarked });
+    const { storageId, limit, offset, q, category, bookmarked } = listQuerySchema.parse(
+      request.query,
+    );
+    const { bundles } = storages.resolve(storageId);
+    const result = bundles.listBundles({ limit, offset, q, category, bookmarkedOnly: bookmarked });
     return { items: result.items.map(toBundleDto), total: result.total, limit, offset };
   });
 
   app.get('/api/v1/tags', async (request) => {
-    const { bookmarked } = tagsQuerySchema.parse(request.query);
-    return { tags: db.listTagCounts({ bookmarkedOnly: bookmarked }) };
+    const { storageId, bookmarked } = tagsQuerySchema.parse(request.query);
+    const { bundles } = storages.resolve(storageId);
+    return { tags: bundles.listTagCounts({ bookmarkedOnly: bookmarked }) };
   });
 
   app.post('/api/v1/bundles/batch-delete', async (request) => {
     const { ids } = batchDeleteBodySchema.parse(request.body);
-    const { deletedIds, storage: stats } = await storage.deleteBundles([...new Set(ids)]);
+    const { deletedIds, storage: stats } = await storage.deleteBundles(
+      [...new Set(ids)],
+      requestedStorage(request).record.id,
+    );
     return { deletedIds, deletedCount: deletedIds.length, storage: stats };
   });
 
@@ -447,20 +479,19 @@ export async function registerSharedRoutes(
   });
 
   app.get<IdParams>('/api/v1/bundles/:id', async (request) => {
-    const bundle = db.getBundleById(request.params.id);
-    if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    const bundle = findBundle(request.params.id);
     return { bundle: toBundleDto(bundle) };
   });
 
   app.delete<IdParams>('/api/v1/bundles/:id', async (request) => {
     const { id } = request.params;
-    const deleted = await storage.deleteBundle(id);
-    if (!deleted) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
-    return { deleted: true, id, storage: storage.getStorageStats() };
+    const stats = await storage.deleteBundle(id);
+    if (!stats) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+    return { deleted: true, id, storage: stats };
   });
 
   app.get<IdParams>('/api/v1/files/:id/download', async (request, reply) => {
-    const file = db.getFileById(request.params.id);
+    const file = findFile(request.params.id);
     if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
 
     const filePath = storage.resolveFilePath(file.storageKey);
@@ -508,7 +539,7 @@ export async function registerSharedRoutes(
   });
 
   app.get<IdParams>('/api/v1/files/:id/thumb', async (request, reply) => {
-    const file = db.getFileById(request.params.id);
+    const file = findFile(request.params.id);
     const thumbKey = file ? await storage.resolveOrCreateThumbKey(file) : null;
     if (!file || !thumbKey) {
       throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
@@ -533,7 +564,7 @@ export async function registerSharedRoutes(
   });
 
   app.get<IdParams>('/api/v1/files/:id/preview', async (request, reply) => {
-    const file = db.getFileById(request.params.id);
+    const file = findFile(request.params.id);
     if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
     if (!isThumbnailCandidate(file.mimeType)) {
       throw new NotFoundError('PREVIEW_NOT_FOUND', 'Preview not available for this file');
@@ -567,7 +598,7 @@ export async function registerSharedRoutes(
   });
 
   const findVideo = (fileId: string) => {
-    const file = db.getFileById(fileId);
+    const file = findFile(fileId);
     if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
     return { file, source: storage.videoSourceOf(file) };
   };
@@ -612,8 +643,7 @@ export async function registerSharedRoutes(
     // An auto-generated HEAD route would compress the whole bundle only to discard it.
     { exposeHeadRoute: false },
     async (request, reply) => {
-      const bundle = db.getBundleById(request.params.id);
-      if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+      const bundle = findBundle(request.params.id);
 
       const paths = bundle.files.map((f) => storage.resolveFilePath(f.storageKey));
       for (const filePath of paths) {

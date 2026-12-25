@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { ApiClientError, uploadBundleWithProgress, type UploadProgress } from '../api/client';
+import {
+  ApiClientError,
+  fetchEvictions,
+  uploadBundleWithProgress,
+  type UploadProgress,
+} from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
+import type { EvictionSummary } from '../types/api';
 import { formatBytes } from '../utils/format';
+import { EvictionDialog } from './AlertDialog';
 import { DraftFileList } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -14,6 +21,7 @@ import { Icon } from './Icon';
 import { LightboxModal } from './LightboxModal';
 import { PanelFrame } from './PanelFrame';
 import type { UploadPanelProps } from './panelTypes';
+import { StorageTitle } from './StoragePicker';
 import { TagField, useTagField } from './TagField';
 
 const TITLE_MAX_LENGTH = 200;
@@ -50,7 +58,10 @@ function UploadProgressBlock({
 }
 
 export function UploadPanel({
+  storages,
   storage,
+  onPickStorage,
+  onStoragesStale,
   onBackHome,
   onTriggerDialogue,
   onAnnounceStatus,
@@ -65,7 +76,11 @@ export function UploadPanel({
   const [memo, setMemo] = useState('');
   const tagField = useTagField();
   const [dragging, setDragging] = useState(false);
-  const [confirmingFifo, setConfirmingFifo] = useState(false);
+  /** What the upload would delete, while the user is asked about it. */
+  const [eviction, setEviction] = useState<EvictionSummary | null>(null);
+  const [checking, setChecking] = useState(false);
+  /** Counts the changes of what is asked about, which make an answer on its way worthless. */
+  const draftVersionRef = useRef(0);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -102,8 +117,18 @@ export function UploadPanel({
     !blockedByBookmarks &&
     storage.usedBytes + totalSelectedBytes > storage.maxBytes;
 
+  /** The numbers asked for hold only for the draft and the storage they were asked with. */
+  const dropEvictionCheck = () => {
+    draftVersionRef.current += 1;
+    setChecking(false);
+    setEviction(null);
+  };
+
+  // The storage also changes by itself when another device deletes it.
+  useEffect(dropEvictionCheck, [storage?.id]);
+
   const resetNotices = () => {
-    setConfirmingFifo(false);
+    dropEvictionCheck();
     setErrorMessage(null);
   };
 
@@ -138,25 +163,21 @@ export function UploadPanel({
   const startUpload = async () => {
     if (controllerRef.current || draft.items.length === 0 || blockedByBookmarks) return;
     if (exceedsMax) {
-      setConfirmingFifo(false);
       onTriggerDialogue('uploadFail');
       return;
     }
     // A tag typed without Enter belongs to the bundle too.
     const { tags, error: typedTagError } = tagField.commitInput();
-    if (typedTagError !== null) {
-      setConfirmingFifo(false);
-      return;
-    }
+    if (typedTagError !== null) return;
 
     const controller = new AbortController();
     controllerRef.current = controller;
-    setConfirmingFifo(false);
     setErrorMessage(null);
     setProgress({ loaded: 0, total: draft.totalBytes, percent: 0 });
 
     try {
       const result = await uploadBundleWithProgress({
+        storageId: storage?.id,
         files: draft.items.map((item) => item.file),
         title,
         memo,
@@ -186,6 +207,7 @@ export function UploadPanel({
         onTriggerDialogue('returnHome');
         onAnnounceStatus?.('업로드를 취소했어요.', 'default');
       } else {
+        if (err instanceof ApiClientError && err.code === 'STORAGE_NOT_FOUND') onStoragesStale?.();
         setErrorMessage(err instanceof ApiClientError ? err.message : '업로드에 실패했습니다.');
         onTriggerDialogue('uploadFail');
       }
@@ -195,12 +217,33 @@ export function UploadPanel({
     }
   };
 
-  const handleSubmitClick = () => {
-    if (needsEviction) {
-      setConfirmingFifo(true);
+  // Takes the texts typed while the server is asked what the upload would delete.
+  const startUploadRef = useRef(startUpload);
+  startUploadRef.current = startUpload;
+
+  const handleSubmitClick = async () => {
+    if (!needsEviction) {
+      void startUpload();
       return;
     }
-    void startUpload();
+    // A tag that cannot be saved is told before anything else.
+    if (tagField.commitInput().error !== null) return;
+    const version = draftVersionRef.current;
+    const isCurrent = () => mountedRef.current && draftVersionRef.current === version;
+    setChecking(true);
+    setErrorMessage(null);
+    try {
+      const next = await fetchEvictions(storage.id, totalSelectedBytes);
+      if (!isCurrent()) return;
+      if (next.bundleCount > 0) setEviction(next);
+      else void startUploadRef.current();
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (err instanceof ApiClientError && err.code === 'STORAGE_NOT_FOUND') onStoragesStale?.();
+      setErrorMessage(err instanceof ApiClientError ? err.message : '업로드에 실패했습니다.');
+    } finally {
+      if (isCurrent()) setChecking(false);
+    }
   };
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
@@ -251,44 +294,16 @@ export function UploadPanel({
       type="button"
       className="ariel-btn royal submit"
       data-testid="upload-submit-btn"
-      disabled={isEmpty || blockedByBookmarks}
-      onClick={handleSubmitClick}
+      disabled={isEmpty || blockedByBookmarks || checking}
+      onClick={() => void handleSubmitClick()}
     >
       <Icon name="upload" size={isMobile ? 17 : 16} />
       <span>업로드</span>
     </button>
   );
-  const askingFifo = confirmingFifo && needsEviction && !uploading;
-  const fifoBanner = (
-    <div role="alert" className="notice-banner pearl">
-      <div>용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다.</div>
-      <div className="fifo-actions">
-        {!isMobile && pickButton}
-        <button
-          type="button"
-          className="ariel-btn pearl"
-          data-testid="upload-fifo-cancel-btn"
-          onClick={() => setConfirmingFifo(false)}
-        >
-          취소
-        </button>
-        <button
-          type="button"
-          className="ariel-btn royal submit"
-          data-testid="upload-fifo-confirm-btn"
-          onClick={() => void startUpload()}
-        >
-          확인 후 업로드
-        </button>
-      </div>
-    </div>
-  );
-
   const mobileFooter = (
     <div className="mobile-action-bar" data-testid="upload-bottom-action-bar">
-      {askingFifo ? (
-        fifoBanner
-      ) : progress !== null ? (
+      {progress !== null ? (
         <div className="flex items-center gap-[10px]">
           <UploadProgressBlock progress={progress} framed />
           {cancelButton}
@@ -299,9 +314,7 @@ export function UploadPanel({
     </div>
   );
 
-  const pcActions = askingFifo ? (
-    fifoBanner
-  ) : (
+  const pcActions = (
     <>
       {progress !== null && <UploadProgressBlock progress={progress} />}
       <div className="pc-actions">
@@ -443,6 +456,20 @@ export function UploadPanel({
       <PanelFrame
         testId="upload-panel"
         title="업로드"
+        beside={
+          <StorageTitle
+            storages={storages}
+            storage={storage}
+            onPick={
+              uploading || checking
+                ? undefined
+                : (id) => {
+                    resetNotices();
+                    onPickStorage?.(id);
+                  }
+            }
+          />
+        }
         onBackHome={onBackHome}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -458,6 +485,18 @@ export function UploadPanel({
           </div>
         )}
       </PanelFrame>
+
+      {eviction !== null && (
+        <EvictionDialog
+          eviction={eviction}
+          verb="업로드"
+          onCancel={() => setEviction(null)}
+          onConfirm={() => {
+            setEviction(null);
+            void startUpload();
+          }}
+        />
+      )}
 
       {draft.previewIndex >= 0 && (
         <LightboxModal

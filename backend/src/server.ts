@@ -9,6 +9,7 @@ import { createDeviceAuthPreHandler, registerRawBodyHashHook } from './auth/devi
 import { NonceStore } from './auth/nonceStore.js';
 import type { AppConfig } from './config.js';
 import { ArielDatabase } from './db/database.js';
+import { acquireInstanceLock } from './db/instanceLock.js';
 import { AppError, ForbiddenError, UnauthorizedError } from './errors.js';
 import { DirectEventHub } from './push/directEventHub.js';
 import { FcmHttpV1Sender, type FcmSender } from './push/fcmSender.js';
@@ -16,13 +17,17 @@ import { registerAdminRoutes } from './routes/adminRoutes.js';
 import { registerDeviceRoutes } from './routes/deviceRoutes.js';
 import { registerDirectTransferRoutes } from './routes/directTransferRoutes.js';
 import { registerSharedRoutes } from './routes/sharedRoutes.js';
+import { registerStorageRoutes } from './routes/storageRoutes.js';
 import { DirectTransferStorageService } from './storage/directTransferStorage.js';
+import type { DiskUsageProvider } from './storage/diskUsage.js';
+import { StorageRegistry } from './storage/storageRegistry.js';
 import { StorageService } from './storage/storageService.js';
 import { VideoService, type VideoServiceOptions } from './storage/videoService.js';
 
 export interface ArielDropServer {
   config: AppConfig;
   db: ArielDatabase;
+  storages: StorageRegistry;
   storage: StorageService;
   directStorage: DirectTransferStorageService;
   video: VideoService;
@@ -131,19 +136,18 @@ function installErrorHandler(app: FastifyInstance): void {
   });
 }
 
-function multipartOptions(config: AppConfig) {
-  return {
-    defParamCharset: 'utf8',
-    limits: {
-      fileSize: Math.max(config.maxStorageBytes, config.directTransferMaxStorageBytes),
-      files: Infinity,
-      // @fastify/multipart defaults this to 1000, which would cap the file count.
-      parts: Infinity,
-      fields: 100,
-      fieldSize: 1024 * 1024,
-    },
-  };
-}
+const MULTIPART_OPTIONS = {
+  defParamCharset: 'utf8',
+  limits: {
+    // The staging sessions stop a file at the capacity of its storage.
+    fileSize: Infinity,
+    files: Infinity,
+    // @fastify/multipart defaults this to 1000, which would cap the file count.
+    parts: Infinity,
+    fields: 100,
+    fieldSize: 1024 * 1024,
+  },
+};
 
 function resolveFastifyTrustProxy(
   trustProxy: AppConfig['trustProxy'],
@@ -164,17 +168,36 @@ function isDirectory(dir: string): boolean {
 
 export async function createArielDropServer(
   config: AppConfig,
-  options?: { nowProvider?: () => number; fcmSender?: FcmSender; video?: VideoServiceOptions },
+  options?: { nowProvider?: () => number; fcmSender?: FcmSender; video?: VideoServiceOptions; readDisk?: DiskUsageProvider },
 ): Promise<ArielDropServer> {
   const nowProvider = options?.nowProvider;
-  const db = new ArielDatabase(config.sqlitePath);
+  const lock = acquireInstanceLock(config.dataDir);
+  let db: ArielDatabase;
+  let storages: StorageRegistry;
+  try {
+    db = new ArielDatabase(config.sqlitePath);
+    try {
+      storages = new StorageRegistry(config, db);
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+  } catch (err) {
+    lock.release();
+    throw err;
+  }
+  const closeDatabases = () => {
+    storages.close();
+    db.close();
+    lock.release();
+  };
   const apps: FastifyInstance[] = [];
   let cleanupTimer: NodeJS.Timeout | null = null;
   const eventHub = new DirectEventHub();
   const video = new VideoService(config, options?.video);
 
   try {
-    const storage = new StorageService(config, db, video);
+    const storage = new StorageService(config, db, storages, video, options?.readDisk);
     const directStorage = new DirectTransferStorageService(config, db, { nowProvider, video });
     const fcmSender =
       options?.fcmSender ??
@@ -196,7 +219,10 @@ export async function createArielDropServer(
     await storage.cleanupOrphansOnStartup();
     await directStorage.ensureDirectories();
     await directStorage.cleanupOrphansOnStartup();
-    await video.cleanupOrphans(db.listAllActiveBundleIds(), db.listAllPendingDirectTransferIds());
+    await video.cleanupOrphans(
+      storages.listAllActiveBundleIds(),
+      db.listAllPendingDirectTransferIds(),
+    );
 
     if (config.directTransferCleanupIntervalMs > 0) {
       cleanupTimer = setInterval(() => {
@@ -219,10 +245,11 @@ export async function createArielDropServer(
         assertSameOriginRequest(request);
       }
     });
-    await internalApp.register(multipart, multipartOptions(config));
+    await internalApp.register(multipart, MULTIPART_OPTIONS);
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
-      await registerSharedRoutes(scope, { db, storage, video, config });
+      await registerSharedRoutes(scope, { storage, storages, video, config });
+      await registerStorageRoutes(scope, { storage });
       await registerDirectTransferRoutes(scope, {
         db,
         directStorage,
@@ -234,7 +261,7 @@ export async function createArielDropServer(
       });
     });
     await internalApp.register(async (scope) => {
-      await registerAdminRoutes(scope, { db, directStorage, eventHub });
+      await registerAdminRoutes(scope, { db, storage, directStorage, eventHub });
     });
 
     const { webDistDir } = config;
@@ -271,7 +298,7 @@ export async function createArielDropServer(
     });
     apps.push(externalApp);
     installErrorHandler(externalApp);
-    await externalApp.register(multipart, multipartOptions(config));
+    await externalApp.register(multipart, MULTIPART_OPTIONS);
     registerRawBodyHashHook(externalApp);
     externalApp.setNotFoundHandler((_request, reply) => reply.code(404).send(NOT_FOUND_BODY));
     externalApp.get('/healthz', async () => ({ ok: true, listener: 'external' }));
@@ -308,7 +335,8 @@ export async function createArielDropServer(
           throw err;
         }
       });
-      await registerSharedRoutes(protectedApp, { db, storage, video, config });
+      await registerSharedRoutes(protectedApp, { storage, storages, video, config });
+      await registerStorageRoutes(protectedApp, { storage });
       await registerDirectTransferRoutes(protectedApp, {
         db,
         directStorage,
@@ -334,7 +362,7 @@ export async function createArielDropServer(
           await video.shutdown();
           await Promise.all([internalApp.close(), externalApp.close()]);
         } finally {
-          db.close();
+          closeDatabases();
         }
       })();
       return stopping;
@@ -360,6 +388,7 @@ export async function createArielDropServer(
     return {
       config,
       db,
+      storages,
       storage,
       directStorage,
       video,
@@ -378,7 +407,7 @@ export async function createArielDropServer(
     eventHub.closeAll();
     await video.shutdown();
     await Promise.allSettled(apps.map((app) => app.close()));
-    db.close();
+    closeDatabases();
     throw err;
   }
 }

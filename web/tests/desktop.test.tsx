@@ -50,6 +50,7 @@ import {
   type DesktopState,
 } from '../src/desktop/bridge';
 import type { DirectTransferDto } from '../src/types/api';
+import { makeStorage, storageList } from './storageFixtures';
 
 const IDLE = { phase: 'idle', release: null, moved: 0, total: 0, error: null } as const;
 
@@ -155,15 +156,7 @@ const BUNDLE = {
   archiveUrl: '/api/v1/bundles/b1/archive',
   files: [FILE],
 };
-const STORAGE = {
-  usedBytes: 3,
-  maxBytes: 100,
-  availableBytes: 97,
-  bundleCount: 1,
-  fileCount: 1,
-  bookmarkedBytes: 0,
-  bookmarkedBundleCount: 0,
-};
+const STORAGE = makeStorage({ usedBytes: 3, maxBytes: 100, bundleCount: 1, fileCount: 1 });
 
 const called = (command: string) =>
   app.calls.filter(([name]) => name === command).map(([, args]) => args);
@@ -200,7 +193,7 @@ beforeEach(() => {
         ],
       };
     }
-    return STORAGE;
+    return storageList(STORAGE);
   };
 });
 afterEach(() => vi.restoreAllMocks());
@@ -300,7 +293,7 @@ describe('desktop app files', () => {
         const { bookmarked } = body as { bookmarked: boolean };
         return { bundle: { ...BUNDLE, bookmarked }, storage: STORAGE };
       }
-      if (method === 'POST') {
+      if (method === 'POST' && url.startsWith('/api/v1/bundles/batch-delete')) {
         deleted = true;
         return { deletedIds: ['b1'], deletedCount: 1, storage: { ...STORAGE, bundleCount: 0 } };
       }
@@ -309,12 +302,15 @@ describe('desktop app files', () => {
         return { items, total: items.length, limit: 50, offset: 0 };
       }
       if (url.startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
-      return { ...STORAGE, bundleCount: deleted ? 0 : 1 };
+      return storageList({ ...STORAGE, bundleCount: deleted ? 0 : 1 });
     };
     await open(makeState());
     await click(screen.getByTestId('pc-nav-download'));
     const listing = called('request').find(({ path }) => String(path).startsWith('/api/v1/bundles'));
-    expect(listing).toEqual({ method: 'GET', path: '/api/v1/bundles?limit=50&offset=0' });
+    expect(listing).toEqual({
+      method: 'GET',
+      path: '/api/v1/bundles?storageId=default&limit=50&offset=0',
+    });
 
     await click(screen.getByTestId('bundle-bookmark-btn-b1'));
     expect(called('request')).toContainEqual({
@@ -326,7 +322,8 @@ describe('desktop app files', () => {
 
     fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: '여행' } });
     await waitFor(() => {
-      const path = String(called('request').at(-1)?.path);
+      const paths = called('request').map((request) => String(request.path));
+      const path = paths.findLast((item) => item.startsWith('/api/v1/bundles?'))!;
       const query = new URL(path, 'http://localhost').searchParams;
       expect([query.get('q'), query.get('category')]).toEqual(['여행', 'all']);
     });
@@ -336,7 +333,7 @@ describe('desktop app files', () => {
     await click(screen.getByTestId('bulk-delete-confirm-btn'));
     expect(called('request')).toContainEqual({
       method: 'POST',
-      path: '/api/v1/bundles/batch-delete',
+      path: '/api/v1/bundles/batch-delete?storageId=default',
       body: { ids: ['b1'] },
     });
     expect(screen.getByTestId('download-empty')).toHaveTextContent('저장된 파일 묶음이 없어요');
@@ -679,7 +676,7 @@ describe('desktop app coming back online', () => {
     files: [{ ...FILE, id: `f${index}`, bundleId: `b${index}` }],
   });
   const storageRequests = () =>
-    called('request').filter(({ path }) => path === '/api/v1/storage').length;
+    called('request').filter(({ path }) => path === '/api/v1/storages').length;
   const bundleRequests = () =>
     called('request')
       .filter(({ path }) => String(path).startsWith('/api/v1/bundles'))
@@ -692,7 +689,7 @@ describe('desktop app coming back online', () => {
     let shifted = false;
     app.commands.request = ({ path }) => {
       const url = new URL(String(path), 'http://localhost');
-      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      if (url.pathname !== '/api/v1/bundles') return storageList(STORAGE);
       const limit = Number(url.searchParams.get('limit'));
       const offset = Number(url.searchParams.get('offset'));
       // A bundle added in between moves the later pages by one.
@@ -751,7 +748,7 @@ describe('desktop app coming back online', () => {
         if (failing) return Promise.reject({ status: 0, code: 'OFFLINE', message: '연결 실패' });
         return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
       }
-      return { ...STORAGE, usedBytes: used };
+      return storageList({ ...STORAGE, usedBytes: used });
     };
     await open(makeState());
     expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('3 B / 100 B');
@@ -785,7 +782,7 @@ describe('desktop app coming back online', () => {
     let loadMoreCalls = 0;
     app.commands.request = ({ path }) => {
       const url = new URL(String(path), 'http://localhost');
-      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      if (url.pathname !== '/api/v1/bundles') return storageList(STORAGE);
       const limit = Number(url.searchParams.get('limit'));
       const offset = Number(url.searchParams.get('offset'));
       if (offset === 50 && loadMoreCalls === 0) {

@@ -2,6 +2,7 @@ package com.arieldrop.app.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 enum class DeviceStatus {
@@ -55,8 +56,11 @@ data class HealthzResponse(
     val listener: String? = null,
 )
 
+/** Numbers of the storage a changed bundle lies in, which every change is answered with. */
 @Serializable
 data class StorageStatsDto(
+    val id: String,
+    val name: String,
     val usedBytes: Long,
     val maxBytes: Long,
     val availableBytes: Long,
@@ -64,10 +68,87 @@ data class StorageStatsDto(
     val fileCount: Int,
     val bookmarkedBytes: Long = 0L,
     val bookmarkedBundleCount: Int = 0,
+)
+
+@Serializable
+data class StorageDto(
+    val id: String,
+    val name: String,
+    val usedBytes: Long,
+    val maxBytes: Long,
+    val availableBytes: Long,
+    val bundleCount: Int,
+    val fileCount: Int,
+    val bookmarkedBytes: Long = 0L,
+    val bookmarkedBundleCount: Int = 0,
+    /** Bundles this device has not seen on its download screen yet. */
+    val unseenCount: Int = 0,
+    /** Largest capacity this storage can be given. */
+    val limitBytes: Long,
 ) {
     val usageRatio: Float
         get() = if (maxBytes <= 0L) 0f else (usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+
+    fun withStats(stats: StorageStatsDto): StorageDto = copy(
+        name = stats.name,
+        usedBytes = stats.usedBytes,
+        maxBytes = stats.maxBytes,
+        availableBytes = stats.availableBytes,
+        bundleCount = stats.bundleCount,
+        fileCount = stats.fileCount,
+        bookmarkedBytes = stats.bookmarkedBytes,
+        bookmarkedBundleCount = stats.bookmarkedBundleCount,
+    )
 }
+
+/** Disk of the server. */
+@Serializable
+data class ServerCapacityDto(
+    val totalBytes: Long,
+    val freeBytes: Long,
+    /** Used by anything but the stored bundles. */
+    val otherBytes: Long,
+    /** Capacity left for one more storage. */
+    val assignableBytes: Long,
+)
+
+@Serializable
+data class StorageListResponse(
+    val items: List<StorageDto>,
+    val server: ServerCapacityDto,
+)
+
+@Serializable
+data class CreateStorageRequest(
+    val name: String,
+    val maxBytes: Long,
+)
+
+@Serializable
+data class CreateStorageResponse(
+    val storage: StorageDto,
+)
+
+/** Fields that stay as they are are left out. */
+@Serializable
+data class UpdateStorageRequest(
+    val name: String? = null,
+    val maxBytes: Long? = null,
+    val confirmEviction: Boolean? = null,
+)
+
+@Serializable
+data class UpdateStorageResponse(
+    val storage: StorageDto,
+    val evictedBundleIds: List<String> = emptyList(),
+)
+
+/** The oldest bundles that have to be deleted to make room. */
+@Serializable
+data class EvictionDto(
+    val bundleCount: Int,
+    val totalBytes: Long,
+)
 
 @Serializable
 data class FileDto(
@@ -363,6 +444,8 @@ fun formatWithKoreanRo(name: String): String {
 data class ApiErrorDto(
     val code: String,
     val message: String,
+    /** Its shape depends on the code. */
+    val details: JsonElement? = null,
 )
 
 @Serializable
@@ -374,6 +457,7 @@ class ArielApiException(
     val statusCode: Int,
     val code: String,
     override val message: String,
+    val details: JsonElement? = null,
 ) : Exception(message)
 
 data class PublicKeyInfo(

@@ -35,6 +35,8 @@ import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielPortraitDock
 import com.arieldrop.app.ui.components.LocalVideoPlaybackHost
+import com.arieldrop.app.ui.components.StoragePickerSheet
+import com.arieldrop.app.ui.components.StorageTitle
 import com.arieldrop.app.ui.components.VideoPlaybackHost
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
@@ -71,7 +73,6 @@ fun ArielAppRoot(
                 when {
                     state.route == ScreenRoute.BUNDLE_EDIT -> when {
                         state.bundleEdit.isSaving -> ArielIntent.CancelActiveBundleEditSave
-                        state.bundleEdit.confirmingFifoSave -> ArielIntent.CancelFifoBundleEdit
                         else -> ArielIntent.CancelBundleEdit
                     }
                     state.searchDropdownOpen -> ArielIntent.SetSearchDropdownOpen(false)
@@ -108,6 +109,15 @@ fun ArielAppRoot(
                         modifier = screen,
                     )
                 }
+            }
+            if (state.storagePickerOpen && state.canPickStorage) {
+                StoragePickerSheet(
+                    storages = state.storages,
+                    selectedId = state.pickedStorage?.id,
+                    onPick = { onIntent(ArielIntent.PickStorage(it)) },
+                    onDismiss = { onIntent(ArielIntent.CloseStoragePicker) },
+                    bottomInset = safeInsets.asPaddingValues().calculateBottomPadding(),
+                )
             }
         }
     }
@@ -164,6 +174,23 @@ internal fun InnerTitle(text: String) {
     )
 }
 
+/** Name of the storage right of a screen title, once there are several. Where it can be changed it opens the list. */
+@Composable
+internal fun RowScope.StorageBesideTitle(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    if (!state.hasSeveralStorages) return
+    val storage = state.pickedStorage ?: return
+    StorageTitle(
+        name = storage.name,
+        isPickerOpen = state.storagePickerOpen,
+        onClick = if (state.canPickStorage) {
+            { onIntent(ArielIntent.OpenStoragePicker) }
+        } else {
+            null
+        },
+        modifier = Modifier.weight(1f, fill = false),
+    )
+}
+
 /**
  * Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock.
  * [header] takes the place of the back button, the title and the action. The back button sends
@@ -175,7 +202,7 @@ internal fun InnerScreen(
     state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
-    titleBadge: (@Composable () -> Unit)? = null,
+    besideTitle: (@Composable RowScope.() -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
     header: (@Composable RowScope.() -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
@@ -217,7 +244,7 @@ internal fun InnerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         InnerTitle(title)
-                        titleBadge?.invoke()
+                        besideTitle?.invoke(this)
                     }
                     headerAction?.invoke()
                 }

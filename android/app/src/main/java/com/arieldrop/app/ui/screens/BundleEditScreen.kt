@@ -1,7 +1,5 @@
 package com.arieldrop.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +35,7 @@ import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.BundleEditLightboxDialog
 import com.arieldrop.app.ui.components.ClearFilesLink
 import com.arieldrop.app.ui.components.EditLightboxImage
+import com.arieldrop.app.ui.components.EvictionDialog
 import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
 import com.arieldrop.app.ui.components.FileRail
@@ -53,6 +51,8 @@ import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
+import com.arieldrop.app.ui.components.rememberRevealRequester
+import com.arieldrop.app.ui.components.revealTarget
 import com.arieldrop.app.ui.components.tagSuggestionArea
 import com.arieldrop.app.ui.components.tagSuggestionField
 import com.arieldrop.app.ui.components.tagSuggestionScreen
@@ -130,15 +130,25 @@ fun BundleEditScreen(
         if (added) railState.animateScrollToItem(edit.existingFiles.size + edit.newFiles.lastIndex)
     }
 
-    val maxBytes = state.storage?.maxBytes ?: 0L
+    val maxBytes = state.editStorage?.maxBytes ?: 0L
     // The notice inside the card already explains these failures.
     val explained = state.editExceedsMaxStorage || state.isEditBlockedByBookmarks
+    val notice = rememberRevealRequester()
+    var shownStorageId by rememberSaveable { mutableStateOf(edit.storageId) }
+    LaunchedEffect(edit.storageId) {
+        // A storage without enough room was picked, so the reason why nothing can be saved has to be seen.
+        val picked = edit.storageId != shownStorageId
+        shownStorageId = edit.storageId
+        if (picked && explained) notice.reveal()
+    }
+    val noticePlace = Modifier.revealTarget(notice)
 
     InnerScreen(
         title = "수정하기",
         state = state.copy(errorMessage = if (explained) null else edit.errorMessage),
         onIntent = onIntent,
         modifier = modifier.tagSuggestionScreen(tagAnchor),
+        besideTitle = { StorageBesideTitle(state, onIntent) },
         bottomBar = { EditActionBar(state, onIntent) },
         backIntent = ArielIntent.CancelBundleEdit,
         backDescription = "뒤로가기",
@@ -247,15 +257,15 @@ fun BundleEditScreen(
                             } else {
                                 "북마크된 묶음으로 저장 공간이 부족해 저장할 수 없습니다"
                             },
-                            trailing = "북마크 ${formatBytes(state.storage?.bookmarkedBytes ?: 0L)} / ${formatBytes(maxBytes)}",
-                            modifier = Modifier.testTag("edit_bookmark_banner"),
+                            trailing = "북마크 ${formatBytes(state.bookmarkedBytesBesideEdit)} / ${formatBytes(maxBytes)}",
+                            modifier = noticePlace.testTag("edit_bookmark_banner"),
                         )
                     }
                     if (state.editExceedsMaxStorage) {
                         RoseNotice(
                             message = "단일 묶음 상한을 초과했습니다 (413)",
                             trailing = "${formatBytes(edit.finalKnownBytes)} / ${formatBytes(maxBytes)}",
-                            modifier = Modifier.testTag("edit_oversize_banner"),
+                            modifier = noticePlace.testTag("edit_oversize_banner"),
                         )
                     }
                     ArielButton(
@@ -287,6 +297,16 @@ fun BundleEditScreen(
                 onIntent(ArielIntent.PickMedia)
             },
             bottomInset = LocalSafeInsets.current.asPaddingValues().calculateBottomPadding(),
+        )
+    }
+
+    edit.eviction?.takeIf { state.canSaveBundleEdit }?.let {
+        EvictionDialog(
+            action = "저장",
+            eviction = it,
+            onConfirm = { onIntent(ArielIntent.ConfirmBundleEditEviction) },
+            onDismiss = { onIntent(ArielIntent.CancelBundleEditEviction) },
+            tag = "edit_eviction",
         )
     }
 
@@ -371,7 +391,7 @@ private fun EditTagField(edit: BundleEditUiState, tagAnchor: TagSuggestionAnchor
     }
 }
 
-/** Save button, running progress, or the automatic deletion notice, right above the dock. */
+/** Save button or running progress, right above the dock. */
 @Composable
 private fun EditActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
     val edit = state.bundleEdit
@@ -379,8 +399,8 @@ private fun EditActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
         .testTag("edit_bottom_action_bar")
         .fillMaxWidth()
         .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
-    when {
-        edit.isSaving -> Row(
+    if (edit.isSaving) {
+        Row(
             modifier = bar,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -403,43 +423,8 @@ private fun EditActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
                 modifier = Modifier.testTag("edit_cancel_button"),
             )
         }
-        edit.confirmingFifoSave && state.canSaveBundleEdit -> {
-            val shape = RoundedCornerShape(12.dp)
-            Column(
-                modifier = bar
-                    .testTag("edit_fifo_confirm")
-                    .background(ArielColors.NoteSurface, shape)
-                    .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.42f), shape)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ArielText(
-                    text = "용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다.",
-                    size = 12.5f,
-                    weight = FontWeight.SemiBold,
-                    color = ArielColors.GoldDeep,
-                    lineHeight = 18.75f,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ArielButton(
-                        text = "취소",
-                        onClick = { onIntent(ArielIntent.CancelFifoBundleEdit) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("edit_fifo_cancel_button"),
-                    )
-                    ArielButton(
-                        text = "확인 후 저장",
-                        onClick = { onIntent(ArielIntent.ConfirmFifoBundleEdit) },
-                        style = ArielButtonStyle.ROYAL,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("edit_fifo_confirm_button"),
-                    )
-                }
-            }
-        }
-        else -> Column(bar) {
+    } else {
+        Column(bar) {
             ArielButton(
                 text = "저장",
                 onClick = { onIntent(ArielIntent.RequestSaveBundleEdit) },

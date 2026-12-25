@@ -12,6 +12,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
@@ -87,8 +88,10 @@ import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferFileDto
 import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.DirectTransferTargetDto
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.ServerCapacityDto
+import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.ui.components.ArielCharacterAssets
@@ -108,6 +111,9 @@ import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.state.SettingsUiState
+import com.arieldrop.app.ui.state.StorageAlert
+import com.arieldrop.app.ui.state.StorageFormUiState
+import com.arieldrop.app.ui.state.StorageSettingsUiState
 import com.arieldrop.app.ui.state.withBundleTagSearch
 import com.arieldrop.app.ui.state.withClearedSearch
 import com.arieldrop.app.ui.state.withCommittedSearchSlot
@@ -137,6 +143,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -149,6 +156,19 @@ class ArielScreenRenderTest {
     private val context: Application get() = ApplicationProvider.getApplicationContext()
 
     private val line = DialogueLine(ArielExpression.DEFAULT, "뭘 할래요?")
+
+    private fun storage(id: String, name: String, used: Long, max: Long, bookmarked: Long = 0L) = StorageDto(
+        id = id,
+        name = name,
+        usedBytes = used,
+        maxBytes = max,
+        availableBytes = max - used,
+        bundleCount = 1,
+        fileCount = 1,
+        bookmarkedBytes = bookmarked,
+        bookmarkedBundleCount = if (bookmarked > 0L) 1 else 0,
+        limitBytes = max,
+    )
 
     private fun baseState(
         route: ScreenRoute,
@@ -165,14 +185,10 @@ class ArielScreenRenderTest {
         deviceStatus = status,
         deviceId = "device-1",
         fingerprint = "0123456789abcdef0123456789abcdef",
-        storage = StorageStatsDto(
-            usedBytes = 1_288_490_189L,
-            maxBytes = 32_212_254_720L,
-            availableBytes = 30_923_764_531L,
-            bundleCount = 4,
-            fileCount = 9,
+        storages = listOf(
+            storage("s1", "기본", used = 1_288_490_189L, max = 32_212_254_720L)
+                .copy(bundleCount = 9, unseenCount = 4),
         ),
-        bundleTotal = 4,
     )
 
     private fun render(
@@ -367,6 +383,7 @@ class ArielScreenRenderTest {
         assertTrue(badge.height >= 22.dp)
         assertTrue(badge.width >= 24.dp)
         composeRule.onNodeWithTag("download_count_badge").assertTextEquals("4")
+        assertTrue(collectTexts().contains("미확인 다운로드 4건"))
         val visibleBadge = composeRule.onNodeWithTag("download_count_badge").getBoundsInRoot()
         assertTrue("Badge must not be clipped", abs((visibleBadge.width - badge.width).value) <= 0.5f)
         assertTrue("Badge must not be clipped", abs((visibleBadge.height - badge.height).value) <= 0.5f)
@@ -584,7 +601,7 @@ class ArielScreenRenderTest {
     fun lobbyStorageBarFallsBackToUnknownOnLoadError() {
         render(
             baseState(ScreenRoute.LOBBY).copy(
-                storage = null,
+                storages = emptyList(),
                 isLoadingData = false,
                 errorMessage = "네트워크 오류가 발생했습니다",
             ),
@@ -865,20 +882,56 @@ class ArielScreenRenderTest {
     }
 
     @Test
-    fun uploadOversizeAndFifoConfirmRenderInline() {
+    fun uploadOversizeRendersInline() {
         render(
             baseState(ScreenRoute.UPLOAD).copy(
-                storage = StorageStatsDto(usedBytes = 800L, maxBytes = 1_000L, availableBytes = 200L, bundleCount = 1, fileCount = 1),
+                storages = listOf(storage("s1", "기본", used = 800L, max = 1_000L)),
                 uploadFiles = listOf(UploadFileDraft("content://test/1", "big.bin", "application/octet-stream", 1_200L)),
-                confirmingFifoUpload = true,
             ),
         )
 
         composeRule.onNodeWithTag("upload_clear_button").assertExists()
         composeRule.onNodeWithTag("upload_oversize_banner", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("upload_fifo_cancel_button").assertExists()
-        composeRule.onNodeWithTag("upload_fifo_confirm_button").assertExists()
         assertCleanText()
+    }
+
+    private fun assertAlert(tag: String, title: String, text: String?, confirm: String) {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("${tag}_title").assertIsDisplayed().assertTextEquals(title)
+        if (text == null) {
+            composeRule.onNodeWithTag("${tag}_text").assertDoesNotExist()
+        } else {
+            composeRule.onNodeWithTag("${tag}_text").assertIsDisplayed().assertTextEquals(text)
+        }
+        composeRule.onNodeWithTag("${tag}_cancel").assertIsDisplayed().assertTextEquals("취소")
+        composeRule.onNodeWithTag("${tag}_confirm").assertIsDisplayed().assertTextEquals(confirm)
+        val panel = bounds(tag)
+        assertEquals(328f, panel.width.value, 0.5f)
+        assertEquals("Centered", 206f, (panel.left.value + panel.right.value) / 2f, 0.5f)
+        assertCleanText()
+    }
+
+    @Test
+    fun uploadThatDeletesBundlesAsksInADialog() {
+        val (_, intents) = renderChanging(
+            baseState(ScreenRoute.UPLOAD).copy(
+                uploadFiles = listOf(UploadFileDraft("content://test/1", "a.bin", "application/octet-stream", 300L)),
+                uploadEviction = EvictionDto(bundleCount = 2, totalBytes = 1_288_490_189L),
+            ),
+        )
+        assertAlert(
+            tag = "upload_eviction",
+            title = "오래된 묶음을 삭제하고 업로드할까요?",
+            text = "용량 상한을 넘어 묶음 2개, 1.2 GB가 삭제됩니다.",
+            confirm = "삭제하고 업로드",
+        )
+        composeRule.onNodeWithTag("upload_submit_button").assertExists()
+        composeRule.onNodeWithTag("upload_eviction_confirm").performClick()
+        composeRule.onNodeWithTag("upload_eviction_cancel").performClick()
+        assertEquals(
+            listOf<ArielIntent>(ArielIntent.ConfirmUploadEviction, ArielIntent.CancelUploadEviction),
+            intents,
+        )
     }
 
     @Test
@@ -919,40 +972,316 @@ class ArielScreenRenderTest {
 
     @Test
     fun uploadIsBlockedWhileBookmarksLeaveNoRoom() {
-        fun storage(bookmarked: Long) = StorageStatsDto(
-            usedBytes = 1_000L,
-            maxBytes = 1_000L,
-            availableBytes = 0L,
-            bundleCount = 1,
-            fileCount = 1,
-            bookmarkedBytes = bookmarked,
-            bookmarkedBundleCount = 1,
-        )
+        fun storages(bookmarked: Long) = listOf(storage("s1", "기본", used = 1_000L, max = 1_000L, bookmarked))
         val (state, _) = renderChanging(
             baseState(ScreenRoute.UPLOAD).copy(
-                storage = storage(bookmarked = 1_000L),
+                storages = storages(bookmarked = 1_000L),
                 uploadFiles = listOf(UploadFileDraft("content://test/1", "a.bin", "application/octet-stream", 300L)),
-                confirmingFifoUpload = true,
+                uploadEviction = EvictionDto(1, 100L),
             ),
         )
         fun assertBlocked(message: String, amount: String) {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("upload_bookmark_banner", useUnmergedTree = true).assertExists()
             assertTrue("${collectTexts()}", collectTexts().containsAll(listOf(message, amount)))
-            composeRule.onNodeWithTag("upload_fifo_confirm_button").assertDoesNotExist()
+            composeRule.onNodeWithTag("upload_eviction").assertDoesNotExist()
             composeRule.onNodeWithTag("upload_submit_button").assertIsDisplayed().assertIsNotEnabled()
             assertCleanText()
         }
         assertBlocked("북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다", "북마크 1000 B / 1000 B")
         capture("upload_bookmark_full")
 
-        state.value = state.value.copy(storage = storage(bookmarked = 800L))
+        state.value = state.value.copy(storages = storages(bookmarked = 800L))
         assertBlocked("북마크된 묶음으로 저장 공간이 부족해 업로드할 수 없습니다", "북마크 800 B / 1000 B")
 
-        state.value = state.value.copy(storage = storage(bookmarked = 700L))
+        state.value = state.value.copy(storages = storages(bookmarked = 700L))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("upload_bookmark_banner", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithTag("upload_fifo_confirm_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("upload_eviction").assertIsDisplayed()
+    }
+
+    // Storages
+
+    private val gb = 1024L * 1024L * 1024L
+
+    private fun gigabytes(value: Double): Long = (value * gb).toLong()
+
+    /** The numbers of the UI design: the default storage, the picked one and a small one. */
+    private fun storagesState(route: ScreenRoute) = baseState(route).copy(
+        storages = listOf(
+            storage("s1", "기본", gigabytes(5.4), 30 * gb).copy(bundleCount = 3, unseenCount = 2, limitBytes = 108 * gb),
+            storage("s2", "업무", gigabytes(12.8), 50 * gb, bookmarked = gigabytes(4.2))
+                .copy(bundleCount = 4, unseenCount = 1, limitBytes = 128 * gb),
+            storage("s3", "개인", gigabytes(3.1), 20 * gb, bookmarked = gigabytes(1.6))
+                .copy(bundleCount = 3, unseenCount = 1, limitBytes = 98 * gb),
+        ),
+        serverCapacity = ServerCapacityDto(
+            totalBytes = gigabytes(192.7),
+            freeBytes = gigabytes(157.6),
+            otherBytes = gigabytes(13.8),
+            assignableBytes = 78 * gb,
+        ),
+        selectedStorageId = "s2",
+    )
+
+    private fun assertVerticallyCentered(tag: String, otherTag: String) {
+        val (first, second) = bounds(tag) to bounds(otherTag)
+        assertEquals(
+            "$tag and $otherTag",
+            (first.top + first.bottom).value / 2f,
+            (second.top + second.bottom).value / 2f,
+            0.5f,
+        )
+    }
+
+    @Test
+    fun lobbyNamesTheStorageAndOpensTheList() {
+        val (state, intents) = renderChanging(baseState(ScreenRoute.LOBBY))
+        val single = bounds("storage_bar")
+        composeRule.onNodeWithTag("storage_chevron", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(composeRule.onNodeWithTag("storage_bar").fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick) == null)
+
+        state.value = storagesState(ScreenRoute.LOBBY)
+        composeRule.waitForIdle()
+        assertEquals("The card keeps its height", single, bounds("storage_bar"))
+        val texts = collectTexts()
+        assertFalse(texts.contains("STORAGE"))
+        assertTrue("$texts", texts.containsAll(listOf("업무", "12.8 GB / 50 GB", "스토리지 변경, 현재 업무")))
+        composeRule.onNodeWithTag("download_count_badge").assertTextEquals("1")
+        assertVerticallyCentered("storage_name", "storage_chevron")
+        capture("storage_lobby")
+        composeRule.onNodeWithTag("storage_bar").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.OpenStoragePicker), intents)
+
+        intents.clear()
+        state.value = state.value.copy(storagePickerOpen = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("storage_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("storage_option_s2").assertIsSelected().assertTextEquals("업무", "12.8 GB / 50 GB")
+        composeRule.onNodeWithTag("storage_option_s1").assertTextEquals("기본", "5.4 GB / 30 GB")
+        composeRule.onNodeWithTag("storage_option_s3").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.PickStorage("s3")), intents)
+        assertCleanText()
+
+        intents.clear()
+        backInDialog()
+        assertEquals("Back only closes the list", listOf<ArielIntent>(ArielIntent.CloseStoragePicker), intents)
+    }
+
+    @Test
+    fun lobbyHidesTheBadgeWithoutUnseenBundles() {
+        val state = storagesState(ScreenRoute.LOBBY)
+        render(state.copy(storages = state.storages.map { it.copy(unseenCount = 0) }))
+        composeRule.onNodeWithTag("download_count_badge").assertDoesNotExist()
+    }
+
+    @Test
+    fun titlesNameTheStorageUntilItIsFixed() {
+        val (state, intents) = renderChanging(storagesState(ScreenRoute.DOWNLOAD).copy(bundles = fixtureBundles()))
+        fun show(next: ArielUiState) {
+            state.value = next
+            composeRule.waitForIdle()
+        }
+        fun assertPicker(name: String) {
+            composeRule.onNodeWithTag("storage_name", useUnmergedTree = true).assertTextEquals(name)
+            composeRule.onNodeWithTag("storage_chevron", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(bounds("screen_title").right.value + 8f, bounds("storage_title").left.value, 0.5f)
+            assertVerticallyCentered("screen_title", "storage_title")
+            assertVerticallyCentered("storage_name", "storage_chevron")
+        }
+        fun assertFixed(name: String) {
+            composeRule.onNodeWithTag("storage_name", useUnmergedTree = true).assertTextEquals(name)
+            composeRule.onNodeWithTag("storage_chevron", useUnmergedTree = true).assertDoesNotExist()
+        }
+        assertPicker("업무")
+        composeRule.onNodeWithTag("storage_title").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.OpenStoragePicker), intents)
+
+        show(state.value.copy(storages = state.value.storages.map { it.copy(name = "열글자로지은긴별명임") }))
+        assertPicker("열글자로지은긴별명임")
+        assertTrue(bounds("storage_title").right <= bounds("bulk_delete_mode_btn").left)
+
+        show(storagesState(ScreenRoute.DOWNLOAD).copy(bundles = fixtureBundles(), isDeleteMode = true))
+        composeRule.onNodeWithTag("storage_chevron", useUnmergedTree = true).assertDoesNotExist()
+
+        show(storagesState(ScreenRoute.UPLOAD).copy(viewStorageId = "s3"))
+        assertPicker("개인")
+        show(state.value.copy(isUploading = true, uploadStorageId = "s1"))
+        assertFixed("기본")
+
+        val edit = editState { it.copy(sourceStorageId = "s2", storageId = "s3") }.bundleEdit
+        show(storagesState(ScreenRoute.BUNDLE_EDIT).copy(bundleEdit = edit))
+        assertPicker("개인")
+        show(state.value.copy(bundleEdit = edit.copy(isSaving = true)))
+        assertFixed("개인")
+
+        show(baseState(ScreenRoute.UPLOAD))
+        composeRule.onNodeWithTag("storage_title").assertDoesNotExist()
+        assertCleanText()
+    }
+
+    @Test
+    fun editRevealsWhyThePickedStorageIsTooSmall() {
+        val small = storagesState(ScreenRoute.BUNDLE_EDIT).let { state ->
+            state.copy(storages = state.storages.map { if (it.id == "s3") it.copy(maxBytes = 1_000L, bookmarkedBytes = 0L) else it })
+        }
+        val edit = editState {
+            it.copy(
+                sourceStorageId = "s2",
+                storageId = "s2",
+                memoInput = "긴 메모\n".repeat(12),
+                tags = (1..18).map { tag -> "태그 번호 $tag" },
+            )
+        }.bundleEdit
+        val (state, _) = renderChanging(small.copy(bundleEdit = edit))
+        state.value = state.value.copy(bundleEdit = edit.copy(storageId = "s3"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_oversize_banner").assertIsDisplayed()
+        assertEquals(
+            "Clear of the faded edge",
+            bounds("edit_bottom_action_bar").top.value - 16f,
+            bounds("edit_oversize_banner").bottom.value,
+            0.5f,
+        )
+        composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun settingsListTheStoragesAboveTheUpdate() {
+        val (_, intents) = renderChanging(storagesState(ScreenRoute.SETTINGS))
+        composeRule.onNodeWithTag("settings_storage_card").performScrollTo()
+        val card = bounds("settings_storage_card")
+        assertEquals(card.bottom.value + 12f, bounds("settings_update_card").top.value, 0.5f)
+        assertEquals(bounds("settings_video_card").bottom.value + 12f, card.top.value, 0.5f)
+        composeRule.onNodeWithTag("server_free").assertTextEquals("서버 용량", "158 GB", "남음")
+        composeRule.onNodeWithTag("server_assignable").assertTextEquals("배정 가능", "78 GB")
+        val gauge = bounds("server_gauge_assigned")
+        val whole = card.width.value - 34f
+        assertEquals(whole * (13.8f + 100f) / 192.7f, gauge.width.value, 1f)
+        assertEquals(whole * (192.7f - 157.6f) / 192.7f, bounds("server_gauge_used").width.value, 1f)
+        assertTrue(collectTexts().containsAll(listOf("기본", "5.4 GB / 30 GB", "개인", "3.1 GB / 20 GB")))
+        capture("storage_settings")
+
+        composeRule.onNodeWithTag("storage_edit_s2").performScrollTo().performClick()
+        composeRule.onNodeWithTag("storage_delete_s3").performScrollTo().performClick()
+        composeRule.onNodeWithTag("storage_add_button").performScrollTo().assertTextEquals("스토리지 추가").performClick()
+        assertEquals(
+            listOf(
+                ArielIntent.OpenStorageForm("s2"),
+                ArielIntent.AskDeleteStorage("s3"),
+                ArielIntent.OpenStorageForm(null),
+            ),
+            intents,
+        )
+        assertCleanText()
+    }
+
+    @Test
+    fun onlyStorageCannotBeDeletedAndAFullServerTakesNoOther() {
+        val state = storagesState(ScreenRoute.SETTINGS)
+        render(
+            state.copy(
+                storages = state.storages.take(1),
+                serverCapacity = state.serverCapacity?.copy(assignableBytes = 0L),
+            ),
+        )
+        composeRule.onNodeWithTag("storage_edit_s1").assertExists()
+        composeRule.onNodeWithTag("storage_delete_s1").assertDoesNotExist()
+        composeRule.onNodeWithTag("storage_add_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("server_assignable").assertTextEquals("배정 가능", "0 B")
+    }
+
+    @Test
+    fun storageFormExplainsWhatCannotBeSaved() {
+        fun edit(state: ArielUiState, name: String, capacity: String, error: String? = null) = state.copy(
+            storageSettings = StorageSettingsUiState(
+                form = StorageFormUiState(state.findStorage("s2"), name, capacity, error),
+            ),
+        )
+        val initial = storagesState(ScreenRoute.SETTINGS)
+        val (state, intents) = renderChanging(edit(initial, "업무", "200"))
+        fun show(next: ArielUiState) {
+            state.value = next
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithTag("storage_name_input").assertIsFocused().assertTextEquals("업무")
+        composeRule.onNodeWithTag("storage_form_save").assertIsDisplayed().assertIsNotEnabled().assertTextEquals("저장")
+        composeRule.onNodeWithTag("storage_item_s2").assertDoesNotExist()
+        composeRule.onNodeWithTag("storage_name_count").assertTextEquals("2 / 10")
+        composeRule.onNodeWithTag("storage_capacity_limit").assertTextEquals("최대 128 GB")
+        composeRule.onNodeWithTag("storage_form_notice").assertDoesNotExist()
+        composeRule.onNodeWithTag("storage_add_button").assertExists()
+
+        show(edit(initial, "업무", "3"))
+        assertTrue(collectTexts().containsAll(listOf("북마크된 묶음보다 작게 줄일 수 없습니다", "북마크 4.2 GB")))
+        composeRule.onNodeWithTag("storage_form_save").assertIsNotEnabled()
+        show(edit(initial, "업무", "60", error = "서버 용량보다 크게 저장할 수 없습니다"))
+        assertTrue(collectTexts().contains("서버 용량보다 크게 저장할 수 없습니다"))
+        composeRule.onNodeWithTag("storage_form_save").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("storage_form_cancel").performScrollTo().performClick()
+        composeRule.onNodeWithTag("storage_name_input").performScrollTo().performTextInput("용")
+        composeRule.onNodeWithTag("storage_capacity_input").performScrollTo().performTextInput("5")
+        assertEquals(ArielIntent.SubmitStorageForm, intents[0])
+        assertEquals(ArielIntent.CloseStorageForm, intents[1])
+        assertTrue("$intents", intents.any { it is ArielIntent.StorageNameChanged && it.value.contains("용") })
+        assertTrue("$intents", intents.any { it is ArielIntent.StorageCapacityChanged && it.value.contains("5") })
+
+        show(initial.copy(storageSettings = StorageSettingsUiState(form = StorageFormUiState(capacity = "30"))))
+        composeRule.onNodeWithTag("storage_name_count").assertTextEquals("0 / 10")
+        composeRule.onNodeWithTag("storage_capacity_limit").assertTextEquals("최대 78 GB")
+        composeRule.onNodeWithTag("storage_form_save").assertIsDisplayed().assertIsNotEnabled().assertTextEquals("추가")
+        composeRule.onNodeWithTag("storage_add_button").assertDoesNotExist()
+        assertCleanText()
+    }
+
+    @Test
+    fun storageAlertsNameWhatIsDeleted() {
+        val initial = storagesState(ScreenRoute.SETTINGS)
+        fun alert(alert: StorageAlert) = initial.copy(storageSettings = StorageSettingsUiState(alert = alert))
+        val (state, intents) = renderChanging(alert(StorageAlert.Delete("s3")))
+        assertAlert(
+            tag = "storage_alert",
+            title = "'개인' 스토리지를 삭제할까요?",
+            text = "저장된 묶음 3개, 3.1 GB도 함께 삭제됩니다.",
+            confirm = "삭제 확인",
+        )
+        assertTrue(collectTexts().contains("북마크 1개 포함"))
+        composeRule.onNodeWithTag("storage_alert_confirm").performClick()
+        backInDialog()
+        assertEquals(listOf<ArielIntent>(ArielIntent.ConfirmStorageAlert, ArielIntent.CancelStorageAlert), intents)
+
+        state.value = alert(StorageAlert.Shrink("s2", "10", EvictionDto(1, gigabytes(2.1))))
+        assertAlert(
+            tag = "storage_alert",
+            title = "'업무' 용량을 10 GB로 줄일까요?",
+            text = "오래된 묶음 1개, 2.1 GB가 바로 삭제됩니다.",
+            confirm = "삭제하고 저장",
+        )
+        composeRule.onNodeWithTag("storage_alert_note").assertDoesNotExist()
+
+        state.value = alert(StorageAlert.Delete("s1")).let { empty ->
+            empty.copy(storages = empty.storages.map { it.copy(bundleCount = 0, usedBytes = 0L) })
+        }
+        assertAlert("storage_alert", "'기본' 스토리지를 삭제할까요?", text = null, confirm = "삭제 확인")
+    }
+
+    @Test
+    fun settingsWithoutStorageListSayWhy() {
+        val missing = baseState(ScreenRoute.SETTINGS).copy(storages = emptyList())
+        val (state, _) = renderChanging(missing.copy(isLoadingData = true))
+        composeRule.onNodeWithTag("settings_storage_card").assertExists()
+        composeRule.onNodeWithTag("settings_storage_error").assertDoesNotExist()
+
+        state.value = missing
+        composeRule.waitForIdle()
+        assertTrue(
+            collectTexts().containsAll(listOf("STORAGE", "스토리지 설정", "스토리지 정보를 불러오지 못했습니다")),
+        )
+        assertCleanText()
+
+        state.value = storagesState(ScreenRoute.SETTINGS).copy(deviceStatus = DeviceStatus.PENDING)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_storage_card").assertDoesNotExist()
     }
 
     // Download
@@ -1011,7 +1340,6 @@ class ArielScreenRenderTest {
         render(baseState(ScreenRoute.DOWNLOAD).copy(bundles = bundles))
 
         assertPortraitDock()
-        composeRule.onNodeWithTag("download_header_count_badge").assertTextEquals("4")
         composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
         composeRule.onNodeWithTag("bundle_file_rail_alpha").assertIsDisplayed()
         composeRule.onNodeWithTag("file_ext_a1", useUnmergedTree = true).assertTextEquals("PNG")
@@ -1257,6 +1585,8 @@ class ArielScreenRenderTest {
             bundleEdit = change(
                 BundleEditUiState(
                     bundleId = bundle.id,
+                    sourceStorageId = "s1",
+                    storageId = "s1",
                     originalTotalBytes = bundle.totalSize,
                     existingFiles = bundle.files,
                     titleInput = "여행 사진",
@@ -1344,26 +1674,20 @@ class ArielScreenRenderTest {
 
     @Test
     fun bundleEditExplainsWhyItCannotBeSaved() {
-        fun storage(used: Long, bookmarked: Long) = StorageStatsDto(
-            usedBytes = used,
-            maxBytes = 2_000_000L,
-            availableBytes = 2_000_000L - used,
-            bundleCount = 2,
-            fileCount = 3,
-            bookmarkedBytes = bookmarked,
-        )
+        fun storages(used: Long, bookmarked: Long) =
+            listOf(storage("s1", "기본", used, max = 2_000_000L, bookmarked))
         val (state, intents) = renderChanging(
-            editState { it.copy(newFiles = listOf(newPhoto.copy(sizeBytes = 1_000_000L)), confirmingFifoSave = true) }
-                .copy(storage = storage(used = 1_900_000L, bookmarked = 0L)),
+            editState { it.copy(newFiles = listOf(newPhoto.copy(sizeBytes = 1_000_000L)), eviction = EvictionDto(1, 100L)) }
+                .copy(storages = storages(used = 1_900_000L, bookmarked = 0L)),
         )
         composeRule.onNodeWithTag("edit_oversize_banner", useUnmergedTree = true).assertExists()
         assertTrue(collectTexts().contains("단일 묶음 상한을 초과했습니다 (413)"))
         composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
-        composeRule.onNodeWithTag("edit_fifo_confirm").assertDoesNotExist()
+        composeRule.onNodeWithTag("edit_eviction").assertDoesNotExist()
         capture("bundle_edit_oversize")
 
-        state.value = editState { it.copy(confirmingFifoSave = true) }
-            .copy(storage = storage(used = 2_000_000L, bookmarked = 2_000_000L))
+        state.value = editState { it.copy(eviction = EvictionDto(1, 100L)) }
+            .copy(storages = storages(used = 2_000_000L, bookmarked = 2_000_000L))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("edit_oversize_banner", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("edit_bookmark_banner", useUnmergedTree = true).assertExists()
@@ -1371,15 +1695,20 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("edit_submit_button").assertIsNotEnabled()
         capture("bundle_edit_bookmark_full")
 
-        state.value = editState { it.copy(newFiles = listOf(newPhoto), confirmingFifoSave = true) }
-            .copy(storage = storage(used = 2_000_000L, bookmarked = 0L))
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("edit_submit_button").assertDoesNotExist()
-        assertTrue(collectTexts().contains("용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다."))
-        capture("bundle_edit_fifo")
-        composeRule.onNodeWithTag("edit_fifo_cancel_button").assertTextEquals("취소").performClick()
-        composeRule.onNodeWithTag("edit_fifo_confirm_button").assertTextEquals("확인 후 저장").performClick()
-        assertEquals(listOf(ArielIntent.CancelFifoBundleEdit, ArielIntent.ConfirmFifoBundleEdit), intents)
+        state.value = editState { it.copy(newFiles = listOf(newPhoto), eviction = EvictionDto(1, 100L)) }
+            .copy(storages = storages(used = 2_000_000L, bookmarked = 0L))
+        assertAlert(
+            tag = "edit_eviction",
+            title = "오래된 묶음을 삭제하고 저장할까요?",
+            text = "용량 상한을 넘어 묶음 1개, 100 B가 삭제됩니다.",
+            confirm = "삭제하고 저장",
+        )
+        composeRule.onNodeWithTag("edit_eviction_cancel").performClick()
+        composeRule.onNodeWithTag("edit_eviction_confirm").performClick()
+        assertEquals(
+            listOf<ArielIntent>(ArielIntent.CancelBundleEditEviction, ArielIntent.ConfirmBundleEditEviction),
+            intents,
+        )
         assertCleanText()
     }
 
@@ -1454,6 +1783,15 @@ class ArielScreenRenderTest {
         assertCleanText()
     }
 
+    /** Back while a dialog window has the focus. */
+    private fun backInDialog() {
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitForIdle()
+    }
+
     @Test
     fun backEndsTheSaveThenTheQuestionThenTheEdit() {
         val holder = mutableStateOf(editState { it.copy(isSaving = true) })
@@ -1469,14 +1807,14 @@ class ArielScreenRenderTest {
             composeRule.waitForIdle()
         }
         back()
-        holder.value = editState { it.copy(confirmingFifoSave = true) }
-        back()
+        holder.value = editState { it.copy(eviction = EvictionDto(1, 100L)) }
+        backInDialog()
         holder.value = editState()
         back()
         assertEquals(
             listOf(
                 ArielIntent.CancelActiveBundleEditSave,
-                ArielIntent.CancelFifoBundleEdit,
+                ArielIntent.CancelBundleEditEviction,
                 ArielIntent.CancelBundleEdit,
             ),
             intents,
@@ -1918,7 +2256,6 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("bookmark_filter_btn").assertIsSelected()
         composeRule.onNodeWithTag("bundle_card_alpha").assertIsDisplayed()
         composeRule.onNodeWithTag("bundle_card_beta").assertDoesNotExist()
-        composeRule.onNodeWithTag("download_header_count_badge").assertTextEquals("4")
         assertCleanText()
     }
 
@@ -2149,7 +2486,7 @@ class ArielScreenRenderTest {
             archiveUrl = "/bundles/many/archive",
             files = manyFiles,
         )
-        render(baseState(ScreenRoute.DOWNLOAD).copy(bundles = listOf(manyBundle), bundleTotal = 1))
+        render(baseState(ScreenRoute.DOWNLOAD).copy(bundles = listOf(manyBundle)))
 
         composeRule.onNodeWithTag("bundle_file_rail_many").assertIsDisplayed()
         composeRule.onNodeWithTag("file_ext_f0", useUnmergedTree = true).assertTextEquals("TXT")
@@ -2177,8 +2514,7 @@ class ArielScreenRenderTest {
     fun connectionPending() {
         render(
             baseState(ScreenRoute.CONNECTION, DeviceStatus.PENDING).copy(
-                storage = null,
-                bundleTotal = 0,
+                storages = emptyList(),
                 pendingSharedFiles = listOf(UploadFileDraft("content://test/1", "travel.png", "image/png", 10L)),
             ),
         )
@@ -2247,8 +2583,7 @@ class ArielScreenRenderTest {
                 serverUrlInput = "",
                 deviceId = null,
                 fingerprint = null,
-                storage = null,
-                bundleTotal = 0,
+                storages = emptyList(),
             ),
         )
 

@@ -265,20 +265,21 @@ a.ariel-btn {
   gap: 12px;
 }
 
+/* Takes no room between the fields while there is nothing to tell. */
+.edit-banners {
+  display: contents;
+}
+
+/* Clear of the fade at the end of the scrolling body. */
+.edit-banners .notice-banner,
+.storage-form {
+  scroll-margin-block: 16px;
+}
+
 .upload-progress.frosted-panel {
   flex: 1;
   min-width: 0;
   padding: 10px 14px;
-}
-
-.fifo-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.fifo-actions .ariel-btn {
-  flex: 1;
 }
 
 .pc-storage-box .storage-row {
@@ -462,10 +463,6 @@ a.ariel-btn {
 /* The tabs above keep their place, and the message takes the space below them. */
 .device-list:has(> .list-center) {
   flex: 1;
-}
-
-.screen-pc .fifo-actions {
-  gap: 10px;
 }
 
 .screen-pc .ariel-btn.submit {
@@ -936,6 +933,10 @@ ul.file-rail {
   font-size: 16px;
   font-weight: 700;
   margin-bottom: 16px;
+}
+
+.sheet-title.storage-sheet-title {
+  margin-bottom: 12px;
 }
 
 .sheet-tiles {

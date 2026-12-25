@@ -350,7 +350,8 @@ async fn check(response: Response) -> Result<Response> {
     let body: Value = serde_json::from_slice(&response.bytes().await.unwrap_or_default()).unwrap_or_default();
     let code =
         body["error"]["code"].as_str().map_or_else(|| format!("HTTP_{}", status.as_u16()), str::to_owned);
-    Err(ArielError::http(status.as_u16(), code))
+    let details = body["error"].get("details").cloned();
+    Err(ArielError { details, ..ArielError::http(status.as_u16(), code) })
 }
 
 async fn read_json(response: Response) -> Result<Value> {

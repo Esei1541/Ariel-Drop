@@ -72,6 +72,7 @@ fun SettingsScreen(
         ) {
             DirectReceiveCard(state.settings, onIntent)
             VideoStreamingCard(state.settings, onIntent)
+            if (state.deviceStatus == DeviceStatus.APPROVED) StorageSettingsCard(state, onIntent)
             AppUpdateCard(
                 update = state.appUpdate,
                 canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
@@ -79,6 +80,7 @@ fun SettingsScreen(
             )
         }
     }
+    StorageAlertDialog(state, onIntent)
 }
 
 @Composable

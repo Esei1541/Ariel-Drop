@@ -33,39 +33,36 @@ import com.arieldrop.app.ui.theme.PillShape
 
 private val SheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
-/** Bottom sheet that asks whether to pick files or photos. */
+/** Design `.sheet-backdrop`, for [SheetFrame]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilePickerSheet(
-    onDismiss: () -> Unit,
-    onPickFiles: () -> Unit,
-    onPickMedia: () -> Unit,
-    bottomInset: Dp = 0.dp,
-) {
+internal fun ArielBottomSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = SheetShape,
         containerColor = ArielColors.FieldSurface,
-        scrimColor = Color(24, 18, 22).copy(alpha = 0.42f),
+        scrimColor = ArielColors.Scrim,
         tonalElevation = 0.dp,
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        FilePickerSheetContent(onPickFiles, onPickMedia, bottomInset)
+        content()
     }
 }
 
+/** Design `.sheet-panel` with its handle and a title, [titleGap] above the [content]. */
 @Composable
-internal fun FilePickerSheetContent(
-    onPickFiles: () -> Unit,
-    onPickMedia: () -> Unit,
+internal fun SheetFrame(
+    title: String,
+    titleGap: Dp,
     bottomInset: Dp,
     modifier: Modifier = Modifier,
+    titleTag: String = "",
+    content: @Composable () -> Unit,
 ) {
     Column(
         modifier = modifier
-            .testTag("upload_picker_sheet")
             .fillMaxWidth()
             .drawBehind {
                 // Top border follows the rounded corners and stops where the straight sides begin.
@@ -83,13 +80,42 @@ internal fun FilePickerSheetContent(
                 .background(ArielColors.GoldDeep.copy(alpha = 0.28f), PillShape),
         )
         ArielText(
-            text = "어떤 파일을 올릴래요?",
+            text = title,
             size = 16f,
             weight = FontWeight.Bold,
             modifier = Modifier
-                .padding(top = 14.dp, bottom = 16.dp)
-                .testTag("upload_sheet_title"),
+                .padding(top = 14.dp, bottom = titleGap)
+                .testTag(titleTag),
         )
+        content()
+    }
+}
+
+/** Bottom sheet that asks whether to pick files or photos. */
+@Composable
+fun FilePickerSheet(
+    onDismiss: () -> Unit,
+    onPickFiles: () -> Unit,
+    onPickMedia: () -> Unit,
+    bottomInset: Dp = 0.dp,
+) {
+    ArielBottomSheet(onDismiss) { FilePickerSheetContent(onPickFiles, onPickMedia, bottomInset) }
+}
+
+@Composable
+internal fun FilePickerSheetContent(
+    onPickFiles: () -> Unit,
+    onPickMedia: () -> Unit,
+    bottomInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    SheetFrame(
+        title = "어떤 파일을 올릴래요?",
+        titleGap = 16.dp,
+        bottomInset = bottomInset,
+        modifier = modifier.testTag("upload_picker_sheet"),
+        titleTag = "upload_sheet_title",
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

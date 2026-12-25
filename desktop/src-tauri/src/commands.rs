@@ -190,17 +190,19 @@ fn forget_files(picked: State<'_, PickedFiles>, ids: Vec<String>) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn upload_bundle(
     engine: App<'_>,
     picked: State<'_, PickedFiles>,
     job: String,
+    storage: Option<String>,
     title: String,
     memo: String,
     tags: Option<Vec<String>>,
     files: Vec<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.upload_bundle(&job, &title, &memo, &tags.unwrap_or_default(), files).await
+    engine.upload_bundle(&job, storage.as_deref(), &title, &memo, &tags.unwrap_or_default(), files).await
 }
 
 #[tauri::command]
@@ -210,6 +212,7 @@ async fn update_bundle(
     picked: State<'_, PickedFiles>,
     job: String,
     bundle_id: String,
+    storage: Option<String>,
     title: String,
     memo: String,
     tags: Vec<String>,
@@ -217,7 +220,9 @@ async fn update_bundle(
     files: Vec<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.update_bundle(&job, &bundle_id, &title, &memo, &tags, &keep_file_ids, files).await
+    engine
+        .update_bundle(&job, &bundle_id, storage.as_deref(), &title, &memo, &tags, &keep_file_ids, files)
+        .await
 }
 
 #[tauri::command]

@@ -10,7 +10,6 @@ import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
 import type {
   BundleDto,
   FileDto,
-  StorageStats,
   VideoManifestDto,
   VideoQualityId,
   VideoQualityOption,
@@ -24,6 +23,7 @@ import {
   resolvePlaybackTarget,
   setDefaultQuality,
 } from '../src/utils/videoQuality';
+import { makeStorage } from './storageFixtures';
 
 /** Stands in for hls.js. The tests trigger its events by hand. */
 const hls = vi.hoisted(() => {
@@ -130,7 +130,7 @@ const ALL_READY = makeManifest([
   option('360p'),
 ]);
 
-const STORAGE: StorageStats = {
+const STORAGE = makeStorage({
   usedBytes: 0,
   maxBytes: 1000,
   availableBytes: 1000,
@@ -138,7 +138,7 @@ const STORAGE: StorageStats = {
   fileCount: 1,
   bookmarkedBytes: 0,
   bookmarkedBundleCount: 0,
-};
+});
 const BUNDLE: BundleDto = {
   id: 'b1',
   title: '영상 묶음',
@@ -439,6 +439,7 @@ describe('videos picked on this device', () => {
     const fetchManifest = vi.spyOn(apiClient, 'fetchVideoManifest');
     render(
       <UploadPanel
+        storages={[]}
         storage={STORAGE}
         onBackHome={vi.fn()}
         onTriggerDialogue={vi.fn()}
@@ -468,6 +469,7 @@ describe('videos picked on this device', () => {
     render(
       <BundleEditPanel
         bundle={BUNDLE}
+        storages={[]}
         storage={STORAGE}
         onBackHome={vi.fn()}
         onCancel={vi.fn()}

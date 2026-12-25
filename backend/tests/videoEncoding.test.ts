@@ -237,7 +237,7 @@ describe('Video encoder scheduling', () => {
     const file = await uploadClip(ctx, shortClip);
     await get(ctx, segmentUrl(file, '360p', 0));
     const root = path.join(ctx.dataDir, 'video-cache');
-    const { db, video } = ctx.server;
+    const { db, storages, video } = ctx.server;
     await waitUntil(() => jobsOf(ctx).length === 0);
     const work = path.join(cacheDirOf(ctx, file), '360p', '.work-crashed');
     for (const dir of ['bundles/gone/f/360p', 'direct-transfers/gone/f', '.trash-x']) {
@@ -245,7 +245,7 @@ describe('Video encoder scheduling', () => {
     }
     await fs.mkdir(work);
     const removed = await video.cleanupOrphans(
-      db.listAllActiveBundleIds(),
+      storages.listAllActiveBundleIds(),
       db.listAllPendingDirectTransferIds(),
     );
     expect(removed).toBe(2);

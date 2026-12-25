@@ -13,6 +13,7 @@ import {
 import { type AppConfig, loadConfig } from '../src/config.js';
 import type { FcmSender } from '../src/push/fcmSender.js';
 import { type ArielDropServer, createArielDropServer } from '../src/server.js';
+import type { DiskUsageProvider } from '../src/storage/diskUsage.js';
 import type { VideoServiceOptions } from '../src/storage/videoService.js';
 
 export interface TestContext {
@@ -27,7 +28,7 @@ export interface TestContext {
 
 export async function createTestContext(
   configOverrides: Partial<AppConfig> = {},
-  options?: { fcmSender?: FcmSender; video?: VideoServiceOptions },
+  options?: { fcmSender?: FcmSender; video?: VideoServiceOptions; readDisk?: DiskUsageProvider },
 ): Promise<TestContext> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-test-'));
   const dataDir = path.join(tempDir, 'data');
@@ -63,6 +64,7 @@ export async function createTestContext(
     nowProvider: nowMs,
     fcmSender: options?.fcmSender,
     video: options?.video,
+    readDisk: options?.readDisk,
   });
 
   return {

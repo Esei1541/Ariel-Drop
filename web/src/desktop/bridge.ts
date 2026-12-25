@@ -68,6 +68,7 @@ export interface DesktopError {
   status: number;
   code: string;
   message: string;
+  details?: Record<string, unknown>;
 }
 
 /** A file picked in the app. Its content stays with the app, which sends it straight from disk. */
@@ -220,18 +221,30 @@ export const desktop = {
   forgetFiles: (files: DesktopFile[]) =>
     invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
   uploadBundle: <T>(
-    input: { title: string; memo: string; tags?: string[]; files: (File | DesktopFile)[] },
+    input: {
+      storageId?: string;
+      title: string;
+      memo: string;
+      tags?: string[];
+      files: (File | DesktopFile)[];
+    },
     options: Parameters<typeof runJob>[3],
   ) =>
     runJob<T>(
       'upload_bundle',
-      { title: input.title, memo: input.memo, tags: input.tags ?? [] },
+      {
+        storage: input.storageId,
+        title: input.title,
+        memo: input.memo,
+        tags: input.tags ?? [],
+      },
       input.files,
       options,
     ),
   updateBundle: <T>(
     input: {
       bundleId: string;
+      storageId?: string;
       title: string;
       memo: string;
       tags: string[];
@@ -240,8 +253,8 @@ export const desktop = {
     },
     options: Parameters<typeof runJob>[3],
   ) => {
-    const { newFiles, ...fields } = input;
-    return runJob<T>('update_bundle', fields, newFiles, options);
+    const { newFiles, storageId, ...fields } = input;
+    return runJob<T>('update_bundle', { ...fields, storage: storageId }, newFiles, options);
   },
   sendDirect: <T>(
     input: { target: string; files: (File | DesktopFile)[] },

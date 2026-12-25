@@ -4,9 +4,10 @@ import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
 import { BundleEditPanel } from '../src/components/BundleEditPanel';
 import { DownloadPanel } from '../src/components/DownloadPanel';
-import type { BundleDto, StorageStats } from '../src/types/api';
+import type { BundleDto } from '../src/types/api';
+import { makeStorage, storageList } from './storageFixtures';
 
-const baseStorage: StorageStats = {
+const baseStorage = makeStorage({
   usedBytes: 600,
   maxBytes: 1000,
   availableBytes: 400,
@@ -14,7 +15,7 @@ const baseStorage: StorageStats = {
   fileCount: 3,
   bookmarkedBytes: 0,
   bookmarkedBundleCount: 0,
-};
+});
 
 const editableBundle: BundleDto = {
   id: 'bundle-edit-1',
@@ -140,6 +141,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     render(
       <BundleEditPanel
         bundle={editableBundle}
+        storages={[]}
         storage={baseStorage}
         onBackHome={vi.fn()}
         onCancel={vi.fn()}
@@ -220,6 +222,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     const { unmount } = render(
       <BundleEditPanel
         bundle={editableBundle}
+        storages={[]}
         storage={{ ...baseStorage, usedBytes: 600, maxBytes: 1000, bookmarkedBytes: 300 }}
         onBackHome={vi.fn()}
         onCancel={vi.fn()}
@@ -240,6 +243,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     const { unmount: unmount2 } = render(
       <BundleEditPanel
         bundle={{ ...editableBundle, bookmarked: false }}
+        storages={[]}
         storage={{ ...baseStorage, usedBytes: 1000, maxBytes: 1000, bookmarkedBytes: 700 }}
         onBackHome={vi.fn()}
         onCancel={vi.fn()}
@@ -259,6 +263,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     render(
       <BundleEditPanel
         bundle={{ ...editableBundle, bookmarked: false }}
+        storages={[]}
         storage={{ ...baseStorage, usedBytes: 600, maxBytes: 1000, bookmarkedBytes: 0 }}
         onBackHome={vi.fn()}
         onCancel={vi.fn()}
@@ -270,17 +275,23 @@ describe('BundleEditPanel & Download edit flow', () => {
     fireEvent.change(screen.getByTestId('edit-file-input'), {
       target: { files: [new File([new Uint8Array(500)], 'fifo.bin')] },
     });
+    const evictions = vi
+      .spyOn(apiClient, 'fetchEvictions')
+      .mockResolvedValue({ bundleCount: 1, totalBytes: 300 });
     fireEvent.click(screen.getByTestId('edit-submit-btn'));
+    expect(await screen.findByTestId('alert-dialog')).toHaveTextContent(
+      '오래된 묶음을 삭제하고 저장할까요?용량 상한을 넘어 묶음 1개, 300 B가 삭제됩니다.',
+    );
+    expect(evictions).toHaveBeenCalledWith('default', 800, editableBundle.id);
     expect(updateSpy).not.toHaveBeenCalled();
-    expect(screen.getByTestId('edit-fifo-banner')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('edit-fifo-confirm-btn'));
+    fireEvent.click(screen.getByTestId('alert-confirm-btn'));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
   });
 
   it('preserves active download search and bookmark filter across edit screen cancel and save', async () => {
     let stored = [editableBundle, otherBundle];
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(baseStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(baseStorage));
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({
       tags: [{ tag: '여행', count: 1 }],
@@ -352,7 +363,7 @@ describe('BundleEditPanel & Download edit flow', () => {
   });
 
   it('brings the pills and the typed text of a tag search back from the edit screen', async () => {
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(baseStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(baseStorage));
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     const tagSpy = vi
       .spyOn(apiClient, 'fetchTags')
@@ -372,6 +383,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     fireEvent.input(editor());
     await waitFor(() =>
       expect(listSpy).toHaveBeenLastCalledWith({
+        storageId: 'default',
         limit: 50,
         offset: 0,
         q: '사진 여행 여',
@@ -381,7 +393,7 @@ describe('BundleEditPanel & Download edit flow', () => {
 
     tagSpy.mockClear();
     fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
-    expect(tagSpy).toHaveBeenCalledWith({ bookmarked: false });
+    expect(tagSpy).toHaveBeenCalledWith({ storageId: 'default', bookmarked: false });
     // The tags of the whole server are suggested, except those the bundle has.
     fireEvent.change(screen.getByTestId('edit-tag-input'), { target: { value: '여' } });
     expect(screen.queryByTestId('edit-tag-suggest-menu')).toBeNull();
@@ -406,6 +418,7 @@ describe('BundleEditPanel & Download edit flow', () => {
       render(
         <BundleEditPanel
           bundle={editableBundle}
+          storages={[]}
           storage={baseStorage}
           onBackHome={vi.fn()}
           onCancel={vi.fn()}

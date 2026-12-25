@@ -11,14 +11,18 @@ import type {
   DirectTransferInboxResponse,
   DirectTransferStorageStats,
   DirectTransferTargetListResponse,
-  StorageStats,
+  EvictionSummary,
+  StorageDto,
+  StorageListResponse,
   TagListResponse,
   ToggleBookmarkResponse,
   UpdateBundleResponse,
+  UpdateStorageResponse,
   UploadBundleResponse,
   VideoManifestDto,
   VideoQualityId,
 } from '../types/api';
+import { viewerId } from '../utils/viewer';
 
 export class ApiClientError extends Error {
   readonly statusCode: number;
@@ -69,6 +73,12 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   CANNOT_SEND_TO_SELF: '같은 기기로는 직접 전송할 수 없습니다.',
   EMPTY_TRANSFER: '보낼 파일을 한 개 이상 선택해 주세요.',
   MISSING_TARGET_DEVICE: '보낼 기기를 선택해 주세요.',
+  STORAGE_NOT_FOUND: '스토리지를 찾을 수 없습니다.',
+  LAST_STORAGE: '마지막 스토리지는 삭제할 수 없습니다.',
+  INVALID_STORAGE_NAME: '별명은 1자 이상 10자 이하로 입력해 주세요.',
+  INVALID_STORAGE_CAPACITY: '용량은 1 GB 단위로 입력해 주세요.',
+  STORAGE_EXCEEDS_DISK: '서버 용량보다 크게 저장할 수 없습니다.',
+  STORAGE_BELOW_BOOKMARKS: '북마크된 묶음보다 작게 줄일 수 없습니다.',
   INCOMPLETE_UPLOAD: '업로드 전송이 중간에 끊어졌습니다.',
   REQUEST_ERROR: '요청 처리 중 오류가 발생했습니다.',
 };
@@ -82,13 +92,14 @@ async function fromDesktop<T>(answer: Promise<T>, networkMessage?: string): Prom
   try {
     return await answer;
   } catch (err) {
-    const { status, code, message } = err as DesktopError;
+    const { status, code, message, details } = err as DesktopError;
     throw new ApiClientError(
       status,
       code,
       code === 'NETWORK_ERROR' && networkMessage
         ? networkMessage
         : resolveErrorMessage(code, message),
+      details,
     );
   }
 }
@@ -153,8 +164,61 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
-export function fetchStorageStats(signal?: AbortSignal): Promise<StorageStats> {
-  return requestJson<StorageStats>('/api/v1/storage', { signal });
+/** Names this browser. The desktop app is known by the key it signs with. */
+const VIEWER_HEADER = 'X-Ariel-Viewer';
+
+const storagePath = (id: string) => `/api/v1/storages/${encodeURIComponent(id)}`;
+
+/** Appends the storage a request is about. Without one the server takes its first storage. */
+function inStorage(path: string, storageId: string | undefined): string {
+  return storageId === undefined ? path : `${path}?storageId=${encodeURIComponent(storageId)}`;
+}
+
+export function fetchStorages(): Promise<StorageListResponse> {
+  return requestJson<StorageListResponse>('/api/v1/storages', {
+    headers: { [VIEWER_HEADER]: viewerId() },
+  });
+}
+
+export async function createStorage(input: {
+  name: string;
+  maxBytes: number;
+}): Promise<StorageDto> {
+  return (
+    await requestJson<{ storage: StorageDto }>('/api/v1/storages', jsonRequest('POST', input))
+  ).storage;
+}
+
+/** Fails with EVICTION_CONFIRMATION_REQUIRED while a smaller capacity would delete bundles. */
+export function updateStorage(
+  id: string,
+  changes: { name?: string; maxBytes?: number; confirmEviction?: boolean },
+): Promise<UpdateStorageResponse> {
+  return requestJson<UpdateStorageResponse>(storagePath(id), jsonRequest('PATCH', changes));
+}
+
+export function deleteStorage(id: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson(storagePath(id), { method: 'DELETE' });
+}
+
+/** What storing `addBytes` deletes: a new bundle, or the final size of the edited `bundleId`. */
+export function fetchEvictions(
+  storageId: string,
+  addBytes: number,
+  bundleId?: string,
+): Promise<EvictionSummary> {
+  const search = new URLSearchParams({ addBytes: String(addBytes) });
+  if (bundleId !== undefined) search.set('bundleId', bundleId);
+  return requestJson<EvictionSummary>(`${storagePath(storageId)}/evictions?${search}`);
+}
+
+/** Tells the server that this browser or device has seen every bundle of the storage. */
+export function markStorageSeen(id: string): Promise<{ id: string; unseenCount: number }> {
+  const request = jsonRequest('POST', {});
+  return requestJson(`${storagePath(id)}/seen`, {
+    ...request,
+    headers: { ...request.headers, [VIEWER_HEADER]: viewerId() },
+  });
 }
 
 /** Playable qualities of a video. `prefer` asks the server to prepare that one first. */
@@ -170,6 +234,7 @@ export function fetchVideoManifest(
 
 export function fetchBundles(
   options: {
+    storageId?: string;
     limit?: number;
     offset?: number;
     q?: string;
@@ -179,6 +244,7 @@ export function fetchBundles(
   signal?: AbortSignal,
 ): Promise<BundleListResponse> {
   const search = new URLSearchParams();
+  if (options.storageId !== undefined) search.set('storageId', options.storageId);
   if (options.limit !== undefined) search.set('limit', String(options.limit));
   if (options.offset !== undefined) search.set('offset', String(options.offset));
   if (options.q) search.set('q', options.q);
@@ -189,13 +255,14 @@ export function fetchBundles(
 }
 
 export function fetchTags(
-  options: { bookmarked?: boolean } = {},
+  options: { storageId?: string; bookmarked?: boolean } = {},
   signal?: AbortSignal,
 ): Promise<TagListResponse> {
-  return requestJson<TagListResponse>(
-    `/api/v1/tags${options.bookmarked ? '?bookmarked=true' : ''}`,
-    { signal },
-  );
+  const search = new URLSearchParams();
+  if (options.storageId !== undefined) search.set('storageId', options.storageId);
+  if (options.bookmarked) search.set('bookmarked', 'true');
+  const query = search.toString();
+  return requestJson<TagListResponse>(`/api/v1/tags${query ? `?${query}` : ''}`, { signal });
 }
 
 export function toggleBundleBookmark(
@@ -209,11 +276,14 @@ export function toggleBundleBookmark(
 }
 
 /** Deletes the bundles, in several requests when there are more than the server takes at once. */
-export async function batchDeleteBundles(ids: string[]): Promise<BatchDeleteBundlesResponse> {
+export async function batchDeleteBundles(
+  ids: string[],
+  storageId?: string,
+): Promise<BatchDeleteBundlesResponse> {
   const deletedIds: string[] = [];
   for (let start = 0; ; start += BATCH_DELETE_LIMIT) {
     const res = await requestJson<BatchDeleteBundlesResponse>(
-      '/api/v1/bundles/batch-delete',
+      inStorage('/api/v1/bundles/batch-delete', storageId),
       jsonRequest('POST', { ids: ids.slice(start, start + BATCH_DELETE_LIMIT) }),
     );
     deletedIds.push(...res.deletedIds);
@@ -409,6 +479,7 @@ export function sendDirectTransferWithProgress(input: {
 }
 
 export function uploadBundleWithProgress(input: {
+  storageId?: string;
   files: (File | DesktopFile)[];
   title?: string;
   memo?: string;
@@ -429,6 +500,7 @@ export function uploadBundleWithProgress(input: {
         fromDesktop(
           desktop.uploadBundle<UploadBundleResponse>(
             {
+              storageId: input.storageId,
               title: input.title ?? '',
               memo: input.memo ?? '',
               tags: input.tags,
@@ -486,7 +558,8 @@ export function uploadBundleWithProgress(input: {
       input.signal.addEventListener('abort', onAbortSignal, { once: true });
     }
 
-    xhr.open('POST', '/api/v1/bundles', true);
+    xhr.open('POST', inStorage('/api/v1/bundles', input.storageId), true);
+    xhr.setRequestHeader(VIEWER_HEADER, viewerId());
 
     xhr.upload.onprogress = (event) => {
       if (!input.onProgress) return;
@@ -553,6 +626,8 @@ export function uploadBundleWithProgress(input: {
 /** Saves the changes of a bundle. Empty fields are sent as well, because they clear what was there. */
 export function updateBundleWithProgress(input: {
   bundleId: string;
+  /** The bundle moves here unless this is its storage already. */
+  storageId?: string;
   title: string;
   memo: string;
   tags: string[];
@@ -578,6 +653,7 @@ export function updateBundleWithProgress(input: {
           desktop.updateBundle<UpdateBundleResponse>(
             {
               bundleId: input.bundleId,
+              storageId: input.storageId,
               title,
               memo,
               tags: input.tags,
@@ -629,7 +705,12 @@ export function updateBundleWithProgress(input: {
       input.signal.addEventListener('abort', onAbortSignal, { once: true });
     }
 
-    xhr.open('PATCH', `/api/v1/bundles/${encodeURIComponent(input.bundleId)}`, true);
+    xhr.open(
+      'PATCH',
+      inStorage(`/api/v1/bundles/${encodeURIComponent(input.bundleId)}`, input.storageId),
+      true,
+    );
+    xhr.setRequestHeader(VIEWER_HEADER, viewerId());
 
     xhr.upload.onprogress = (event) => {
       if (!input.onProgress) return;

@@ -7,8 +7,10 @@ import com.arieldrop.app.core.crypto.RequestSigner
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.ServerCapacityDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
 import kotlinx.coroutines.CancellationException
@@ -181,7 +183,7 @@ class ArielApiClientTest {
     @Test
     fun nonJsonErrorBodyFallsBackToHttpStatusCode() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(502).setBody("<html>Bad Gateway</html>"))
-        val failure = apiFailure { client.getStorageStats(baseUrl, deviceId) }
+        val failure = apiFailure { client.listStorages(baseUrl, deviceId) }
         assertEquals(502, failure.statusCode)
         assertEquals("HTTP_502", failure.code)
     }
@@ -189,13 +191,13 @@ class ArielApiClientTest {
     @Test
     fun malformedSuccessBodyBecomesInvalidResponse() = runBlocking {
         server.enqueue(MockResponse().setBody("not json"))
-        val failure = apiFailure { client.getStorageStats(baseUrl, deviceId) }
+        val failure = apiFailure { client.listStorages(baseUrl, deviceId) }
         assertEquals("INVALID_RESPONSE", failure.code)
     }
 
     @Test
     fun invalidServerUrlIsRejected() = runBlocking {
-        val failure = apiFailure { client.getStorageStats("not a url", deviceId) }
+        val failure = apiFailure { client.listStorages("not a url", deviceId) }
         assertEquals("INVALID_SERVER_URL", failure.code)
         assertEquals(0, server.requestCount)
     }
@@ -203,31 +205,38 @@ class ArielApiClientTest {
     @Test
     fun redirectIsNotFollowed() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/elsewhere"))
-        val failure = apiFailure { client.getStorageStats(baseUrl, deviceId) }
+        val failure = apiFailure { client.listStorages(baseUrl, deviceId) }
         assertEquals(302, failure.statusCode)
         assertEquals(1, server.requestCount)
     }
 
     @Test
-    fun getStorageStatsParsesResponse() = runBlocking {
-        server.enqueue(json(STORAGE_JSON))
-        val stats = client.getStorageStats(baseUrl, deviceId)
-        assertEquals(10L, stats.usedBytes)
-        assertEquals(100L, stats.maxBytes)
+    fun listStoragesParsesEveryStorageAndTheServer() = runBlocking {
+        server.enqueue(json(STORAGES_JSON))
+        val list = client.listStorages(baseUrl, deviceId)
+        assertEquals(listOf("s1", "s2"), list.items.map { it.id })
+        val work = list.items[1]
+        assertEquals("업무", work.name)
+        assertEquals(10L, work.usedBytes)
+        assertEquals(100L, work.maxBytes)
+        assertEquals(3, work.unseenCount)
+        assertEquals(120L, work.limitBytes)
+        assertEquals(ServerCapacityDto(1_000L, 700L, 50L, 20L), list.server)
         val recorded = take()
-        assertEquals("/api/v1/storage", recorded.path)
+        assertEquals("GET", recorded.method)
+        assertEquals("/api/v1/storages", recorded.path)
         assertSigned(recorded, RequestSigner.EMPTY_BODY_SHA256)
     }
 
     @Test
     fun listBundlesSignsPathIncludingQuery() = runBlocking {
         server.enqueue(json("""{"items":[],"total":0,"limit":20,"offset":40}"""))
-        val result = client.listBundles(baseUrl, deviceId, limit = 20, offset = 40)
+        val result = client.listBundles(baseUrl, deviceId, "s2", limit = 20, offset = 40)
         assertEquals(20, result.limit)
         assertEquals(40, result.offset)
 
         val recorded = take()
-        assertEquals("/api/v1/bundles?limit=20&offset=40", recorded.path)
+        assertEquals("/api/v1/bundles?storageId=s2&limit=20&offset=40", recorded.path)
         assertSigned(recorded, RequestSigner.EMPTY_BODY_SHA256)
         assertFalse(
             keyStore.verify(
@@ -237,11 +246,99 @@ class ArielApiClientTest {
         )
     }
 
+    private fun assertJsonRequest(method: String, path: String, body: String) {
+        val recorded = take()
+        assertEquals(method, recorded.method)
+        assertEquals(path, recorded.path)
+        val rawBody = recorded.body.clone().readUtf8()
+        assertEquals(body, rawBody)
+        assertSigned(recorded, RequestSigner.sha256Hex(rawBody.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun bundleRequestsWithoutAStorageLeaveItOut() = runBlocking {
+        server.enqueue(json("""{"items":[],"total":0,"limit":50,"offset":0}"""))
+        client.listBundles(baseUrl, deviceId, storageId = null)
+        assertEquals("/api/v1/bundles?limit=50&offset=0", take().path)
+    }
+
+    @Test
+    fun storagesAreCreatedChangedAndDeleted() = runBlocking {
+        server.enqueue(json("""{"storage":$STORAGE_WITH_LIMIT_JSON}""").setResponseCode(201))
+        assertEquals("s2", client.createStorage(baseUrl, deviceId, "업무", 100L).storage.id)
+        assertJsonRequest("POST", "/api/v1/storages", """{"name":"업무","maxBytes":100}""")
+
+        server.enqueue(json("""{"storage":$STORAGE_WITH_LIMIT_JSON,"evictedBundleIds":["old"]}"""))
+        val response = client.updateStorage(baseUrl, deviceId, "s2", "업무", 100L, confirmEviction = true)
+        assertEquals(listOf("old"), response.evictedBundleIds)
+        assertJsonRequest(
+            "PATCH", "/api/v1/storages/s2", """{"name":"업무","maxBytes":100,"confirmEviction":true}""",
+        )
+
+        // What stays as it is is left out.
+        server.enqueue(json("""{"storage":$STORAGE_WITH_LIMIT_JSON,"evictedBundleIds":[]}"""))
+        client.updateStorage(baseUrl, deviceId, "s2", "업무", null, confirmEviction = false)
+        assertJsonRequest("PATCH", "/api/v1/storages/s2", """{"name":"업무"}""")
+
+        server.enqueue(json("""{"deleted":true,"id":"s2"}"""))
+        client.deleteStorage(baseUrl, deviceId, "s2")
+        val deletion = take()
+        assertEquals("DELETE", deletion.method)
+        assertEquals("/api/v1/storages/s2", deletion.path)
+        assertSigned(deletion, RequestSigner.EMPTY_BODY_SHA256)
+    }
+
+    @Test
+    fun evictionsAreAskedForAnUploadAndForAnEditedBundle() = runBlocking {
+        repeat(2) { server.enqueue(json("""{"bundleCount":2,"totalBytes":1288490189}""")) }
+        assertEquals(EvictionDto(2, 1_288_490_189L), client.getEvictions(baseUrl, deviceId, "s2", 500L))
+        client.getEvictions(baseUrl, deviceId, "s2", 500L, bundleId = "b-1")
+        val upload = take()
+        assertEquals("/api/v1/storages/s2/evictions?addBytes=500", upload.path)
+        assertSigned(upload, RequestSigner.EMPTY_BODY_SHA256)
+        assertEquals("/api/v1/storages/s2/evictions?addBytes=500&bundleId=b-1", take().path)
+    }
+
+    @Test
+    fun seenIsReportedWithAnEmptyObject() = runBlocking {
+        server.enqueue(json("""{"id":"s2","unseenCount":0}"""))
+        client.markStorageSeen(baseUrl, deviceId, "s2")
+        assertJsonRequest("POST", "/api/v1/storages/s2/seen", "{}")
+    }
+
+    @Test
+    fun storageErrorsAreExplainedAndKeepTheirDetails() = runBlocking {
+        server.enqueue(
+            json(
+                """{"error":{"code":"EVICTION_CONFIRMATION_REQUIRED","message":"confirm",""" +
+                    """"details":{"bundleCount":3,"totalBytes":900}}}""",
+            ).setResponseCode(409),
+        )
+        val refusal = apiFailure { client.updateStorage(baseUrl, deviceId, "s2", null, 10L, confirmEviction = false) }
+        assertEquals(409, refusal.statusCode)
+        assertEquals(EvictionDto(3, 900L), refusal.requiredEviction())
+
+        for ((status, code, message) in listOf(
+            Triple(404, "STORAGE_NOT_FOUND", "스토리지를 찾을 수 없습니다"),
+            Triple(409, "LAST_STORAGE", "마지막 스토리지는 삭제할 수 없습니다"),
+            Triple(400, "INVALID_STORAGE_NAME", "별명은 1자 이상 10자 이하로 입력해 주세요"),
+            Triple(400, "INVALID_STORAGE_CAPACITY", "용량은 1 GB 단위로 입력해 주세요"),
+            Triple(409, "STORAGE_EXCEEDS_DISK", "서버 용량보다 크게 저장할 수 없습니다"),
+            Triple(409, "STORAGE_BELOW_BOOKMARKS", "북마크된 묶음보다 작게 줄일 수 없습니다"),
+        )) {
+            server.enqueue(error(status, code, "english"))
+            val failure = apiFailure { client.deleteStorage(baseUrl, deviceId, "s2") }
+            assertEquals(code, failure.code)
+            assertEquals(message, failure.message)
+            assertNull(failure.requiredEviction())
+        }
+    }
+
     @Test
     fun eachRequestGetsFreshNonce() = runBlocking {
-        repeat(2) { server.enqueue(json(STORAGE_JSON)) }
-        client.getStorageStats(baseUrl, deviceId)
-        client.getStorageStats(baseUrl, deviceId)
+        repeat(2) { server.enqueue(json(STORAGES_JSON)) }
+        client.listStorages(baseUrl, deviceId)
+        client.listStorages(baseUrl, deviceId)
         assertFalse(take().getHeader("X-Nonce") == take().getHeader("X-Nonce"))
     }
 
@@ -270,7 +367,7 @@ class ArielApiClientTest {
         server.enqueue(
             json(
                 """{"bundle":{"id":"b-1","totalSize":0,"fileCount":0,"createdAt":1,"archiveUrl":"/a","bookmarked":true,""" +
-                    """"tags":["여행"]},"storage":{"usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,""" +
+                    """"tags":["여행"]},"storage":{"id":"s2","name":"업무","usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,""" +
                     """"fileCount":2,"bookmarkedBytes":7,"bookmarkedBundleCount":1}}""",
             ),
         )
@@ -298,14 +395,14 @@ class ArielApiClientTest {
     @Test
     fun batchDeleteBundlesSignsJsonPostAndParsesResponse() = runBlocking {
         server.enqueue(json("""{"deletedIds":["b-1","b-2"],"deletedCount":2,"storage":$STORAGE_JSON}"""))
-        val response = client.batchDeleteBundles(baseUrl, deviceId, listOf("b-1", "b-2"))
+        val response = client.batchDeleteBundles(baseUrl, deviceId, "s2", listOf("b-1", "b-2"))
         assertEquals(listOf("b-1", "b-2"), response.deletedIds)
         assertEquals(2, response.deletedCount)
         assertEquals(10L, response.storage.usedBytes)
 
         val recorded = take()
         assertEquals("POST", recorded.method)
-        assertEquals("/api/v1/bundles/batch-delete", recorded.path)
+        assertEquals("/api/v1/bundles/batch-delete?storageId=s2", recorded.path)
         val rawBody = recorded.body.clone().readUtf8()
         assertEquals("""{"ids":["b-1","b-2"]}""", rawBody)
         assertSigned(recorded, RequestSigner.sha256Hex(rawBody.toByteArray(Charsets.UTF_8)))
@@ -315,7 +412,7 @@ class ArielApiClientTest {
     fun uploadSendsTagsAsJsonArray() = runBlocking {
         server.enqueue(uploadSuccess())
         client.uploadBundle(
-            baseUrl, deviceId, null, null,
+            baseUrl, deviceId, "s2", null, null,
             listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
             tags = listOf("여행", "따옴표\"포함"),
         ) {}
@@ -340,7 +437,7 @@ class ArielApiClientTest {
             server.enqueue(error(status, code, "server text"))
             val failure = apiFailure {
                 client.uploadBundle(
-                    baseUrl, deviceId, null, null,
+                    baseUrl, deviceId, "s2", null, null,
                     listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
                 ) {}
             }
@@ -424,14 +521,14 @@ class ArielApiClientTest {
         val events = mutableListOf<TransferProgress>()
 
         val response = client.uploadBundle(
-            baseUrl, deviceId, "  여행  ", "  메모 내용  ", drafts,
+            baseUrl, deviceId, "s2", "  여행  ", "  메모 내용  ", drafts,
             readerOf(mapOf("first" to first, "second" to second)),
         ) { events += it }
         assertEquals("b-up", response.bundle.id)
 
         val recorded = take()
         assertEquals("POST", recorded.method)
-        assertEquals("/api/v1/bundles", recorded.path)
+        assertEquals("/api/v1/bundles?storageId=s2", recorded.path)
         assertTrue(recorded.getHeader("Content-Type")!!.startsWith("multipart/form-data; boundary="))
         assertSigned(recorded, "UNSIGNED-PAYLOAD")
 
@@ -460,13 +557,13 @@ class ArielApiClientTest {
         val prefixUrl = server.url("/base/").toString()
         val payload = "prefixed-upload".toByteArray(Charsets.UTF_8)
         client.uploadBundle(
-            prefixUrl, deviceId, "제목", null,
+            prefixUrl, deviceId, "s2", "제목", null,
             listOf(draft("a", "a.txt", payload.size.toLong(), "text/plain")),
             readerOf(mapOf("a" to payload)),
         ) {}
 
         val recorded = take()
-        assertEquals("/base/api/v1/bundles", recorded.path)
+        assertEquals("/base/api/v1/bundles?storageId=s2", recorded.path)
         assertSigned(recorded, "UNSIGNED-PAYLOAD")
     }
 
@@ -476,7 +573,7 @@ class ArielApiClientTest {
         val content = "unknown length".toByteArray()
         val events = mutableListOf<TransferProgress>()
         client.uploadBundle(
-            baseUrl, deviceId, null, null, listOf(draft("u", "u.txt", -1L)), readerOf(mapOf("u" to content)),
+            baseUrl, deviceId, "s2", null, null, listOf(draft("u", "u.txt", -1L)), readerOf(mapOf("u" to content)),
         ) { events += it }
 
         val recorded = take()
@@ -490,7 +587,7 @@ class ArielApiClientTest {
     fun uploadOmitsBlankTitleAndMemo() = runBlocking {
         server.enqueue(uploadSuccess())
         client.uploadBundle(
-            baseUrl, deviceId, "   ", "", listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
+            baseUrl, deviceId, "s2", "   ", "", listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
         ) {}
         val text = take().body.readUtf8()
         assertFalse(text.contains("name=\"title\""))
@@ -502,7 +599,7 @@ class ArielApiClientTest {
     fun uploadReplacesQuotesAndControlCharactersInFilename() = runBlocking {
         server.enqueue(uploadSuccess())
         client.uploadBundle(
-            baseUrl, deviceId, null, null,
+            baseUrl, deviceId, "s2", null, null,
             listOf(draft("a", "a\"b\r\nc\\d.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
         ) {}
         assertTrue(take().body.readUtf8().contains("filename=\"a_b__c_d.txt\""))
@@ -514,7 +611,7 @@ class ArielApiClientTest {
         server.enqueue(uploadSuccess())
         val failure = apiFailure {
             client.uploadBundle(
-                baseUrl, deviceId, null, null,
+                baseUrl, deviceId, "s2", null, null,
                 listOf(draft("a", "a.txt", 3L)), readerOf(mapOf("a" to byteArrayOf(1, 2, 3))),
             ) {}
         }
@@ -529,7 +626,7 @@ class ArielApiClientTest {
         server.enqueue(uploadSuccess())
         try {
             client.uploadBundle(
-                baseUrl, deviceId, null, null,
+                baseUrl, deviceId, "s2", null, null,
                 listOf(draft("a", "a.txt", 3L)), readerOf(mapOf("a" to byteArrayOf(1, 2, 3))),
             ) {}
             fail("IOException expected")
@@ -543,7 +640,7 @@ class ArielApiClientTest {
         server.enqueue(uploadSuccess())
         try {
             client.uploadBundle(
-                baseUrl, deviceId, null, null,
+                baseUrl, deviceId, "s2", null, null,
                 listOf(draft("a", "a.txt", 10L)), readerOf(mapOf("a" to byteArrayOf(1, 2, 3))),
             ) {}
             fail("IOException expected")
@@ -556,9 +653,9 @@ class ArielApiClientTest {
     fun uploadValidatesTitleAndMemoLengthsBeforeSending() = runBlocking {
         val drafts = listOf(draft("a", "a.txt", 1L))
         val reader = readerOf(mapOf("a" to byteArrayOf(1)))
-        val title = apiFailure { client.uploadBundle(baseUrl, deviceId, "a".repeat(201), null, drafts, reader) {} }
+        val title = apiFailure { client.uploadBundle(baseUrl, deviceId, "s2", "a".repeat(201), null, drafts, reader) {} }
         assertEquals("TITLE_TOO_LONG", title.code)
-        val memo = apiFailure { client.uploadBundle(baseUrl, deviceId, null, "a".repeat(4001), drafts, reader) {} }
+        val memo = apiFailure { client.uploadBundle(baseUrl, deviceId, "s2", null, "a".repeat(4001), drafts, reader) {} }
         assertEquals("MEMO_TOO_LONG", memo.code)
         assertEquals(0, server.requestCount)
     }
@@ -567,7 +664,7 @@ class ArielApiClientTest {
     fun uploadAcceptsExactLengthLimitsAfterTrimming() = runBlocking {
         server.enqueue(uploadSuccess())
         client.uploadBundle(
-            baseUrl, deviceId, " ${"t".repeat(200)} ", " ${"m".repeat(4000)} ",
+            baseUrl, deviceId, "s2", " ${"t".repeat(200)} ", " ${"m".repeat(4000)} ",
             listOf(draft("a", "a.txt", 1L)), readerOf(mapOf("a" to byteArrayOf(1))),
         ) {}
         assertEquals(1, server.requestCount)
@@ -576,7 +673,7 @@ class ArielApiClientTest {
     @Test
     fun uploadRejectsEmptyFileListBeforeSending() = runBlocking {
         val failure = apiFailure {
-            client.uploadBundle(baseUrl, deviceId, null, null, emptyList(), readerOf(emptyMap())) {}
+            client.uploadBundle(baseUrl, deviceId, "s2", null, null, emptyList(), readerOf(emptyMap())) {}
         }
         assertEquals("EMPTY_BUNDLE", failure.code)
         assertEquals(0, server.requestCount)
@@ -591,7 +688,7 @@ class ArielApiClientTest {
         contents: Map<String, ByteArray> = emptyMap(),
         onProgress: (TransferProgress) -> Unit = {},
     ) = client.updateBundle(
-        baseUrl, deviceId, "b-1", title, memo, tags, keepFileIds, newFiles, readerOf(contents), onProgress,
+        baseUrl, deviceId, "s2", "b-1", title, memo, tags, keepFileIds, newFiles, readerOf(contents), onProgress,
     )
 
     private fun part(text: String, name: String): String {
@@ -620,7 +717,7 @@ class ArielApiClientTest {
 
         val recorded = take()
         assertEquals("PATCH", recorded.method)
-        assertEquals("/api/v1/bundles/b-1", recorded.path)
+        assertEquals("/api/v1/bundles/b-1?storageId=s2", recorded.path)
         assertTrue(recorded.getHeader("Content-Type")!!.startsWith("multipart/form-data; boundary="))
         assertSigned(recorded, "UNSIGNED-PAYLOAD")
 
@@ -1015,6 +1112,16 @@ class ArielApiClientTest {
 
     private companion object {
         const val STORAGE_JSON =
-            """{"usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,"fileCount":2}"""
+            """{"id":"s2","name":"업무","usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,"fileCount":2}"""
+
+        const val STORAGE_WITH_LIMIT_JSON =
+            """{"id":"s2","name":"업무","usedBytes":10,"maxBytes":100,"availableBytes":90,"bundleCount":1,""" +
+                """"fileCount":2,"bookmarkedBytes":4,"bookmarkedBundleCount":1,"unseenCount":3,"limitBytes":120}"""
+
+        const val STORAGES_JSON =
+            """{"items":[{"id":"s1","name":"기본","usedBytes":0,"maxBytes":50,"availableBytes":50,"bundleCount":0,""" +
+                """"fileCount":0,"bookmarkedBytes":0,"bookmarkedBundleCount":0,"unseenCount":0,"limitBytes":70},""" +
+                """$STORAGE_WITH_LIMIT_JSON],""" +
+                """"server":{"totalBytes":1000,"freeBytes":700,"otherBytes":50,"assignableBytes":20}}"""
     }
 }

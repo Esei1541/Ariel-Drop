@@ -1,53 +1,17 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_MAX_PENDING_DEVICES } from '../config.js';
-import {
-  AppError,
-  BadRequestError,
-  ForbiddenError,
-  NotFoundError,
-  PayloadTooLargeError,
-} from '../errors.js';
+import { AppError } from '../errors.js';
 import type {
-  BundleRecord,
-  BundleWithFiles,
   DeviceRecord,
   DeviceStatus,
   DirectTransferFileRecord,
   DirectTransferRecord,
   DirectTransferStatus,
   DirectTransferWithFiles,
-  FileRecord,
-  TagCountDto,
+  StorageRecord,
 } from '../types.js';
-
-interface BundleRow {
-  id: string;
-  title: string | null;
-  memo: string | null;
-  total_size: number;
-  file_count: number;
-  created_at: number;
-  uploaded_by_device_id: string | null;
-  bookmarked: number;
-}
-
-interface FileRow {
-  id: string;
-  bundle_id: string;
-  original_name: string;
-  mime_type: string;
-  size: number;
-  sha256: string;
-  storage_key: string;
-  thumb_key: string | null;
-  width: number | null;
-  height: number | null;
-  duration_sec: number | null;
-  sort_order: number;
-  created_at: number;
-}
+import { type FileThumbnailMetadata, THUMBNAIL_METADATA_ASSIGNMENTS } from './bundleDatabase.js';
+import { addColumnIfMissing, hasTable, openSqlite, runDurably, runTransaction } from './sqlite.js';
 
 interface DeviceRow {
   id: string;
@@ -95,33 +59,12 @@ interface DirectTransferFileRow {
   created_at: number;
 }
 
-export type BundleSearchCategory = 'all' | 'title' | 'file' | 'tag';
-
-export interface BundleFilter {
-  /** Text to look for. Empty or missing means no search. */
-  q?: string;
-  category?: BundleSearchCategory;
-  bookmarkedOnly?: boolean;
+interface StorageRow {
+  id: string;
+  name: string;
+  max_bytes: number;
+  created_at: number;
 }
-
-export interface FileThumbnailMetadata {
-  thumbKey: string | null;
-  width: number | null;
-  height: number | null;
-  durationSec: number | null;
-}
-
-const THUMBNAIL_METADATA_ASSIGNMENTS = `
-  thumb_key = COALESCE(?, thumb_key),
-  width = COALESCE(?, width),
-  height = COALESCE(?, height),
-  duration_sec = COALESCE(?, duration_sec)`;
-
-type DeletedBundleKeys = {
-  bundleId: string;
-  storageKeys: string[];
-  thumbKeys: string[];
-};
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS devices (
@@ -178,37 +121,17 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_direct_transfer_files_transfer
     ON direct_transfer_files(transfer_id, sort_order ASC);
 
-  CREATE TABLE IF NOT EXISTS bundles (
+  -- The bundles of a storage are in a database file of their own.
+  CREATE TABLE IF NOT EXISTS storages (
     id TEXT PRIMARY KEY,
-    title TEXT,
-    memo TEXT,
-    total_size INTEGER NOT NULL CHECK (total_size >= 0),
-    file_count INTEGER NOT NULL CHECK (file_count > 0),
-    created_at INTEGER NOT NULL,
-    uploaded_by_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
-    bookmarked INTEGER NOT NULL DEFAULT 0
+    name TEXT NOT NULL,
+    max_bytes INTEGER NOT NULL CHECK (max_bytes > 0),
+    created_at INTEGER NOT NULL
   );
-  -- rowid cannot be named in an index expression; SQLite appends it to every
-  -- index entry, so this index still serves ORDER BY created_at DESC, rowid DESC.
-  CREATE INDEX IF NOT EXISTS idx_bundles_created_at ON bundles(created_at DESC);
+`;
 
-  CREATE TABLE IF NOT EXISTS files (
-    id TEXT PRIMARY KEY,
-    bundle_id TEXT NOT NULL REFERENCES bundles(id) ON DELETE CASCADE,
-    original_name TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    size INTEGER NOT NULL CHECK (size >= 0),
-    sha256 TEXT NOT NULL,
-    storage_key TEXT NOT NULL UNIQUE,
-    thumb_key TEXT,
-    width INTEGER,
-    height INTEGER,
-    sort_order INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    duration_sec REAL
-  );
-  CREATE INDEX IF NOT EXISTS idx_files_bundle_id ON files(bundle_id, sort_order ASC);
-
+/** Missing when the bundles come from a version without tags. */
+const LEGACY_BUNDLE_TAGS = `
   CREATE TABLE IF NOT EXISTS bundle_tags (
     bundle_id TEXT NOT NULL,
     tag TEXT NOT NULL,
@@ -216,94 +139,7 @@ const SCHEMA = `
     PRIMARY KEY (bundle_id, tag),
     FOREIGN KEY (bundle_id) REFERENCES bundles(id) ON DELETE CASCADE
   );
-  CREATE INDEX IF NOT EXISTS idx_bundle_tags_tag ON bundle_tags(tag);
 `;
-
-/** Folds case for every script, and joins the split letters that macOS uses in file names. */
-function foldText(text: string): string {
-  return text.normalize('NFC').toLowerCase();
-}
-
-/** Builds the WHERE clause shared by a page of bundles and its total. */
-function buildBundleFilter(filter: BundleFilter): { where: string; params: string[] } {
-  const conditions: string[] = [];
-  const params: string[] = [];
-  if (filter.bookmarkedOnly) conditions.push('b.bookmarked = 1');
-
-  const text = foldText(filter.q?.trim() ?? '');
-  if (text.length > 0) {
-    const category = filter.category ?? 'all';
-    const matches: string[] = [];
-    if (category === 'title' || category === 'all') {
-      matches.push('text_contains(b.title, ?)');
-      params.push(text);
-    }
-    if (category === 'all') {
-      matches.push('text_contains(b.memo, ?)');
-      params.push(text);
-    }
-    if (category === 'file' || category === 'all') {
-      matches.push(
-        'EXISTS (SELECT 1 FROM files f WHERE f.bundle_id = b.id AND text_contains(f.original_name, ?))',
-      );
-      params.push(text);
-    }
-    if (category === 'tag') {
-      const cleaned = text
-        .split(/\s+/)
-        .map((token) => token.replace(/^#+/, ''))
-        .filter((token) => token.length > 0);
-      // Tags are stored without a leading #. Fall back to literal text when only `#` was typed.
-      const terms = cleaned.length > 0 ? cleaned : [text];
-      const tagChecks = terms.map((term) => {
-        params.push(term);
-        return 'EXISTS (SELECT 1 FROM bundle_tags t WHERE t.bundle_id = b.id AND text_contains(t.tag, ?))';
-      });
-      matches.push(`(${tagChecks.join(' AND ')})`);
-    } else if (category === 'all') {
-      const tagQuery = text.replace(/^#+\s*/, '');
-      matches.push(
-        'EXISTS (SELECT 1 FROM bundle_tags t WHERE t.bundle_id = b.id AND text_contains(t.tag, ?))',
-      );
-      // Tags are stored without a leading #. Fall back to literal text when only `#` was typed.
-      params.push(tagQuery.length > 0 ? tagQuery : text);
-    }
-    conditions.push(`(${matches.join(' OR ')})`);
-  }
-
-  return { where: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '', params };
-}
-
-function mapBundle(row: BundleRow): BundleRecord {
-  return {
-    id: row.id,
-    title: row.title,
-    memo: row.memo,
-    totalSize: row.total_size,
-    fileCount: row.file_count,
-    createdAt: row.created_at,
-    uploadedByDeviceId: row.uploaded_by_device_id,
-    bookmarked: row.bookmarked === 1,
-  };
-}
-
-function mapFile(row: FileRow): FileRecord {
-  return {
-    id: row.id,
-    bundleId: row.bundle_id,
-    originalName: row.original_name,
-    mimeType: row.mime_type,
-    size: row.size,
-    sha256: row.sha256,
-    storageKey: row.storage_key,
-    thumbKey: row.thumb_key,
-    width: row.width,
-    height: row.height,
-    durationSec: row.duration_sec,
-    sortOrder: row.sort_order,
-    createdAt: row.created_at,
-  };
-}
 
 function mapDevice(row: DeviceRow): DeviceRecord {
   return {
@@ -356,30 +192,24 @@ function mapDirectTransferFile(row: DirectTransferFileRow): DirectTransferFileRe
   };
 }
 
+/** Devices, direct transfers and the list of storages, which all storages share. */
 export class ArielDatabase {
   private readonly db: DatabaseSync;
 
-  constructor(sqlitePath: string) {
-    if (sqlitePath !== ':memory:') {
-      fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
-    }
-    this.db = new DatabaseSync(sqlitePath);
+  constructor(private readonly sqlitePath: string) {
+    this.db = openSqlite(sqlitePath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL;');
-      this.db.exec('PRAGMA foreign_keys = ON;');
-      this.db.exec('PRAGMA synchronous = NORMAL;');
-      this.db.exec('PRAGMA busy_timeout = 5000;');
-      // LIKE only ignores the case of ASCII letters and treats % and _ as wildcards.
-      this.db.function('text_contains', { deterministic: true }, (text, folded) =>
-        typeof text === 'string' && foldText(text).includes(String(folded)) ? 1 : 0,
-      );
-      this.db.function('fold_text', { deterministic: true }, (text) => foldText(String(text)));
       this.withTransaction(() => {
         this.db.exec(SCHEMA);
-        this.migrateDevicesTableUnsafe();
-        this.migrateBundlesTableUnsafe();
-        this.migrateFileDurationUnsafe('files');
-        this.migrateFileDurationUnsafe('direct_transfer_files');
+        addColumnIfMissing(
+          this.db,
+          'devices',
+          'direct_receive_enabled',
+          'INTEGER NOT NULL DEFAULT 0',
+        );
+        addColumnIfMissing(this.db, 'devices', 'fcm_token', 'TEXT');
+        addColumnIfMissing(this.db, 'devices', 'fcm_token_updated_at', 'INTEGER');
+        addColumnIfMissing(this.db, 'direct_transfer_files', 'duration_sec', 'REAL');
       });
     } catch (error) {
       this.db.close();
@@ -391,512 +221,69 @@ export class ArielDatabase {
     if (this.db.isOpen) this.db.close();
   }
 
-  /** Idempotently adds direct transfer columns to pre-existing devices tables. */
-  private migrateDevicesTableUnsafe(): void {
-    const columns = this.db.prepare('PRAGMA table_info(devices)').all() as unknown as Array<{
-      name: string;
-    }>;
-    const names = new Set(columns.map((c) => c.name));
-    if (!names.has('direct_receive_enabled')) {
-      this.db.exec('ALTER TABLE devices ADD COLUMN direct_receive_enabled INTEGER NOT NULL DEFAULT 0');
-    }
-    if (!names.has('fcm_token')) {
-      this.db.exec('ALTER TABLE devices ADD COLUMN fcm_token TEXT');
-    }
-    if (!names.has('fcm_token_updated_at')) {
-      this.db.exec('ALTER TABLE devices ADD COLUMN fcm_token_updated_at INTEGER');
-    }
-  }
-
-  /** Idempotently adds the bookmark column to pre-existing bundles tables. */
-  private migrateBundlesTableUnsafe(): void {
-    const columns = this.db.prepare('PRAGMA table_info(bundles)').all() as unknown as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === 'bookmarked')) {
-      this.db.exec('ALTER TABLE bundles ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0');
-    }
-  }
-
-  /** Idempotently adds the video duration column to pre-existing file tables. */
-  private migrateFileDurationUnsafe(table: 'files' | 'direct_transfer_files'): void {
-    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === 'duration_sec')) {
-      this.db.exec(`ALTER TABLE ${table} ADD COLUMN duration_sec REAL`);
-    }
-  }
-
-  withTransaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      try {
-        if (this.db.isTransaction) this.db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original error.
-      }
-      throw error;
-    }
-  }
-
-  createBundleWithFiles(
-    bundle: BundleRecord,
-    files: FileRecord[],
-    tags: readonly string[] = [],
-  ): BundleWithFiles {
-    return this.withTransaction(() => this.insertBundleUnsafe(bundle, files, tags));
-  }
-
-  /** Bookmarked bundles are never evicted, so a new bundle has to fit beside all of them. */
-  assertFitsBesideBookmarks(requiredBytes: number, maxStorageBytes: number): void {
-    const bookmarkedBytes = this.getBookmarkedStorageBytes();
-    if (bookmarkedBytes + requiredBytes > maxStorageBytes) {
-      throw new PayloadTooLargeError(
-        'BOOKMARK_STORAGE_FULL',
-        'Bookmarked bundles fill storage capacity; unbookmark or delete bundles to free space',
-        { maxBytes: maxStorageBytes, bookmarkedBytes, requiredBytes },
-      );
-    }
+  private withTransaction<T>(fn: () => T): T {
+    return runTransaction(this.db, fn);
   }
 
   /**
-   * Atomically verifies device approval (if uploaded by a device), inserts the
-   * new bundle + files + tags, and evicts the oldest bundles without a bookmark FIFO if total
-   * size exceeds maxStorageBytes. Throws before any change when bookmarks leave too little room.
+   * Earlier versions kept all bundles in this database. Returns its path for
+   * BundleDatabase.importLegacyBundles while they are still here, otherwise null.
    */
-  commitBundleAndEvictFifo(input: {
-    bundle: BundleRecord;
-    files: FileRecord[];
-    tags: readonly string[];
-    maxStorageBytes: number;
-    requireApprovedDeviceId: string | null;
-  }): { bundle: BundleWithFiles; evicted: DeletedBundleKeys[] } {
-    return this.withTransaction(() => {
-      if (input.requireApprovedDeviceId !== null) {
-        const device = this.getDeviceById(input.requireApprovedDeviceId);
-        if (!device || device.status !== 'APPROVED') {
-          throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
-        }
-      }
-
-      this.assertFitsBesideBookmarks(input.bundle.totalSize, input.maxStorageBytes);
-
-      const bundle = this.insertBundleUnsafe(input.bundle, input.files, input.tags);
-      const evicted: DeletedBundleKeys[] = [];
-
-      const currentTotal = this.getTotalStorageBytes();
-      if (currentTotal > input.maxStorageBytes) {
-        let freed = 0;
-        for (const candidate of this.listOldestBundlesExcept(bundle.id)) {
-          if (currentTotal - freed <= input.maxStorageBytes) break;
-          const deleted = this.deleteBundleUnsafe(candidate.id);
-          if (deleted) {
-            evicted.push(deleted);
-            freed += candidate.totalSize;
-          }
-        }
-      }
-
-      return { bundle, evicted };
+  findLegacyBundles(): string | null {
+    if (!hasTable(this.db, 'bundles')) return null;
+    this.withTransaction(() => {
+      this.db.exec(LEGACY_BUNDLE_TAGS);
+      addColumnIfMissing(this.db, 'bundles', 'bookmarked', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing(this.db, 'files', 'duration_sec', 'REAL');
     });
+    return this.sqlitePath;
   }
 
   /**
-   * Splits the files of a bundle into the ones an edit keeps, in the order of keepFileIds, and
-   * the ones it removes. keepFileIds must not repeat an id.
+   * Drops the tables of the bundles once these are safe in the database of their storage, which
+   * is registered in the same transaction when it is new.
    */
-  splitBundleFiles(
-    bundleId: string,
-    keepFileIds: readonly string[],
-  ): { bundle: BundleWithFiles; keptFiles: FileRecord[]; removedFiles: FileRecord[] } {
-    const bundle = this.getBundleById(bundleId);
-    if (!bundle) throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
-    const byId = new Map(bundle.files.map((file) => [file.id, file]));
-    const keptFiles = keepFileIds.map((id) => {
-      const file = byId.get(id);
-      if (!file) {
-        throw new BadRequestError('INVALID_KEEP_FILES', 'keepFileIds has a file not in this bundle');
-      }
-      return file;
-    });
-    const keep = new Set(keepFileIds);
-    return { bundle, keptFiles, removedFiles: bundle.files.filter((file) => !keep.has(file.id)) };
+  dropLegacyBundles(newStorage: StorageRecord | null): void {
+    runDurably(this.db, () =>
+      this.withTransaction(() => {
+        if (newStorage !== null) this.insertStorage(newStorage);
+        this.db.exec(`
+          DROP TABLE IF EXISTS bundle_tags;
+          DROP TABLE IF EXISTS files;
+          DROP TABLE IF EXISTS bundles;
+        `);
+      }),
+    );
   }
 
-  /** An edited bundle has to fit by itself and beside every other bookmarked bundle. */
-  assertBundleEditFits(
-    existing: BundleRecord,
-    finalTotalSize: number,
-    maxStorageBytes: number,
-  ): void {
-    if (finalTotalSize > maxStorageBytes) {
-      throw new PayloadTooLargeError(
-        'BUNDLE_EXCEEDS_MAX_STORAGE',
-        `Bundle size exceeds the maximum storage capacity of ${maxStorageBytes} bytes`,
-        { maxBytes: maxStorageBytes },
-      );
-    }
-    const bookmarkedBytes = this.getBookmarkedStorageBytes();
-    const otherBookmarkedBytes = bookmarkedBytes - (existing.bookmarked ? existing.totalSize : 0);
-    if (otherBookmarkedBytes + finalTotalSize > maxStorageBytes) {
-      throw new PayloadTooLargeError(
-        'BOOKMARK_STORAGE_FULL',
-        'Bookmarked bundles fill storage capacity; unbookmark or delete bundles to free space',
-        { maxBytes: maxStorageBytes, bookmarkedBytes, requiredBytes: finalTotalSize },
-      );
-    }
+  /** Oldest first. */
+  listStorages(): StorageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM storages ORDER BY created_at ASC, rowid ASC')
+      .all() as unknown as StorageRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      maxBytes: row.max_bytes,
+      createdAt: row.created_at,
+    }));
   }
 
-  /**
-   * Atomically verifies device approval (if edited by a device), rewrites the metadata, tags and
-   * files of a bundle, and evicts the oldest other bundles without a bookmark FIFO if total size
-   * exceeds maxStorageBytes. The id, creation time, uploader and bookmark stay as they are.
-   */
-  updateBundleAndEvictFifo(input: {
-    bundleId: string;
-    title: string | null;
-    memo: string | null;
-    tags: readonly string[];
-    keepFileIds: readonly string[];
-    /** Appended after the kept files in this order; their sortOrder is assigned here. */
-    newFiles: FileRecord[];
-    maxStorageBytes: number;
-    requireApprovedDeviceId: string | null;
-  }): { bundle: BundleWithFiles; removedFiles: FileRecord[]; evicted: DeletedBundleKeys[] } {
-    return this.withTransaction(() => {
-      if (input.requireApprovedDeviceId !== null) {
-        const device = this.getDeviceById(input.requireApprovedDeviceId);
-        if (!device || device.status !== 'APPROVED') {
-          throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
-        }
-      }
-
-      const { bundleId, newFiles } = input;
-      const { bundle: existing, keptFiles, removedFiles } = this.splitBundleFiles(
-        bundleId,
-        input.keepFileIds,
-      );
-      const fileCount = keptFiles.length + newFiles.length;
-      if (fileCount === 0) {
-        throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
-      }
-      const totalSize = [...keptFiles, ...newFiles].reduce((sum, file) => sum + file.size, 0);
-      this.assertBundleEditFits(existing, totalSize, input.maxStorageBytes);
-
-      this.db
-        .prepare(
-          'UPDATE bundles SET title = ?, memo = ?, total_size = ?, file_count = ? WHERE id = ?',
-        )
-        .run(input.title, input.memo, totalSize, fileCount, bundleId);
-
-      this.db.prepare('DELETE FROM bundle_tags WHERE bundle_id = ?').run(bundleId);
-      const insertTag = this.db.prepare(
-        'INSERT INTO bundle_tags (bundle_id, tag, sort_order) VALUES (?, ?, ?)',
-      );
-      input.tags.forEach((tag, index) => insertTag.run(bundleId, tag, index));
-
-      const deleteFile = this.db.prepare('DELETE FROM files WHERE id = ?');
-      for (const file of removedFiles) deleteFile.run(file.id);
-      const moveKeptFile = this.db.prepare('UPDATE files SET sort_order = ? WHERE id = ?');
-      keptFiles.forEach((file, index) => moveKeptFile.run(index, file.id));
-      const insertFile = this.db.prepare(
-        `INSERT INTO files
-           (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
-            thumb_key, width, height, sort_order, created_at, duration_sec)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      newFiles.forEach((file, index) => {
-        insertFile.run(
-          file.id,
-          bundleId,
-          file.originalName,
-          file.mimeType,
-          file.size,
-          file.sha256,
-          file.storageKey,
-          file.thumbKey,
-          file.width,
-          file.height,
-          keptFiles.length + index,
-          file.createdAt,
-          file.durationSec ?? null,
-        );
-      });
-
-      const evicted: DeletedBundleKeys[] = [];
-      const currentTotal = this.getTotalStorageBytes();
-      if (currentTotal > input.maxStorageBytes) {
-        let freed = 0;
-        for (const candidate of this.listOldestBundlesExcept(bundleId)) {
-          if (currentTotal - freed <= input.maxStorageBytes) break;
-          const deleted = this.deleteBundleUnsafe(candidate.id);
-          if (deleted) {
-            evicted.push(deleted);
-            freed += candidate.totalSize;
-          }
-        }
-      }
-
-      return { bundle: this.getBundleById(bundleId)!, removedFiles, evicted };
-    });
-  }
-
-  /** Must be called inside an open transaction. */
-  private insertBundleUnsafe(
-    bundle: BundleRecord,
-    files: FileRecord[],
-    tags: readonly string[],
-  ): BundleWithFiles {
+  insertStorage(storage: StorageRecord): void {
     this.db
-      .prepare(
-        `INSERT INTO bundles
-           (id, title, memo, total_size, file_count, created_at, uploaded_by_device_id, bookmarked)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        bundle.id,
-        bundle.title,
-        bundle.memo,
-        bundle.totalSize,
-        bundle.fileCount,
-        bundle.createdAt,
-        bundle.uploadedByDeviceId,
-        bundle.bookmarked ? 1 : 0,
-      );
-
-    const insertFile = this.db.prepare(
-      `INSERT INTO files
-         (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
-          thumb_key, width, height, sort_order, created_at, duration_sec)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const file of files) {
-      insertFile.run(
-        file.id,
-        file.bundleId,
-        file.originalName,
-        file.mimeType,
-        file.size,
-        file.sha256,
-        file.storageKey,
-        file.thumbKey,
-        file.width,
-        file.height,
-        file.sortOrder,
-        file.createdAt,
-        file.durationSec ?? null,
-      );
-    }
-
-    const insertTag = this.db.prepare(
-      'INSERT INTO bundle_tags (bundle_id, tag, sort_order) VALUES (?, ?, ?)',
-    );
-    tags.forEach((tag, index) => insertTag.run(bundle.id, tag, index));
-
-    return {
-      ...bundle,
-      tags: [...tags],
-      files: files.map((f) => ({ ...f })).sort((a, b) => a.sortOrder - b.sortOrder),
-    };
+      .prepare('INSERT INTO storages (id, name, max_bytes, created_at) VALUES (?, ?, ?, ?)')
+      .run(storage.id, storage.name, storage.maxBytes, storage.createdAt);
   }
 
-  listBundles(options: { limit?: number; offset?: number } & BundleFilter = {}): {
-    items: BundleWithFiles[];
-    total: number;
-  } {
-    const rawLimit = Math.trunc(options.limit ?? 50);
-    const limit = Number.isNaN(rawLimit) ? 50 : Math.min(200, Math.max(1, rawLimit));
-    const rawOffset = Math.trunc(options.offset ?? 0);
-    const offset = Number.isSafeInteger(rawOffset) ? Math.max(0, rawOffset) : 0;
-
-    const { where, params } = buildBundleFilter(options);
-
-    const rows = this.db
-      .prepare(
-        `SELECT b.* FROM bundles b
-         ${where}
-         ORDER BY b.created_at DESC, b.rowid DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(...params, limit, offset) as unknown as BundleRow[];
-
-    const items: BundleWithFiles[] = rows.map((row) => ({ ...mapBundle(row), files: [], tags: [] }));
-    if (items.length > 0) {
-      const byId = new Map(items.map((item) => [item.id, item]));
-      const placeholders = items.map(() => '?').join(', ');
-      const fileRows = this.db
-        .prepare(
-          `SELECT * FROM files
-           WHERE bundle_id IN (${placeholders})
-           ORDER BY sort_order ASC, rowid ASC`,
-        )
-        .all(...items.map((item) => item.id)) as unknown as FileRow[];
-      for (const row of fileRows) {
-        byId.get(row.bundle_id)?.files.push(mapFile(row));
-      }
-      const tagRows = this.db
-        .prepare(
-          `SELECT bundle_id, tag FROM bundle_tags
-           WHERE bundle_id IN (${placeholders})
-           ORDER BY sort_order ASC, rowid ASC`,
-        )
-        .all(...items.map((item) => item.id)) as unknown as Array<{ bundle_id: string; tag: string }>;
-      for (const row of tagRows) {
-        byId.get(row.bundle_id)?.tags.push(row.tag);
-      }
-    }
-
-    const count = this.db
-      .prepare(`SELECT COUNT(*) AS value FROM bundles b ${where}`)
-      .get(...params) as unknown as { value: number };
-    return { items, total: count.value };
+  updateStorage(storage: StorageRecord): void {
+    this.db
+      .prepare('UPDATE storages SET name = ?, max_bytes = ? WHERE id = ?')
+      .run(storage.name, storage.maxBytes, storage.id);
   }
 
-  getBundleById(id: string): BundleWithFiles | null {
-    const row = this.db.prepare('SELECT * FROM bundles WHERE id = ?').get(id) as unknown as
-      | BundleRow
-      | undefined;
-    if (!row) return null;
-    const fileRows = this.db
-      .prepare('SELECT * FROM files WHERE bundle_id = ? ORDER BY sort_order ASC, rowid ASC')
-      .all(id) as unknown as FileRow[];
-    const tagRows = this.db
-      .prepare('SELECT tag FROM bundle_tags WHERE bundle_id = ? ORDER BY sort_order ASC, rowid ASC')
-      .all(id) as unknown as Array<{ tag: string }>;
-    return { ...mapBundle(row), files: fileRows.map(mapFile), tags: tagRows.map((t) => t.tag) };
-  }
-
-  setBundleBookmark(id: string, bookmarked: boolean): BundleWithFiles | null {
-    this.db.prepare('UPDATE bundles SET bookmarked = ? WHERE id = ?').run(bookmarked ? 1 : 0, id);
-    return this.getBundleById(id);
-  }
-
-  /**
-   * Counts the bundles of every tag, the most used first. Spellings that differ only in case count
-   * as one tag, shown the way that sorts first.
-   */
-  listTagCounts(options: { bookmarkedOnly?: boolean } = {}): TagCountDto[] {
-    const rows = this.db
-      .prepare(
-        `SELECT MIN(t.tag) AS tag, COUNT(DISTINCT t.bundle_id) AS count
-         FROM bundle_tags t
-         JOIN bundles b ON b.id = t.bundle_id
-         ${options.bookmarkedOnly ? 'WHERE b.bookmarked = 1' : ''}
-         GROUP BY fold_text(t.tag)
-         ORDER BY count DESC, fold_text(t.tag) ASC`,
-      )
-      .all() as unknown as TagCountDto[];
-    return rows.map((row) => ({ tag: row.tag, count: row.count }));
-  }
-
-  getFileById(id: string): FileRecord | null {
-    const row = this.db.prepare('SELECT * FROM files WHERE id = ?').get(id) as unknown as
-      | FileRow
-      | undefined;
-    return row ? mapFile(row) : null;
-  }
-
-  /**
-   * Stores what was learned about a video after its upload. A null leaves the stored value as it
-   * is. Returns false when the file no longer exists.
-   */
-  updateFileThumbnailMetadata(id: string, metadata: FileThumbnailMetadata): boolean {
-    const result = this.db
-      .prepare(`UPDATE files SET ${THUMBNAIL_METADATA_ASSIGNMENTS} WHERE id = ?`)
-      .run(metadata.thumbKey, metadata.width, metadata.height, metadata.durationSec, id);
-    return Number(result.changes) > 0;
-  }
-
-  deleteBundleById(id: string): DeletedBundleKeys | null {
-    return this.withTransaction(() => this.deleteBundleUnsafe(id));
-  }
-
-  /** Must be called inside an open transaction. */
-  private deleteBundleUnsafe(id: string): DeletedBundleKeys | null {
-    const files = this.db
-      .prepare(
-        `SELECT storage_key, thumb_key FROM files
-         WHERE bundle_id = ? ORDER BY sort_order ASC, rowid ASC`,
-      )
-      .all(id) as unknown as Array<Pick<FileRow, 'storage_key' | 'thumb_key'>>;
-    const result = this.db.prepare('DELETE FROM bundles WHERE id = ?').run(id);
-    if (Number(result.changes) === 0) return null;
-    return {
-      bundleId: id,
-      storageKeys: files.map((f) => f.storage_key),
-      thumbKeys: files.flatMap((f) => (f.thumb_key === null ? [] : [f.thumb_key])),
-    };
-  }
-
-  getTotalStorageBytes(): number {
-    const row = this.db
-      .prepare('SELECT COALESCE(SUM(total_size), 0) AS value FROM bundles')
-      .get() as unknown as { value: number };
-    return row.value;
-  }
-
-  getBookmarkedStorageBytes(): number {
-    const row = this.db
-      .prepare('SELECT COALESCE(SUM(total_size), 0) AS value FROM bundles WHERE bookmarked = 1')
-      .get() as unknown as { value: number };
-    return row.value;
-  }
-
-  getBookmarkedBundleCount(): number {
-    const row = this.db
-      .prepare('SELECT COUNT(*) AS value FROM bundles WHERE bookmarked = 1')
-      .get() as unknown as { value: number };
-    return row.value;
-  }
-
-  getBundleCount(): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS value FROM bundles').get() as unknown as {
-      value: number;
-    };
-    return row.value;
-  }
-
-  getFileCount(): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS value FROM files').get() as unknown as {
-      value: number;
-    };
-    return row.value;
-  }
-
-  /** Candidates for automatic deletion. Bookmarked bundles are never among them. */
-  listOldestBundlesExcept(excludeBundleId: string): Array<{ id: string; totalSize: number }> {
-    const rows = this.db
-      .prepare(
-        `SELECT id, total_size FROM bundles
-         WHERE id <> ? AND bookmarked = 0
-         ORDER BY created_at ASC, rowid ASC`,
-      )
-      .all(excludeBundleId) as unknown as Array<Pick<BundleRow, 'id' | 'total_size'>>;
-    return rows.map((row) => ({ id: row.id, totalSize: row.total_size }));
-  }
-
-  deleteBundlesByIds(ids: string[]): DeletedBundleKeys[] {
-    if (ids.length === 0) return [];
-    return this.withTransaction(() => {
-      const deleted: DeletedBundleKeys[] = [];
-      for (const id of ids) {
-        const keys = this.deleteBundleUnsafe(id);
-        if (keys) deleted.push(keys);
-      }
-      return deleted;
-    });
-  }
-
-  listAllActiveBundleIds(): Set<string> {
-    const rows = this.db.prepare('SELECT id FROM bundles').all() as unknown as Array<
-      Pick<BundleRow, 'id'>
-    >;
-    return new Set(rows.map((row) => row.id));
+  /** On disk when it returns, so that the database of the storage may be deleted. */
+  deleteStorage(id: string): void {
+    runDurably(this.db, () => this.db.prepare('DELETE FROM storages WHERE id = ?').run(id));
   }
 
   registerDevice(input: {

@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config.js';
+import { BundleDatabase } from '../src/db/bundleDatabase.js';
 import { ArielDatabase } from '../src/db/database.js';
+import { StorageRegistry } from '../src/storage/storageRegistry.js';
 import { normalizeTags } from '../src/tags.js';
 import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from '../src/types.js';
 import {
@@ -169,7 +172,13 @@ describe('Migration of databases without bookmarks and tags', () => {
     `);
     old.close();
 
-    const first = new ArielDatabase(sqlitePath);
+    const config = loadConfig({ DATA_DIR: dir, SQLITE_PATH: sqlitePath }, dir);
+    const open = () => {
+      const db = new ArielDatabase(sqlitePath);
+      const storages = new StorageRegistry(config, db);
+      return { bundles: storages.first().bundles, close: () => (storages.close(), db.close()) };
+    };
+    const { bundles: first, close: closeFirst } = open();
     const migrated = first.getBundleById('old-1')!;
     expect(migrated).toMatchObject({ title: '예전 묶음', memo: '메모', bookmarked: false, tags: [] });
     expect(migrated.files.map((file) => file.originalName)).toEqual(['a.txt']);
@@ -181,16 +190,16 @@ describe('Migration of databases without bookmarks and tags', () => {
       [{ ...files[0]!, id: 'file-2', bundleId: 'new-1', storageKey: 'new-1/file-2' }],
       ['나', '가'],
     );
-    first.close();
+    closeFirst();
 
-    const second = new ArielDatabase(sqlitePath);
+    const { bundles: second, close: closeSecond } = open();
     expect(second.getBundleById('old-1')?.bookmarked).toBe(true);
     expect(second.getBundleById('new-1')?.tags).toEqual(['나', '가']);
     expect(second.listBundles().total).toBe(2);
     // Deleting a bundle takes its tags along.
     second.deleteBundleById('new-1');
     expect(second.listTagCounts()).toEqual([]);
-    second.close();
+    closeSecond();
   });
 });
 
@@ -452,7 +461,7 @@ describe('Bookmarks', () => {
   });
 
   it('checks the bookmarks again inside the transaction', async () => {
-    const db = new ArielDatabase(':memory:');
+    const db = new BundleDatabase(':memory:');
     const make = (id: string, totalSize: number, bookmarked: boolean) => ({
       id,
       title: null,
@@ -471,7 +480,7 @@ describe('Bookmarks', () => {
         files: [],
         tags: ['태그'],
         maxStorageBytes: 10,
-        requireApprovedDeviceId: null,
+        viewerId: null,
       });
     expect(() => commit('big', 5)).toThrow(expect.objectContaining({ code: 'BOOKMARK_STORAGE_FULL' }));
     expect([...db.listAllActiveBundleIds()].sort()).toEqual(['kept', 'plain']);

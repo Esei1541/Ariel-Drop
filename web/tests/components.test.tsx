@@ -10,10 +10,11 @@ import { DownloadPanel } from '../src/components/DownloadPanel';
 import { MobileTitleBar } from '../src/components/HeaderBar';
 import { PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
-import type { BundleDto, PublicDeviceDto, StorageStats } from '../src/types/api';
+import type { BundleDto, PublicDeviceDto, StorageDto, StorageStats } from '../src/types/api';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { makeStorage, storageList } from './storageFixtures';
 
-const sampleStorage: StorageStats = {
+const sampleStorage = makeStorage({
   usedBytes: 600,
   maxBytes: 1000,
   availableBytes: 400,
@@ -21,7 +22,7 @@ const sampleStorage: StorageStats = {
   fileCount: 5,
   bookmarkedBytes: 0,
   bookmarkedBundleCount: 0,
-};
+});
 
 const sampleBundle: BundleDto = {
   id: 'bundle-1',
@@ -144,9 +145,10 @@ function paste(
   return event.defaultPrevented;
 }
 
-function renderUploadPanel(storage: StorageStats = sampleStorage) {
+function renderUploadPanel(storage: StorageDto = sampleStorage) {
   return render(
     <UploadPanel
+      storages={[]}
       storage={storage}
       onBackHome={vi.fn()}
       onTriggerDialogue={vi.fn()}
@@ -267,7 +269,7 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel bundleCount={4} pendingCount={0} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} pendingCount={0} onNavigate={vi.fn()} />
         <MobilePortraitDock
           dialogue={{ expr: 'smile', text: '잘 들어왔어요.' }}
           onTapCharacter={vi.fn()}
@@ -290,7 +292,7 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel bundleCount={4} pendingCount={2} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} pendingCount={2} onNavigate={vi.fn()} />
       </>,
     );
     expect(screen.getByTestId('pc-pending-badge')).toHaveTextContent(/^2$/);
@@ -311,6 +313,7 @@ describe('ArielDrop Web UI Components', () => {
 
     render(
       <UploadPanel
+        storages={[]}
         storage={sampleStorage}
         onBackHome={vi.fn()}
         onTriggerDialogue={onTriggerDialogue}
@@ -340,14 +343,24 @@ describe('ArielDrop Web UI Components', () => {
     expect(onTriggerDialogue).toHaveBeenCalledWith('uploadFail');
     expect(uploadSpy).not.toHaveBeenCalled();
 
-    // FIFO boundary (600 used + 500 = 1100 > 1000, but 500 <= 1000) -> inline confirm
+    // FIFO boundary (600 used + 500 = 1100 > 1000, but 500 <= 1000) -> asks in a dialog
     fireEvent.click(screen.getByTestId('upload-clear-btn'));
     const fifoFile = new File([new Uint8Array(500)], 'fifo.bin');
     fireEvent.change(input, { target: { files: [fifoFile] } });
+    const evictions = vi
+      .spyOn(apiClient, 'fetchEvictions')
+      .mockResolvedValue({ bundleCount: 2, totalBytes: 300 });
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    expect(await screen.findByTestId('alert-dialog')).toHaveTextContent(
+      '오래된 묶음을 삭제하고 업로드할까요?용량 상한을 넘어 묶음 2개, 300 B가 삭제됩니다.',
+    );
+    expect(evictions).toHaveBeenCalledWith('default', 500);
+    fireEvent.click(screen.getByTestId('alert-cancel-btn'));
+    expect(screen.queryByTestId('alert-dialog')).toBeNull();
     expect(uploadSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('upload-fifo-confirm-btn'));
+    fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    fireEvent.click(await screen.findByTestId('alert-confirm-btn'));
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledTimes(1));
     expect(onTriggerDialogue).toHaveBeenCalledWith('uploadSuccess');
@@ -451,6 +464,7 @@ describe('ArielDrop Web UI Components', () => {
     try {
       render(
         <UploadPanel
+          storages={[]}
           storage={sampleStorage}
           onBackHome={vi.fn()}
           onTriggerDialogue={vi.fn()}
@@ -552,6 +566,7 @@ describe('ArielDrop Web UI Components', () => {
     try {
       render(
         <UploadPanel
+          storages={[]}
           storage={sampleStorage}
           onBackHome={vi.fn()}
           onTriggerDialogue={vi.fn()}
@@ -726,8 +741,7 @@ describe('ArielDrop Web UI Components', () => {
     fireEvent.click(screen.getByTestId('upload-clear-btn'));
     pickUploadFile(300);
     expect(screen.queryByTestId('upload-bookmark-banner')).toBeNull();
-    fireEvent.click(screen.getByTestId('upload-submit-btn'));
-    expect(screen.getByTestId('upload-fifo-confirm-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('upload-submit-btn')).toBeEnabled();
   });
 
   it('covers the form and the footer while files are dragged over the PC upload', () => {
@@ -753,7 +767,6 @@ describe('ArielDrop Web UI Components', () => {
     chooseCategory('file');
     expect(input).toHaveAttribute('placeholder', '파일명 검색');
     expect(screen.getByTestId('download-no-results')).toHaveTextContent('검색 결과가 없어요');
-    expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^3$/);
     search('FAMILY.PNG');
     expect(shownBundles()).toEqual(['family']);
 
@@ -880,7 +893,7 @@ describe('ArielDrop Web UI Components', () => {
 
     fireEvent.click(confirm);
     await waitFor(() => expect(screen.queryByTestId('delete-mode-head')).toBeNull());
-    expect(deleteSpy).toHaveBeenCalledWith(['trip', 'work']);
+    expect(deleteSpy).toHaveBeenCalledWith(['trip', 'work'], undefined);
     expect(onBundlesDeleted).toHaveBeenCalledWith(
       ['trip', 'work'],
       expect.objectContaining({ bundleCount: 1 }),
@@ -934,7 +947,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.queryByTestId('download-search')).toBeNull();
   });
 
-  it('has the server search and keeps counting every bundle in the header', async () => {
+  it('has the server search and ends the search with the screen', async () => {
     const listSpy = vi.spyOn(apiClient, 'fetchBundles').mockImplementation(async (options = {}) => {
       const items = searchBundles.filter(
         (bundle) =>
@@ -946,36 +959,34 @@ describe('ArielDrop Web UI Components', () => {
     const tagSpy = vi
       .spyOn(apiClient, 'fetchTags')
       .mockResolvedValue({ tags: [{ tag: '서버 태그', count: 7 }] });
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     window.history.replaceState({}, '', '/download');
     try {
       render(<App />);
       await waitFor(() => expect(shownBundles()).toHaveLength(3));
-      expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0 });
+      expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0 });
 
       listSpy.mockClear();
       search('제');
       search('제주');
       await waitFor(() => expect(shownBundles()).toEqual(['trip']));
       // Only the text after the pause was sent.
-      expect(listSpy.mock.calls).toEqual([[{ limit: 50, offset: 0, q: '제주', category: 'all' }]]);
-      expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^3$/);
+      expect(listSpy.mock.calls).toEqual([[{ storageId: 'default', limit: 50, offset: 0, q: '제주', category: 'all' }]]);
 
       fireEvent.click(screen.getByTestId('search-clear-btn'));
       await waitFor(() => expect(shownBundles()).toHaveLength(3));
       fireEvent.click(screen.getByTestId('bookmark-filter-btn'));
       await waitFor(() => expect(shownBundles()).toEqual(['trip']));
-      expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0, bookmarked: true });
-      expect(tagSpy).toHaveBeenLastCalledWith({ bookmarked: true });
+      expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0, bookmarked: true });
+      expect(tagSpy).toHaveBeenLastCalledWith({ storageId: 'default', bookmarked: true });
       chooseCategory('tag');
       fireEvent.focus(screen.getByTestId('download-search-input'));
       expect(await screen.findByTestId('search-suggest-서버 태그')).toHaveTextContent('7');
 
       // Leaving the screen ends the search.
       fireEvent.click(screen.getByTestId('panel-back-home-btn'));
-      await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0 }));
-      expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
+      await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0 }));
     } finally {
       window.history.replaceState({}, '', '/');
     }
@@ -988,8 +999,10 @@ describe('ArielDrop Web UI Components', () => {
       return { items, total: items.length, limit: 50, offset: 0 };
     });
     const storageSpy = vi
-      .spyOn(apiClient, 'fetchStorageStats')
-      .mockImplementation(async () => ({ ...sampleStorage, bundleCount: stored.length }));
+      .spyOn(apiClient, 'fetchStorages')
+      .mockImplementation(async () =>
+        storageList({ ...sampleStorage, bundleCount: stored.length }),
+      );
     vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({ tags: [] });
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     window.history.replaceState({}, '', '/download');
@@ -1011,8 +1024,7 @@ describe('ArielDrop Web UI Components', () => {
       stored = [makeBundle('new', { title: '부산 여행' }), ...searchBundles];
       fireEvent.focus(window);
       await waitFor(() => expect(shownBundles()).toEqual(['new', 'trip']));
-      expect(listSpy.mock.calls).toEqual([[{ limit: 50, offset: 0, q: '여행', category: 'all' }]]);
-      expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^4$/);
+      expect(listSpy.mock.calls).toEqual([[{ storageId: 'default', limit: 50, offset: 0, q: '여행', category: 'all' }]]);
       expect(screen.getByTestId('download-search-input')).toHaveValue('여행');
 
       // Other screens load the list when it is opened.
@@ -1023,7 +1035,6 @@ describe('ArielDrop Web UI Components', () => {
       await act(async () => {
         fireEvent.focus(window);
       });
-      expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
       expect(listSpy).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, '', '/');
@@ -1216,7 +1227,7 @@ describe('ArielDrop Web UI Components', () => {
   });
 
   it('triggers storageHigh on initial lobby load when storage is at or above 85%', async () => {
-    const highStorage: StorageStats = {
+    const highStorage = makeStorage({
       usedBytes: 900,
       maxBytes: 1000,
       availableBytes: 100,
@@ -1224,9 +1235,9 @@ describe('ArielDrop Web UI Components', () => {
       fileCount: 2,
       bookmarkedBytes: 0,
       bookmarkedBundleCount: 0,
-    };
+    });
     const storageHighTexts = new Set(DIALOGUE_BOOK.actions.storageHigh.map((entry) => entry.text));
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(highStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(highStorage));
     vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
       items: [sampleBundle],
       total: 1,
@@ -1258,7 +1269,7 @@ describe('ArielDrop Web UI Components', () => {
       addEventListener: (_event: string, fn: () => void) => listeners.add(fn),
       removeEventListener: (_event: string, fn: () => void) => listeners.delete(fn),
     }));
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
     vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
 
@@ -1288,7 +1299,7 @@ describe('ArielDrop Web UI Components', () => {
   it('auto-rotates lobby dialogue every 10 seconds and reverts temporary status dialogue after 4 seconds', async () => {
     vi.useFakeTimers();
     try {
-      vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+      vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
       vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
         items: [sampleBundle],
         total: 1,

@@ -491,6 +491,60 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await openUpload();
 });
 
+await step('add a storage, use it, move a bundle there and delete it', async () => {
+  const card = () => inPage(`return document.querySelector('[data-testid=pc-storage-gauge]').textContent`);
+  const pickStorage = async (button, id) => {
+    await click(`[data-testid=${button}]`);
+    await click(`[data-testid="storage-option-${id}"]`);
+  };
+  const inStorage = async (id) =>
+    (await api(`/api/v1/bundles?storageId=${id}`)).items.map(({ title }) => title);
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the storages', () => inPage(`return document.querySelector('[data-testid=storage-server]') !== null`));
+  await click('[data-testid=storage-add-btn]');
+  await typeInto('[data-testid=storage-name-input]', '업무');
+  await typeInto('[data-testid=storage-gb-input]', '1');
+  screenshot('storage-form');
+  await click('[data-testid=storage-save-btn]');
+  const work = await until('the new storage', async () => (await api('/api/v1/storages')).items[1]?.id);
+  await until('its row', () => inPage(`return document.querySelector('[data-testid="storage-delete-${work}"]') !== null`));
+
+  await home();
+  await pickStorage('pc-storage-gauge', work);
+  assert.match(await card(), /^업무/);
+  screenshot('storage-lobby');
+  await click('[data-testid=pc-nav-upload]');
+  const file = path.join(WORK, '업무 자료.txt');
+  fs.writeFileSync(file, 'work');
+  await command('smoke_drop', { paths: [file] });
+  await until('the picked file', async () => (await text()).includes('업무 자료.txt'));
+  await typeInto('[data-testid=upload-title-input]', '업무 묶음');
+  await click('[data-testid=upload-submit-btn]');
+  await until('the upload', async () => (await inStorage(work)).join() === '업무 묶음');
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle', async () => (await shownTitles()).join() === '업무 묶음');
+  await click('[data-testid^=bundle-edit-btn-]');
+  await pickStorage('storage-title-btn', 'default');
+  await click('[data-testid=edit-submit-btn]');
+  await until('the move', async () => (await inStorage('default')).includes('업무 묶음'));
+  assert.deepEqual(await inStorage(work), []);
+  await until('the empty list', async () => (await text()).includes('저장된 파일 묶음이 없어요'));
+
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await click(`[data-testid="storage-delete-${work}"]`);
+  await until('the question', async () => (await text()).includes("'업무' 스토리지를 삭제할까요?"));
+  await click('[data-testid=alert-confirm-btn]');
+  await until('the deletion', async () => (await api('/api/v1/storages')).items.length === 1);
+  await until('the first storage', async () => /^STORAGE/.test(await card()));
+  const [moved] = (await api('/api/v1/bundles')).items.filter(({ title }) => title === '업무 묶음');
+  await api(`/api/v1/bundles/${moved.id}`, { method: 'DELETE' });
+  await openUpload();
+});
+
 await step('receive a direct transfer via inbox and check read-only history', async () => {
   const [device] = (await api('/api/v1/admin/devices')).items;
   const form = new FormData();

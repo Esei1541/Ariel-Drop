@@ -18,21 +18,27 @@ import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.BundleSearchCategory
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferInboxResponse
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.ServerCapacityDto
+import com.arieldrop.app.core.model.StorageDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.video.StreamQualityPreference
@@ -50,6 +56,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,7 +177,6 @@ class ArielViewModelTest {
         assertEquals(1, backend.storageCalls)
         assertEquals(1, backend.listCalls)
         assertEquals(listOf("b1", "b2"), vm.state.value.bundles.map { it.id })
-        assertEquals(2, vm.state.value.bundleTotal)
         assertNotNull(vm.state.value.storage)
     }
 
@@ -180,7 +186,6 @@ class ArielViewModelTest {
         val vm = approvedVm()
 
         assertEquals(120, vm.state.value.bundles.size)
-        assertEquals(120, vm.state.value.bundleTotal)
         assertEquals(3, backend.listCalls)
     }
 
@@ -585,7 +590,7 @@ class ArielViewModelTest {
         assertTrue(vm.state.value.uploadFiles.isEmpty())
         assertEquals("", vm.state.value.titleInput)
         assertEquals("", vm.state.value.memoInput)
-        assertEquals(1, vm.state.value.bundleTotal)
+        assertEquals(1, vm.state.value.storage?.bundleCount)
         assertEquals("uploaded", vm.state.value.bundles.first().id)
         assertNull(vm.state.value.noticeMessage)
         assertEquals("업로드를 마쳤어요.", vm.state.value.dialogue.text)
@@ -634,7 +639,7 @@ class ArielViewModelTest {
     }
 
     @Test
-    fun uploadBlocksOversizeBeforeSendingAndRequiresFifoConfirmWhenExceedingAvailable() = vmTest {
+    fun uploadBlocksOversizeBeforeSendingAndAsksWhenExceedingAvailable() = vmTest {
         backend.storage = stats(used = 600, max = 1_000, bundles = 1)
         val vm = approvedVm()
 
@@ -649,18 +654,19 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.ClearUploadFiles)
         assertTrue(vm.state.value.uploadFiles.isEmpty())
 
-        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://fifo", "fifo.bin", "application/octet-stream", 500L))))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://more", "more.bin", "application/octet-stream", 500L))))
         vm.onIntent(ArielIntent.SubmitUpload)
-        assertTrue(vm.state.value.confirmingFifoUpload)
+        runCurrent()
+        assertEquals(backend.eviction, vm.state.value.uploadEviction)
         assertEquals(0, backend.uploadCalls)
 
         backend.uploadEvicted = listOf("old-1")
         backend.uploadStorage = stats(used = 500, max = 1_000, bundles = 1)
-        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
         runCurrent()
 
         assertEquals(1, backend.uploadCalls)
-        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertNull(vm.state.value.uploadEviction)
         assertNull(vm.state.value.noticeMessage)
         assertEquals("업로드를 마쳤어요. 오래된 묶음 1개를 정리했어요.", vm.state.value.dialogue.text)
 
@@ -926,18 +932,19 @@ class ArielViewModelTest {
     }
 
     @Test
-    fun fifoUploadTakesTheTagsStillInTheField() = vmTest {
+    fun confirmedUploadTakesTheTagsStillInTheField() = vmTest {
         backend.storage = stats(used = 600, max = 1_000, bundles = 1)
         val vm = approvedVm()
         vm.onIntent(ArielIntent.FilesPicked(listOf(UploadFileDraft("content://f", "f.bin", "application/octet-stream", 500L))))
         vm.onIntent(ArielIntent.UploadTagInputChanged("여행"))
         vm.onIntent(ArielIntent.SubmitUpload)
-        assertTrue(vm.state.value.confirmingFifoUpload)
+        runCurrent()
+        assertEquals(backend.eviction, vm.state.value.uploadEviction)
         assertEquals(listOf("여행"), vm.state.value.uploadTags)
 
         // Typed while the confirmation is shown.
         vm.onIntent(ArielIntent.UploadTagInputChanged("바다"))
-        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
         advanceUntilIdle()
         assertEquals(1, backend.uploadCalls)
         assertEquals(listOf("여행", "바다"), backend.lastUploadTags)
@@ -951,18 +958,19 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.UploadTagInputChanged("a".repeat(51)))
         vm.onIntent(ArielIntent.SubmitUpload)
         advanceUntilIdle()
-        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertNull(vm.state.value.uploadEviction)
         assertFalse(vm.state.value.isUploading)
         assertEquals("a".repeat(51), vm.state.value.uploadTagInput)
         assertEquals("태그는 50자까지 입력할 수 있습니다", vm.state.value.uploadTagError)
 
         vm.onIntent(ArielIntent.UploadTagInputChanged((1..20).joinToString("") { "t$it," }))
         vm.onIntent(ArielIntent.SubmitUpload)
-        assertTrue(vm.state.value.confirmingFifoUpload)
+        runCurrent()
+        assertEquals(backend.eviction, vm.state.value.uploadEviction)
         vm.onIntent(ArielIntent.UploadTagInputChanged("하나더"))
-        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
         advanceUntilIdle()
-        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertNull(vm.state.value.uploadEviction)
         assertEquals("하나더", vm.state.value.uploadTagInput)
         assertEquals("태그는 20개까지 추가할 수 있습니다", vm.state.value.uploadTagError)
         assertEquals(0, backend.uploadCalls)
@@ -983,7 +991,7 @@ class ArielViewModelTest {
     }
 
     @Test
-    fun bookmarksThatFillTheStorageBlockUploadWithoutFifoConfirmation() = vmTest {
+    fun bookmarksThatFillTheStorageBlockUploadWithoutAQuestion() = vmTest {
         backend.storage = stats(used = 1_000, max = 1_000, bundles = 1).copy(bookmarkedBytes = 1_000)
         val vm = approvedVm()
         vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
@@ -991,15 +999,15 @@ class ArielViewModelTest {
         assertTrue(vm.state.value.isBookmarkStorageFull)
         assertFalse(vm.state.value.isBlockedByBookmarkCapacity)
         vm.onIntent(ArielIntent.SubmitUpload)
-        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
         advanceUntilIdle()
 
-        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertNull(vm.state.value.uploadEviction)
         assertEquals(0, backend.uploadCalls)
     }
 
     @Test
-    fun uploadThatDoesNotFitBesideBookmarksIsBlockedWithoutFifoConfirmation() = vmTest {
+    fun uploadThatDoesNotFitBesideBookmarksIsBlockedWithoutAQuestion() = vmTest {
         backend.storage = stats(used = 900, max = 1_000, bundles = 2).copy(bookmarkedBytes = 600)
         val vm = approvedVm()
         fun pick(size: Long) {
@@ -1011,9 +1019,9 @@ class ArielViewModelTest {
         assertFalse(vm.state.value.isBookmarkStorageFull)
         assertTrue(vm.state.value.isBlockedByBookmarkCapacity)
         vm.onIntent(ArielIntent.SubmitUpload)
-        vm.onIntent(ArielIntent.ConfirmFifoUpload)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
         advanceUntilIdle()
-        assertFalse(vm.state.value.confirmingFifoUpload)
+        assertNull(vm.state.value.uploadEviction)
         assertEquals(0, backend.uploadCalls)
 
         // A bundle larger than the whole storage is refused for its own size.
@@ -1024,7 +1032,8 @@ class ArielViewModelTest {
         pick(400)
         assertFalse(vm.state.value.isBlockedByBookmarkCapacity)
         vm.onIntent(ArielIntent.SubmitUpload)
-        assertTrue(vm.state.value.confirmingFifoUpload)
+        runCurrent()
+        assertEquals(backend.eviction, vm.state.value.uploadEviction)
     }
 
     @Test
@@ -1741,7 +1750,7 @@ class ArielViewModelTest {
 
         assertEquals(listOf(listOf("b1", "b3")), backend.deleteRequests)
         assertEquals(listOf("b2"), vm.state.value.bundles.map { it.id })
-        assertEquals(1, vm.state.value.bundleTotal)
+        assertEquals(1, vm.state.value.storage?.bundleCount)
         assertEquals(50L, vm.state.value.storage?.usedBytes)
         assertFalse(vm.state.value.isDeleting)
         assertFalse(vm.state.value.isDeleteMode)
@@ -2287,7 +2296,7 @@ class ArielViewModelTest {
 
     /** Opens the edit screen of the bundle `b1`, listed between two others. */
     private fun TestScope.editVm(
-        storage: StorageStatsDto = stats(used = 500, max = 1_000, bundles = 3),
+        storage: StorageDto = stats(used = 500, max = 1_000, bundles = 3),
         bookmarked: Boolean = false,
     ): ArielViewModel {
         backend.storage = storage
@@ -2412,28 +2421,31 @@ class ArielViewModelTest {
         val vm = editVm(stats(used = 900, max = 1_000, bundles = 3))
         // The old size of the edited bundle is free again, so 100 more bytes still fit.
         vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("fits", 100L))))
-        assertFalse(vm.state.value.editNeedsFifoEviction)
+        assertFalse(vm.state.value.editNeedsEviction)
         vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("more", 1L))))
-        assertTrue(vm.state.value.editNeedsFifoEviction)
+        assertTrue(vm.state.value.editNeedsEviction)
 
         vm.onIntent(ArielIntent.RequestSaveBundleEdit)
-        assertTrue(vm.state.value.bundleEdit.confirmingFifoSave)
-        vm.onIntent(ArielIntent.CancelFifoBundleEdit)
-        assertFalse(vm.state.value.bundleEdit.confirmingFifoSave)
+        runCurrent()
+        assertEquals(backend.eviction, vm.state.value.bundleEdit.eviction)
+        vm.onIntent(ArielIntent.CancelBundleEditEviction)
+        assertNull(vm.state.value.bundleEdit.eviction)
         vm.onIntent(ArielIntent.RequestSaveBundleEdit)
         vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("another", 1L))))
-        assertFalse("Other files void the answer", vm.state.value.bundleEdit.confirmingFifoSave)
+        runCurrent()
+        assertNull("Other files void the question", vm.state.value.bundleEdit.eviction)
         advanceUntilIdle()
         assertTrue(backend.updateRequests.isEmpty())
 
         backend.updateEvicted = listOf("oldest")
         backend.updateStorage = stats(used = 990, max = 1_000, bundles = 2)
         vm.onIntent(ArielIntent.RequestSaveBundleEdit)
-        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+        runCurrent()
+        vm.onIntent(ArielIntent.ConfirmBundleEditEviction)
         runCurrent()
         assertEquals(1, backend.updateRequests.size)
         assertEquals(listOf("newest", "b1"), vm.state.value.bundles.map { it.id })
-        assertEquals(2, vm.state.value.bundleTotal)
+        assertEquals(2, vm.state.value.storage?.bundleCount)
         assertEquals("수정한 내용 반영해 뒀어요. 오래된 묶음 1개를 정리했어요.", vm.state.value.dialogue.text)
     }
 
@@ -2445,15 +2457,15 @@ class ArielViewModelTest {
         vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("b", 1L))))
         assertTrue(vm.state.value.isEditBlockedByBookmarkCapacity)
         vm.onIntent(ArielIntent.RequestSaveBundleEdit)
-        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+        vm.onIntent(ArielIntent.ConfirmBundleEditEviction)
 
         vm.onIntent(ArielIntent.FilesPicked(listOf(newFile("huge", 700L))))
         assertFalse(vm.state.value.isEditBlockedByBookmarks)
         assertTrue(vm.state.value.editExceedsMaxStorage)
         vm.onIntent(ArielIntent.RequestSaveBundleEdit)
-        vm.onIntent(ArielIntent.ConfirmFifoBundleEdit)
+        vm.onIntent(ArielIntent.ConfirmBundleEditEviction)
         advanceUntilIdle()
-        assertFalse(vm.state.value.bundleEdit.confirmingFifoSave)
+        assertNull(vm.state.value.bundleEdit.eviction)
         assertTrue(backend.updateRequests.isEmpty())
     }
 
@@ -2468,7 +2480,7 @@ class ArielViewModelTest {
         // Making room inside the bundle itself is enough.
         vm.onIntent(ArielIntent.ToggleExistingFileDelete("f1"))
         assertFalse(vm.state.value.isEditBlockedByBookmarks)
-        assertFalse(vm.state.value.editNeedsFifoEviction)
+        assertFalse(vm.state.value.editNeedsEviction)
     }
 
     @Test
@@ -2569,6 +2581,581 @@ class ArielViewModelTest {
         assertEquals(BundleEditUiState(), vm.state.value.bundleEdit)
     }
 
+    // Storages
+
+    /** Three storages: the default one with `b1`, the picked one with `w1`, `w2` and a small one with `p1`. */
+    private fun TestScope.storagesVm(selected: String? = "s2"): ArielViewModel {
+        backend.storages = listOf(
+            stats(used = 5 * GB, max = 30 * GB, bundles = 1),
+            stats(used = 12 * GB, max = 50 * GB, bundles = 2)
+                .copy(id = "s2", name = "업무", bookmarkedBytes = 4 * GB, unseenCount = 1, limitBytes = 120 * GB),
+            stats(used = 3 * GB, max = 20 * GB, bundles = 1).copy(id = "s3", name = "개인", unseenCount = 2),
+        )
+        backend.bundlesByStorage["s1"] = listOf(bundle("b1").copy(tags = listOf("여행")))
+        backend.bundlesByStorage["s2"] = listOf(bundle("w1").copy(tags = listOf("보고")), bundle("w2"))
+        backend.bundlesByStorage["s3"] = listOf(bundle("p1").copy(tags = listOf("게임")))
+        selected?.let { prefs.selectedStorages[URL] = it }
+        return approvedVm()
+    }
+
+    private fun ArielViewModel.shownBundles() = state.value.bundles.map { it.id }
+
+    @Test
+    fun lobbyPickIsKeptPerServer() = vmTest {
+        val vm = storagesVm(selected = null)
+        assertEquals("s1", vm.state.value.storage?.id)
+        assertEquals("The first storage is stored as the pick", "s1", prefs.selectedStorages[URL])
+
+        vm.onIntent(ArielIntent.OpenStoragePicker)
+        assertTrue(vm.state.value.storagePickerOpen)
+        vm.onIntent(ArielIntent.PickStorage("s2"))
+        assertFalse(vm.state.value.storagePickerOpen)
+        assertEquals("s2", vm.state.value.storage?.id)
+        assertEquals("s2", prefs.selectedStorages[URL])
+        assertTrue("The bundles of the old storage are gone at once", vm.state.value.bundles.isEmpty())
+        advanceUntilIdle()
+        assertEquals(listOf("w1", "w2"), vm.shownBundles())
+        assertEquals("Only the download screen marks bundles as seen", 1, vm.state.value.unseenBundleCount)
+
+        store.clear()
+        val restarted = createVm()
+        advanceUntilIdle()
+        assertEquals("s2", restarted.state.value.storage?.id)
+        assertEquals("s2", backend.listedStorages.last())
+
+        restarted.onIntent(ArielIntent.ServerUrlChanged("https://other.test"))
+        restarted.onIntent(ArielIntent.SaveServerUrl)
+        assertNull(restarted.state.value.selectedStorageId)
+        assertTrue(restarted.state.value.storages.isEmpty())
+    }
+
+    @Test
+    fun oneStorageHasNoPicker() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.OpenStoragePicker)
+        assertFalse(vm.state.value.storagePickerOpen)
+    }
+
+    @Test
+    fun pickOnTheDownloadScreenLastsUntilTheLobby() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        assertTrue(vm.state.value.isLoadingData)
+        advanceUntilIdle()
+        assertEquals("s3", vm.state.value.storage?.id)
+        assertEquals(listOf("p1"), vm.shownBundles())
+        assertEquals(listOf(TagSuggestion("게임", 1)), vm.state.value.allTagSuggestions("게", emptyList()))
+        assertEquals("s2", prefs.selectedStorages[URL])
+
+        // The edit screen and the way back keep the view.
+        vm.onIntent(ArielIntent.OpenBundleEdit(vm.state.value.bundles.single()))
+        vm.onIntent(ArielIntent.CancelBundleEdit)
+        assertEquals("s3", vm.state.value.storage?.id)
+        assertEquals(listOf("p1"), vm.shownBundles())
+
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals("s2", vm.state.value.storage?.id)
+        assertTrue(vm.state.value.bundles.isEmpty())
+        advanceUntilIdle()
+        assertEquals(listOf("w1", "w2"), vm.shownBundles())
+    }
+
+    @Test
+    fun uploadGoesToTheStorageOfItsScreen() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        advanceUntilIdle()
+        assertEquals(listOf(TagSuggestion("게임", 1)), vm.state.value.allTagSuggestions("게", emptyList()))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        backend.uploadStorage = backend.storages[2].copy(usedBytes = 4 * GB, bundleCount = 2)
+        backend.uploadGate = CompletableDeferred()
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        assertEquals("s3", backend.lastUploadStorage)
+        assertFalse(vm.state.value.canPickStorage)
+
+        // The upload goes on while the lobby shows its own storage again.
+        vm.onIntent(ArielIntent.GoHome)
+        advanceUntilIdle()
+        assertEquals("개인", vm.state.value.uploadStorage?.name)
+        backend.uploadGate?.complete(Unit)
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals("s2", state.storage?.id)
+        assertEquals("Not the numbers of the other storage", 12 * GB, state.storage?.usedBytes)
+        assertEquals(4 * GB, state.findStorage("s3")?.usedBytes)
+        assertEquals(listOf("w1", "w2"), vm.shownBundles())
+    }
+
+    @Test
+    fun sharedFilesOpenTheUploadWithTheKeptStorage() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OnSharedFilesReceived(listOf(draft(1))))
+        assertEquals(ScreenRoute.UPLOAD, vm.state.value.route)
+        assertEquals("s2", vm.state.value.storage?.id)
+        advanceUntilIdle()
+        assertEquals(listOf("w1", "w2"), vm.shownBundles())
+    }
+
+    @Test
+    fun deletedStorageIsReplacedByTheFirstOneLeft() = vmTest {
+        val vm = storagesVm(selected = "gone")
+        assertEquals("s1", vm.state.value.storage?.id)
+        assertEquals("s1", prefs.selectedStorages[URL])
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        advanceUntilIdle()
+        backend.storages = backend.storages.dropLast(1)
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        assertNull(vm.state.value.viewStorageId)
+        assertEquals(listOf("b1"), vm.shownBundles())
+    }
+
+    @Test
+    fun missingStorageKeepsTheInputAndReloadsTheList() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        vm.onIntent(ArielIntent.TitleChanged("제목"))
+        backend.storages = backend.storages.filterNot { it.id == "s2" }
+        backend.uploadError = ArielApiException(404, "STORAGE_NOT_FOUND", "missing")
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals("스토리지를 찾을 수 없습니다", state.errorMessage)
+        assertEquals(listOf(draft(1)), state.uploadFiles)
+        assertEquals("제목", state.titleInput)
+        assertEquals("s1", state.storage?.id)
+        assertEquals("s1", prefs.selectedStorages[URL])
+        assertTrue("Another port would not know the storage either", backend.probedUrls.isEmpty())
+    }
+
+    @Test
+    fun evictionQuestionComesFromTheServer() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        val big = UploadFileDraft("content://big", "big.bin", "application/octet-stream", 40 * GB)
+        val unknown = UploadFileDraft("content://unknown", "unknown.bin", "application/octet-stream", -1L)
+        vm.onIntent(ArielIntent.FilesPicked(listOf(big, unknown)))
+
+        // A failed question stops the upload.
+        backend.evictionError = IOException("reset")
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+        assertEquals("네트워크 오류가 발생했습니다", vm.state.value.errorMessage)
+        assertEquals(0, backend.uploadCalls)
+
+        backend.evictionError = null
+        backend.eviction = EvictionDto(2, 3 * GB)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        assertEquals(EvictionDto(2, 3 * GB), vm.state.value.uploadEviction)
+        assertEquals(List(2) { Triple("s2", 40 * GB, null) }, backend.evictionRequests)
+        vm.onIntent(ArielIntent.CancelUploadEviction)
+        assertNull(vm.state.value.uploadEviction)
+        vm.onIntent(ArielIntent.ConfirmUploadEviction)
+        advanceUntilIdle()
+        assertEquals("Nothing is confirmed any more", 0, backend.uploadCalls)
+
+        // Without anything to delete there is no question.
+        backend.eviction = EvictionDto(0, 0L)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        advanceUntilIdle()
+        assertEquals(1, backend.uploadCalls)
+    }
+
+    @Test
+    fun lateEvictionAnswerDoesNotAskOnAnotherScreen() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(
+            ArielIntent.FilesPicked(listOf(UploadFileDraft("content://big", "b", "application/octet-stream", 40 * GB))),
+        )
+        backend.evictionGate = CompletableDeferred()
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        vm.onIntent(ArielIntent.GoHome)
+        backend.evictionGate?.complete(Unit)
+        advanceUntilIdle()
+        assertNull(vm.state.value.uploadEviction)
+        assertEquals(0, backend.uploadCalls)
+    }
+
+    @Test
+    fun editMovesTheBundleAndReturnsToTheListItCameFrom() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        val moved = editable(bookmarked = true).copy(id = "w1", totalSize = 4 * GB, files = listOf(
+            file("f1", "a.zip").copy(size = 4 * GB),
+        ))
+        vm.onIntent(ArielIntent.OpenBundleEdit(moved))
+        assertFalse(vm.state.value.editNeedsEviction)
+        vm.onIntent(ArielIntent.OpenStoragePicker)
+        assertEquals("s2", vm.state.value.pickedStorage?.id)
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        assertEquals("개인", vm.state.value.pickedStorage?.name)
+        assertEquals("The list behind it stays", "s2", vm.state.value.storage?.id)
+
+        // The bundle takes nothing of the other storage yet, so its old size does not count there.
+        backend.storages = backend.storages.map { if (it.id == "s3") it.copy(usedBytes = 17 * GB) else it }
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.editNeedsEviction)
+        backend.updateEvicted = listOf("p1")
+        backend.updateStorage = backend.storages[2].copy(usedBytes = 19 * GB)
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        runCurrent()
+        assertEquals(Triple("s3", 4 * GB, "w1"), backend.evictionRequests.single())
+        assertEquals(backend.eviction, vm.state.value.bundleEdit.eviction)
+        backend.bundlesByStorage["s2"] = listOf(bundle("w2"))
+        vm.onIntent(ArielIntent.ConfirmBundleEditEviction)
+        runCurrent()
+
+        assertEquals("s3", backend.lastUpdateStorage)
+        val state = vm.state.value
+        assertEquals(ScreenRoute.DOWNLOAD, state.route)
+        assertEquals("s2", state.storage?.id)
+        assertEquals(12 * GB, state.storage?.usedBytes)
+        assertEquals(listOf("w2"), vm.shownBundles())
+        assertEquals("개인으로 옮겨 뒀어요. 오래된 묶음 1개를 정리했어요.", state.dialogue.text)
+    }
+
+    @Test
+    fun evictionAnswerIsVoidOnceItsStorageIsDeleted() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        backend.storages = backend.storages.map { if (it.id == "s3") it.copy(usedBytes = it.maxBytes) else it }
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenBundleEdit(editable().copy(id = "w1")))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        advanceUntilIdle()
+        assertEquals(backend.eviction, vm.state.value.bundleEdit.eviction)
+
+        backend.storages = backend.storages.filterNot { it.id == "s3" }
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        assertEquals("s2", vm.state.value.editStorage?.id)
+        assertNull(vm.state.value.bundleEdit.eviction)
+
+        // The same goes for an answer that is still on its way.
+        vm.onIntent(ArielIntent.CancelBundleEdit)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(
+            ArielIntent.FilesPicked(listOf(UploadFileDraft("content://big", "b", "application/octet-stream", 40 * GB))),
+        )
+        backend.eviction = EvictionDto(0, 0L)
+        backend.evictionGate = CompletableDeferred()
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        backend.storages = backend.storages.filterNot { it.id == "s2" }
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        backend.evictionGate?.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("s1", vm.state.value.storage?.id)
+        assertEquals(0, backend.uploadCalls)
+    }
+
+    @Test
+    fun movedBundleIsAnnouncedWithItsStorage() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenBundleEdit(editable().copy(id = "w1")))
+        vm.onIntent(ArielIntent.PickStorage("s1"))
+        backend.updateStorage = backend.storages[0].copy(name = "자료")
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        runCurrent()
+        assertEquals("자료로 옮겨 뒀어요. 확인해 봐요.", vm.state.value.dialogue.text)
+        assertTrue(backend.evictionRequests.isEmpty())
+    }
+
+    @Test
+    fun bookmarksOfTheTargetBlockAMove() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        // Alone in its storage the bookmarked bundle fits, beside 4 GB of other bookmarks it does not.
+        vm.onIntent(ArielIntent.PickStorage("s1"))
+        advanceUntilIdle()
+        vm.onIntent(
+            ArielIntent.OpenBundleEdit(
+                editable(bookmarked = true).copy(
+                    totalSize = 47 * GB,
+                    files = listOf(file("f1", "a.zip").copy(size = 47 * GB)),
+                ),
+            ),
+        )
+        assertTrue(vm.state.value.editExceedsMaxStorage)
+        vm.onIntent(ArielIntent.PickStorage("s2"))
+        assertFalse(vm.state.value.editExceedsMaxStorage)
+        assertEquals(4 * GB, vm.state.value.bookmarkedBytesBesideEdit)
+        assertTrue(vm.state.value.isEditBlockedByBookmarkCapacity)
+        assertFalse(vm.state.value.canSaveBundleEdit)
+    }
+
+    @Test
+    fun missingTargetFallsBackToTheStorageOfTheBundle() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenBundleEdit(editable().copy(id = "w1")))
+        vm.onIntent(ArielIntent.EditTitleChanged("새 제목"))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        backend.storages = backend.storages.dropLast(1)
+        backend.updateError = ArielApiException(404, "STORAGE_NOT_FOUND", "missing")
+        vm.onIntent(ArielIntent.RequestSaveBundleEdit)
+        advanceUntilIdle()
+        val edit = vm.state.value.bundleEdit
+        assertEquals("스토리지를 찾을 수 없습니다", edit.errorMessage)
+        assertEquals("새 제목", edit.titleInput)
+        assertEquals("s2", edit.storageId)
+        assertFalse(edit.isMoving)
+    }
+
+    @Test
+    fun loadedDownloadListIsReportedAsSeen() = vmTest {
+        val vm = storagesVm()
+        assertEquals(1, vm.state.value.unseenBundleCount)
+        assertTrue(backend.seenStorages.isEmpty())
+
+        backend.listError = IOException("reset")
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        assertTrue("A failed list was not seen", backend.seenStorages.isEmpty())
+        assertEquals(1, vm.state.value.unseenBundleCount)
+
+        backend.listError = null
+        vm.onIntent(ArielIntent.RefreshDownloads)
+        advanceUntilIdle()
+        assertEquals(listOf("s2"), backend.seenStorages)
+        assertEquals(0, vm.state.value.unseenBundleCount)
+
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        advanceUntilIdle()
+        assertEquals(listOf("s2", "s3"), backend.seenStorages)
+        assertEquals(0, vm.state.value.findStorage("s3")?.unseenCount)
+
+        // The lobby only counts again once the server knows what was seen.
+        vm.onIntent(ArielIntent.GoHome)
+        advanceUntilIdle()
+        assertEquals(0, vm.state.value.unseenBundleCount)
+        assertNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun newStorageStartsWithThirtyGigabytesOrWhatIsLeft() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm(null))
+        fun form() = vm.state.value.storageSettings.form
+        assertEquals("30", form()?.capacity)
+        assertEquals(70 * GB, vm.state.value.storageFormLimitBytes)
+        assertFalse("A name is missing", vm.state.value.canSaveStorageForm)
+
+        vm.onIntent(ArielIntent.StorageNameChanged("  가나다라마바사아자차카"))
+        assertEquals("  가나다라마바사아", form()?.name)
+        vm.onIntent(ArielIntent.StorageCapacityChanged("7a1"))
+        assertEquals("71", form()?.capacity)
+        assertTrue(vm.state.value.storageFormExceedsLimit)
+        assertFalse(vm.state.value.canSaveStorageForm)
+        vm.onIntent(ArielIntent.StorageCapacityChanged("70"))
+        assertTrue(vm.state.value.canSaveStorageForm)
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+
+        assertEquals(listOf("create 가나다라마바사아 70"), backend.storageChanges)
+        assertNull(form())
+        assertEquals(listOf("s1", "s2", "s3", "new"), vm.state.value.storages.map { it.id })
+        assertEquals("s2", vm.state.value.storage?.id)
+    }
+
+    @Test
+    fun untouchedCapacityIsNotSent() = vmTest {
+        val vm = storagesVm()
+        backend.storages = backend.storages.map {
+            if (it.id == "s2") it.copy(maxBytes = 50 * GB + GB / 2) else it
+        }
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm("s2"))
+        assertEquals("50.5", vm.state.value.storageSettings.form?.capacity)
+        vm.onIntent(ArielIntent.StorageNameChanged("회사"))
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        assertEquals(listOf("update s2 회사 null false"), backend.storageChanges)
+        assertEquals("회사", vm.state.value.storage?.name)
+
+        // Nothing changed, so nothing is sent.
+        vm.onIntent(ArielIntent.OpenStorageForm("s2"))
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        assertNull(vm.state.value.storageSettings.form)
+        assertEquals(1, backend.storageChanges.size)
+    }
+
+    @Test
+    fun smallerCapacityAsksBeforeItDeletesBundles() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm("s2"))
+        vm.onIntent(ArielIntent.StorageCapacityChanged("3"))
+        assertEquals(4 * GB, vm.state.value.storageFormBookmarkedBytes)
+        assertFalse(vm.state.value.canSaveStorageForm)
+
+        vm.onIntent(ArielIntent.StorageCapacityChanged("10"))
+        backend.storageChangeError = ArielApiException(
+            409, "EVICTION_CONFIRMATION_REQUIRED", "confirm",
+            Json.parseToJsonElement("""{"bundleCount":1,"totalBytes":2147483648}"""),
+        )
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        fun settings() = vm.state.value.storageSettings
+        assertEquals(StorageAlert.Shrink("s2", "10", EvictionDto(1, 2 * GB)), settings().alert)
+        vm.onIntent(ArielIntent.CancelStorageAlert)
+        assertNull(settings().alert)
+        assertEquals("The form stays open", "10", settings().form?.capacity)
+
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        backend.storageChangeError = null
+        backend.storageChangeEvicted = listOf("w2")
+        backend.bundlesByStorage["s2"] = listOf(bundle("w1"))
+        vm.onIntent(ArielIntent.ConfirmStorageAlert)
+        advanceUntilIdle()
+        assertEquals(
+            listOf("update s2 null 10 false", "update s2 null 10 false", "update s2 null 10 true"),
+            backend.storageChanges,
+        )
+        assertEquals(StorageSettingsUiState(), settings())
+        assertEquals(10 * GB, vm.state.value.storage?.maxBytes)
+        assertEquals(listOf("w1"), vm.shownBundles())
+    }
+
+    @Test
+    fun refusedStorageChangeStaysInTheFormWithItsReason() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm("s2"))
+        vm.onIntent(ArielIntent.StorageCapacityChanged("100"))
+        backend.storageChangeError = ArielApiException(409, "STORAGE_EXCEEDS_DISK", "disk")
+        val loads = backend.storageCalls
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        fun settings() = vm.state.value.storageSettings
+        assertEquals("서버 용량보다 크게 저장할 수 없습니다", settings().form?.errorMessage)
+        assertFalse(settings().isBusy)
+        assertEquals("The limits are read again", loads + 1, backend.storageCalls)
+        vm.onIntent(ArielIntent.StorageCapacityChanged("90"))
+        assertNull(settings().form?.errorMessage)
+
+        backend.storages = backend.storages.filterNot { it.id == "s2" }
+        backend.storageChangeError = ArielApiException(404, "STORAGE_NOT_FOUND", "missing")
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        advanceUntilIdle()
+        assertNull(settings().form)
+        assertEquals("스토리지를 찾을 수 없습니다", vm.state.value.errorMessage)
+        assertEquals("s1", vm.state.value.storage?.id)
+    }
+
+    @Test
+    fun deletingTheShownStorageShowsTheFirstOneLeft() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm("s1"))
+        vm.onIntent(ArielIntent.AskDeleteStorage("s2"))
+        assertNull(vm.state.value.storageSettings.form)
+        assertEquals(StorageAlert.Delete("s2"), vm.state.value.storageSettings.alert)
+        assertTrue(backend.storageChanges.isEmpty())
+        vm.onIntent(ArielIntent.ConfirmStorageAlert)
+        advanceUntilIdle()
+        assertEquals(listOf("delete s2"), backend.storageChanges)
+        assertEquals(listOf("s1", "s3"), vm.state.value.storages.map { it.id })
+        assertEquals("s1", vm.state.value.storage?.id)
+        assertEquals("s1", prefs.selectedStorages[URL])
+        assertEquals(listOf("b1"), vm.shownBundles())
+    }
+
+    @Test
+    fun lastStorageCannotBeDeleted() = vmTest {
+        val vm = approvedVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        vm.onIntent(ArielIntent.AskDeleteStorage("s1"))
+        assertNull(vm.state.value.storageSettings.alert)
+    }
+
+    @Test
+    fun storageQuestionsCloseWithTheirScreenAndWithTheApproval() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.OpenStoragePicker)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        assertFalse(vm.state.value.storagePickerOpen)
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.AskDeleteStorage("s2"))
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals(StorageSettingsUiState(), vm.state.value.storageSettings)
+        advanceUntilIdle()
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        vm.onIntent(ArielIntent.OpenStorageForm("s2"))
+        backend.storagesError = ArielApiException(403, "DEVICE_PENDING", "pending")
+        advanceUntilIdle()
+        assertEquals(DeviceStatus.PENDING, vm.state.value.deviceStatus)
+        assertNull(vm.state.value.storageSettings.form)
+    }
+
+    @Test
+    fun answerAfterLeavingTheSettingsOnlyChangesTheList() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OpenStorageForm("s3"))
+        vm.onIntent(ArielIntent.StorageNameChanged("사진"))
+        backend.storageChangeGate = CompletableDeferred()
+        backend.storageChangeError = IOException("reset")
+        vm.onIntent(ArielIntent.SubmitStorageForm)
+        runCurrent()
+        assertTrue(vm.state.value.storageSettings.isBusy)
+        vm.onIntent(ArielIntent.StorageNameChanged("늦음"))
+        assertEquals("사진", vm.state.value.storageSettings.form?.name)
+        vm.onIntent(ArielIntent.GoHome)
+        backend.storageChangeGate?.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(StorageSettingsUiState(), vm.state.value.storageSettings)
+        assertNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun portFallbackKeepsThePickedStorage() = vmTest {
+        val other = "$URL:10000"
+        prefs.registrations[URL] = registration(DeviceStatus.APPROVED)
+        prefs.selectedStorages[URL] = "s1"
+        backend.meErrorByUrl[URL] = IOException("closed")
+        backend.probeResults[other] = true
+        val vm = createVm()
+        advanceUntilIdle()
+        assertEquals(other, vm.state.value.serverUrl)
+        assertEquals("s1", prefs.selectedStorages[other])
+    }
+
     // Fixtures and fakes
 
     private data class UpdateRequest(
@@ -2637,6 +3224,12 @@ class ArielViewModelTest {
             registrations.remove(serverUrl)
         }
 
+        val selectedStorages = mutableMapOf<String, String>()
+        override fun getSelectedStorageId(serverUrl: String) = selectedStorages[serverUrl]
+        override fun setSelectedStorageId(serverUrl: String, storageId: String) {
+            selectedStorages[serverUrl] = storageId
+        }
+
         val streamQualities = mutableMapOf<VideoNetworkType, StreamQualityPreference>()
         override fun getStreamQuality(network: VideoNetworkType) = streamQualities[network] ?: network.defaultQuality
         override fun setStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference) {
@@ -2698,8 +3291,29 @@ class ArielViewModelTest {
         val probeResults = mutableMapOf<String, Boolean>()
         val probedUrls = mutableListOf<String>()
 
-        var storage = stats(used = 100, max = 1_000, bundles = 0)
+        var storages = listOf(stats(used = 100, max = 1_000, bundles = 0))
+
+        /** The only storage of the tests that need no other one. */
+        var storage: StorageDto
+            get() = storages.single()
+            set(value) {
+                storages = listOf(value)
+            }
+        val bundlesByStorage = mutableMapOf<String, List<BundleDto>>()
+        var storagesError: Exception? = null
         var storageCalls = 0
+        val listedStorages = mutableListOf<String?>()
+
+        var eviction = EvictionDto(bundleCount = 1, totalBytes = 100L)
+        var evictionError: Exception? = null
+        var evictionGate: CompletableDeferred<Unit>? = null
+        val evictionRequests = mutableListOf<Triple<String, Long, String?>>()
+        val seenStorages = mutableListOf<String>()
+        var seenError: Exception? = null
+        val storageChanges = mutableListOf<String>()
+        var storageChangeError: Exception? = null
+        var storageChangeGate: CompletableDeferred<Unit>? = null
+        var storageChangeEvicted: List<String> = emptyList()
         var bundles: List<BundleDto> = emptyList()
         var listCalls = 0
 
@@ -2709,11 +3323,13 @@ class ArielViewModelTest {
         var uploadGate: CompletableDeferred<Unit>? = null
         var uploadStorage = stats(used = 100, max = 1_000, bundles = 1)
         var uploadEvicted: List<String> = emptyList()
+        var lastUploadStorage: String? = null
         var lastUploadTitle: String? = null
         var lastUploadMemo: String? = null
         var lastUploadTags: List<String> = emptyList()
 
         val updateRequests = mutableListOf<UpdateRequest>()
+        var lastUpdateStorage: String? = null
         var updateError: Exception? = null
         var updateGate: CompletableDeferred<Unit>? = null
         var updateStorage = stats(used = 100, max = 1_000, bundles = 1)
@@ -2728,6 +3344,7 @@ class ArielViewModelTest {
         var saveAllReport = SaveAllReport(0, 0, emptyList(), emptyList())
 
         val deleteRequests = mutableListOf<List<String>>()
+        var lastDeleteStorage: String? = null
         var deleteError: Exception? = null
         var deleteGate: CompletableDeferred<Unit>? = null
 
@@ -2791,20 +3408,81 @@ class ArielViewModelTest {
 
         override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String) = DirectTransferInboxResponse()
 
-        override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto {
+        override suspend fun listStorages(serverUrl: String, deviceId: String): StorageListResponse {
             storageCalls++
-            return storage
+            storagesError?.let { throw it }
+            return StorageListResponse(storages, ServerCapacityDto(200 * GB, 150 * GB, 10 * GB, 70 * GB))
+        }
+
+        private suspend fun changeStorage(change: String) {
+            storageChanges += change
+            storageChangeGate?.await()
+            storageChangeError?.let { throw it }
+        }
+
+        override suspend fun createStorage(
+            serverUrl: String,
+            deviceId: String,
+            name: String,
+            maxBytes: Long,
+        ): CreateStorageResponse {
+            changeStorage("create $name ${maxBytes / GB}")
+            storages = storages + stats(0L, maxBytes, 0).copy(id = "new", name = name)
+            return CreateStorageResponse(storages.last())
+        }
+
+        override suspend fun updateStorage(
+            serverUrl: String,
+            deviceId: String,
+            storageId: String,
+            name: String?,
+            maxBytes: Long?,
+            confirmEviction: Boolean,
+        ): UpdateStorageResponse {
+            changeStorage("update $storageId $name ${maxBytes?.div(GB)} $confirmEviction")
+            storages = storages.map {
+                if (it.id == storageId) it.copy(name = name ?: it.name, maxBytes = maxBytes ?: it.maxBytes) else it
+            }
+            return UpdateStorageResponse(storages.first { it.id == storageId }, storageChangeEvicted)
+        }
+
+        override suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String) {
+            changeStorage("delete $storageId")
+            storages = storages.filterNot { it.id == storageId }
+        }
+
+        override suspend fun getEvictions(
+            serverUrl: String,
+            deviceId: String,
+            storageId: String,
+            addBytes: Long,
+            bundleId: String?,
+        ): EvictionDto {
+            evictionRequests += Triple(storageId, addBytes, bundleId)
+            evictionGate?.await()
+            evictionError?.let { throw it }
+            return eviction
+        }
+
+        override suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String) {
+            seenStorages += storageId
+            seenError?.let { throw it }
+            storages = storages.map { if (it.id == storageId) it.copy(unseenCount = 0) else it }
         }
 
         override suspend fun listBundles(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             limit: Int,
             offset: Int,
         ): BundleListResponse {
             listCalls++
+            listedStorages += storageId
             listError?.let { throw it }
-            return BundleListResponse(bundles.drop(offset).take(limit), bundles.size, limit, offset)
+            if (storages.none { it.id == storageId }) throw ArielApiException(404, "STORAGE_NOT_FOUND", "missing")
+            val items = bundlesByStorage[storageId] ?: bundles
+            return BundleListResponse(items.drop(offset).take(limit), items.size, limit, offset)
         }
 
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto =
@@ -2814,6 +3492,7 @@ class ArielViewModelTest {
         override suspend fun uploadBundle(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             title: String?,
             memo: String?,
             files: List<UploadFileDraft>,
@@ -2822,18 +3501,20 @@ class ArielViewModelTest {
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse {
             uploadCalls++
+            lastUploadStorage = storageId
             lastUploadTags = tags
             lastUploadTitle = title
             lastUploadMemo = memo
             onProgress(TransferProgress("업로드 중간", 512, 1024))
             uploadGate?.await()
             uploadError?.let { throw it }
-            return UploadBundleResponse(bundle("uploaded"), uploadEvicted, uploadStorage)
+            return UploadBundleResponse(bundle("uploaded"), uploadEvicted, uploadStorage.toStats())
         }
 
         override suspend fun updateBundle(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             bundleId: String,
             title: String,
             memo: String,
@@ -2843,6 +3524,7 @@ class ArielViewModelTest {
             sourceReader: UploadSourceReader,
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse {
+            lastUpdateStorage = storageId
             updateRequests += UpdateRequest(bundleId, title, memo, tags, keepFileIds, newFiles.map { it.uriString })
             onProgress(TransferProgress("저장 중간", 512, 1024))
             updateGate?.await()
@@ -2850,7 +3532,7 @@ class ArielViewModelTest {
             return UploadBundleResponse(
                 bundle = bundle(bundleId).copy(title = title, memo = memo, tags = tags),
                 evictedBundleIds = updateEvicted,
-                storage = updateStorage,
+                storage = updateStorage.toStats(),
             )
         }
 
@@ -2874,15 +3556,18 @@ class ArielViewModelTest {
             return ToggleBookmarkResponse(
                 bundle = bundles.first { it.id == bundleId },
                 storage = stats(used = 100, max = 1_000, bundles = bundles.size)
-                    .copy(bookmarkedBytes = marked.sumOf { it.totalSize }, bookmarkedBundleCount = marked.size),
+                    .copy(bookmarkedBytes = marked.sumOf { it.totalSize }, bookmarkedBundleCount = marked.size)
+                    .toStats(),
             )
         }
 
         override suspend fun batchDeleteBundles(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             bundleIds: List<String>,
         ): BatchDeleteBundlesResponse {
+            lastDeleteStorage = storageId
             deleteRequests += bundleIds
             deleteGate?.await()
             deleteError?.let { throw it }
@@ -2891,7 +3576,7 @@ class ArielViewModelTest {
             return BatchDeleteBundlesResponse(
                 deletedIds = deleted,
                 deletedCount = deleted.size,
-                storage = stats(used = 50, max = 1_000, bundles = bundles.size),
+                storage = stats(used = 50, max = 1_000, bundles = bundles.size).toStats(),
             )
         }
 
@@ -2951,9 +3636,14 @@ class ArielViewModelTest {
 
     private companion object {
         const val URL = "https://drop.test"
+        const val GB = 1024L * 1024L * 1024L
 
         fun stats(used: Long, max: Long, bundles: Int) =
-            StorageStatsDto(used, max, max - used, bundles, bundles)
+            StorageDto("s1", "기본", used, max, max - used, bundles, bundles, limitBytes = max)
+
+        fun StorageDto.toStats() = StorageStatsDto(
+            id, name, usedBytes, maxBytes, availableBytes, bundleCount, fileCount, bookmarkedBytes, bookmarkedBundleCount,
+        )
 
         fun bundle(id: String) = BundleDto(
             id = id,

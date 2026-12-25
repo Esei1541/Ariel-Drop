@@ -135,7 +135,7 @@ function DevicePickCard({
           {device.model ? `${device.model}, ${receiveMode}` : receiveMode}
         </span>
       </span>
-      <span className="device-check-ring">{selected && <Icon name="check" size={13} />}</span>
+      <span className="device-check-ring">{selected && <Icon name="check" size={14} />}</span>
     </button>
   );
 }

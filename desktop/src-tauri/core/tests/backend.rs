@@ -472,7 +472,7 @@ async fn shares_files_both_ways() {
         file(backend.dir.path(), "여행 \"사진\" 1.png", &big),
         file(backend.dir.path(), "빈 파일.txt", b""),
     ];
-    let result = app.engine.upload_bundle("job", " 주말 여행 ", "", &[], files).await.unwrap();
+    let result = app.engine.upload_bundle("job", None, " 주말 여행 ", "", &[], files).await.unwrap();
     assert_eq!(result["bundle"]["title"], "주말 여행");
     let bundles = app.engine.request("GET", "/api/v1/bundles?limit=50&offset=0", None).await.unwrap();
     let bundle = &bundles["items"][0];
@@ -522,6 +522,10 @@ async fn shares_files_both_ways() {
         ("PATCH", "/api/v1/devices/me"),
         ("PATCH", "/api/v1/bundles/../bookmark"),
         ("PUT", "/api/v1/bundles/x/bookmark"),
+        ("GET", "/api/v1/storages/x"),
+        ("POST", "/api/v1/storages/x"),
+        ("DELETE", "/api/v1/storages"),
+        ("PATCH", "/api/v1/storages/../devices/me"),
     ] {
         let refused = app.engine.request(method, path, Some(json!({}))).await.unwrap_err();
         assert_eq!(refused.code, "FORBIDDEN", "{method} {path}");
@@ -541,12 +545,12 @@ async fn tags_bookmarks_and_deletes_several_bundles() {
     {
         let tags: Vec<String> = tags.into_iter().map(str::to_owned).collect();
         let source = file(backend.dir.path(), "a.txt", b"first");
-        let result = app.engine.upload_bundle("job", title, "", &tags, vec![source]).await.unwrap();
+        let result = app.engine.upload_bundle("job", None, title, "", &tags, vec![source]).await.unwrap();
         ids.push(result["bundle"]["id"].as_str().unwrap().to_owned());
     }
     let source = file(backend.dir.path(), "a.txt", b"first");
     let blank = ["여름 휴가".to_owned()];
-    let refused = app.engine.upload_bundle("job", "거부", "", &blank, vec![source]).await.unwrap_err();
+    let refused = app.engine.upload_bundle("job", None, "거부", "", &blank, vec![source]).await.unwrap_err();
     assert_eq!((refused.status, refused.code.as_str()), (400, "TAG_CONTAINS_WHITESPACE"));
     assert_eq!(backend.get("/api/v1/storage").await["bundleCount"], 3);
     let page = app.engine.request("GET", "/api/v1/bundles", None).await.unwrap();
@@ -585,14 +589,14 @@ async fn edits_a_bundle_and_clears_what_is_left_empty() {
     let files = vec![file(dir, "a.txt", b"first"), file(dir, "b.txt", b"second")];
     let tags = ["여행".to_owned()];
     let bundle =
-        app.engine.upload_bundle("job", "바다", "메모", &tags, files).await.unwrap()["bundle"].clone();
+        app.engine.upload_bundle("job", None, "바다", "메모", &tags, files).await.unwrap()["bundle"].clone();
     let id = bundle["id"].as_str().unwrap();
     let kept = bundle["files"][1]["id"].as_str().unwrap().to_owned();
 
     let tags = ["산".to_owned(), "Sea,Sand".to_owned()];
     let added = vec![file(dir, "새 파일.txt", b"third!!")];
     let keep = [kept.clone()];
-    let result = app.engine.update_bundle("job", id, " 산 ", " 새 메모 ", &tags, &keep, added).await.unwrap();
+    let result = app.engine.update_bundle("job", id, None, " 산 ", " 새 메모 ", &tags, &keep, added).await.unwrap();
     assert_eq!(result["evictedBundleIds"], json!([]));
     let edited = backend.get("/api/v1/bundles").await["items"][0].clone();
     assert_eq!(edited["id"], id);
@@ -604,22 +608,63 @@ async fn edits_a_bundle_and_clears_what_is_left_empty() {
     assert_eq!(backend.get("/api/v1/storage").await["usedBytes"], 13);
 
     // Without new files. Empty text and tags clear what was there.
-    app.engine.update_bundle("job", id, "", " ", &[], &keep, Vec::new()).await.unwrap();
+    app.engine.update_bundle("job", id, None, "", " ", &[], &keep, Vec::new()).await.unwrap();
     let cleared = backend.get("/api/v1/bundles").await["items"][0].clone();
     assert_eq!((&cleared["title"], &cleared["memo"]), (&Value::Null, &Value::Null));
     assert_eq!((&cleared["tags"], &cleared["fileCount"]), (&json!([]), &json!(1)));
 
-    let empty = app.engine.update_bundle("job", id, "", "", &[], &[], Vec::new()).await.unwrap_err();
+    let empty = app.engine.update_bundle("job", id, None, "", "", &[], &[], Vec::new()).await.unwrap_err();
     assert_eq!((empty.status, empty.code.as_str()), (400, "EMPTY_BUNDLE"));
     let unknown = ["gone".to_owned()];
-    let invalid = app.engine.update_bundle("job", id, "", "", &[], &unknown, Vec::new()).await.unwrap_err();
+    let invalid = app.engine.update_bundle("job", id, None, "", "", &[], &unknown, Vec::new()).await.unwrap_err();
     assert_eq!((invalid.status, invalid.code.as_str()), (400, "INVALID_KEEP_FILES"));
-    let missing = app.engine.update_bundle("job", "gone", "", "", &[], &keep, Vec::new()).await.unwrap_err();
+    let missing = app.engine.update_bundle("job", "gone", None, "", "", &[], &keep, Vec::new()).await.unwrap_err();
     assert_eq!((missing.status, missing.code.as_str()), (404, "BUNDLE_NOT_FOUND"));
     for id in ["", "../devices/me", "x/bookmark", "x?y"] {
-        let refused = app.engine.update_bundle("job", id, "", "", &[], &keep, Vec::new()).await.unwrap_err();
+        let refused = app.engine.update_bundle("job", id, None, "", "", &[], &keep, Vec::new()).await.unwrap_err();
         assert_eq!(refused.code, "FORBIDDEN", "{id}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manages_storages_and_sends_bundles_to_them() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let dir = backend.dir.path();
+    let gb: u64 = 1024 * 1024 * 1024;
+    let request = |method, path: String, body| {
+        let engine = app.engine.clone();
+        async move { engine.request(method, &path, body).await }
+    };
+    let storages = "/api/v1/storages".to_owned();
+    let new = Some(json!({ "name": "업무", "maxBytes": gb }));
+    let work = request("POST", storages.clone(), new).await.unwrap()["storage"]["id"].clone();
+    let work = work.as_str().unwrap();
+
+    let bytes = vec![file(dir, "a.txt", b"first")];
+    let sent = app.engine.upload_bundle("job", Some(work), "보고", "", &[], bytes).await.unwrap();
+    assert_eq!((&sent["storage"]["id"], &sent["storage"]["usedBytes"]), (&json!(work), &json!(5)));
+    let (id, kept) = (sent["bundle"]["id"].as_str().unwrap(), sent["bundle"]["files"][0]["id"].as_str().unwrap());
+    let preview = format!("{storages}/{work}/evictions?addBytes={gb}");
+    let evictions = request("GET", preview, None).await.unwrap();
+    assert_eq!(evictions, json!({ "bundleCount": 1, "totalBytes": 5 }));
+
+    let keep = [kept.to_owned()];
+    let moved = app.engine.update_bundle("job", id, Some("default"), "보고", "", &[], &keep, Vec::new()).await;
+    assert_eq!(moved.unwrap()["storage"]["id"], "default");
+    let seen = request("POST", format!("{storages}/default/seen"), Some(json!({}))).await.unwrap();
+    assert_eq!(seen["unseenCount"], 0);
+
+    let too_big = Some(json!({ "maxBytes": gb * 1_000_000 }));
+    let refused = request("PATCH", format!("{storages}/{work}"), too_big).await.unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (409, "STORAGE_EXCEEDS_DISK"));
+    assert!(refused.details.unwrap()["limitBytes"].is_u64());
+    request("DELETE", format!("{storages}/{work}"), None).await.unwrap();
+    assert_eq!(request("GET", storages, None).await.unwrap()["items"].as_array().unwrap().len(), 1);
+
+    let bytes = vec![file(dir, "b.txt", b"b")];
+    let refused = app.engine.upload_bundle("job", Some("a&b=c"), "", "", &[], bytes).await.unwrap_err();
+    assert_eq!(refused.code, "FORBIDDEN");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -628,7 +673,7 @@ async fn downloads_leave_nothing_behind_when_they_stop() {
     let app = App::approved(&backend).await;
     let content = vec![7u8; 900_000];
     let files = ["a.bin", "b.bin"].map(|name| file(backend.dir.path(), name, &content)).to_vec();
-    let bundle = app.engine.upload_bundle("job", "", "", &[], files).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", None, "", "", &[], files).await.unwrap()["bundle"].clone();
     let url = |index: usize| bundle["files"][index]["downloadUrl"].as_str().unwrap().to_owned();
     let (first, second) = (url(0), url(1));
     let second_id: &'static str = bundle["files"][1]["id"].as_str().unwrap().to_owned().leak();
@@ -718,12 +763,12 @@ async fn drops_an_upload_that_changes_or_is_canceled() {
             }
         })),
     );
-    let error = app.engine.upload_bundle("shrinks", "", "", &[], vec![source]).await.unwrap_err();
+    let error = app.engine.upload_bundle("shrinks", None, "", "", &[], vec![source]).await.unwrap_err();
     assert_eq!(error.code, "INVALID_FILE");
 
     let source = file(backend.dir.path(), "영상.mp4", &vec![1u8; 30_000_000]);
     let engine = app.engine.clone();
-    let upload = tokio::spawn(async move { engine.upload_bundle("stop", "", "", &[], vec![source]).await });
+    let upload = tokio::spawn(async move { engine.upload_bundle("stop", None, "", "", &[], vec![source]).await });
     tokio::time::sleep(Duration::from_millis(20)).await;
     app.engine.cancel("stop");
     assert_eq!(upload.await.unwrap().unwrap_err().code, "UPLOAD_ABORTED");
@@ -903,11 +948,11 @@ async fn moves_to_another_port_but_never_sends_files_twice() {
     // The server keeps the upload, only its answer is lost.
     backend.fail("POST /api/v1/bundles", Fault::LoseAnswer);
     let source = file(backend.dir.path(), "a.txt", b"once");
-    assert!(app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", None, "", "", &[], vec![source]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 1);
     let empty = file(backend.dir.path(), "empty.txt", b"");
-    assert!(app.engine.upload_bundle("job", "", "", &[], vec![empty]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", None, "", "", &[], vec![empty]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 2);
 
@@ -993,7 +1038,7 @@ async fn a_silent_download_ends_soon_and_leaves_the_event_stream_alone() {
     let app = App::approved(&backend).await;
     app.until_connected().await;
     let source = file(backend.dir.path(), "a.bin", &vec![7u8; 900_000]);
-    let bundle = app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", None, "", "", &[], vec![source]).await.unwrap()["bundle"].clone();
     let url = bundle["files"][0]["downloadUrl"].as_str().unwrap();
 
     backend.fail("/download", Fault::Stall);
@@ -1165,7 +1210,7 @@ fn assert_piece(answer: &Answer, content: &[u8], first: usize, last: usize) {
 async fn upload_video(app: &App, backend: &Backend, content: &[u8]) -> (String, UploadFile) {
     let video =
         UploadFile { mime_type: "video/mp4".into(), ..file(backend.dir.path(), "영상.mp4", content) };
-    let sent = app.engine.upload_bundle("job", "", "", &[], vec![video.clone()]).await.unwrap();
+    let sent = app.engine.upload_bundle("job", None, "", "", &[], vec![video.clone()]).await.unwrap();
     (sent["bundle"]["files"][0]["videoStreamUrl"].as_str().unwrap().to_owned(), video)
 }
 

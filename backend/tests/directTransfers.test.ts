@@ -581,7 +581,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
       payload: dt2Mp.payload,
     });
     expect(dt2Res.statusCode).toBe(413);
-    expect(ctx.server.db.getBundleById(bundleId)).not.toBeNull();
+    expect(ctx.server.storages.findByBundle(bundleId)).not.toBeNull();
 
     // Advance time past 60s TTL -> dt1 expires, disk cleaned, and dt2 now succeeds!
     ctx.setNowMs(ctx.nowMs() + 61_000);

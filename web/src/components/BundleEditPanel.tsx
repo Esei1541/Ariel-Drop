@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { ApiClientError, updateBundleWithProgress, type UploadProgress } from '../api/client';
+import {
+  ApiClientError,
+  fetchEvictions,
+  updateBundleWithProgress,
+  type UploadProgress,
+} from '../api/client';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
-import type { FileDto } from '../types/api';
+import type { EvictionSummary, FileDto } from '../types/api';
 import { formatBytes, isPreviewableMedia } from '../utils/format';
+import { EvictionDialog } from './AlertDialog';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FileCard } from './FileCard';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -15,6 +21,7 @@ import { Icon } from './Icon';
 import { LightboxModal, type LightboxFile } from './LightboxModal';
 import { PanelFrame } from './PanelFrame';
 import type { BundleEditPanelProps } from './panelTypes';
+import { StorageTitle } from './StoragePicker';
 import { TagField, useTagField } from './TagField';
 
 const TITLE_MAX_LENGTH = 200;
@@ -52,7 +59,9 @@ function EditProgressBlock({
 
 export function BundleEditPanel({
   bundle,
-  storage,
+  storages,
+  storage: currentStorage,
+  onStoragesStale,
   onCancel,
   onTriggerDialogue,
   onAnnounceStatus,
@@ -72,7 +81,13 @@ export function BundleEditPanel({
   const [memo, setMemo] = useState(bundle.memo ?? '');
   const tagField = useTagField(bundle.tags);
   const [dragging, setDragging] = useState(false);
-  const [confirmingFifo, setConfirmingFifo] = useState(false);
+  /** Storage picked for the bundle, which moves there with the save. */
+  const [targetId, setTargetId] = useState<string | null>(null);
+  /** What the save would delete, while the user is asked about it. */
+  const [eviction, setEviction] = useState<EvictionSummary | null>(null);
+  const [checking, setChecking] = useState(false);
+  /** Counts the changes of what is asked about, which make an answer on its way worthless. */
+  const draftVersionRef = useRef(0);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
@@ -81,6 +96,7 @@ export function BundleEditPanel({
   const pickerRef = useRef<FilePickerHandle>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const bannersRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -105,10 +121,14 @@ export function BundleEditPanel({
   );
   const finalBytes = keptExistingBytes + draft.totalBytes;
 
+  /** The storage the bundle is saved in decides whether it fits. */
+  const storage = storages.find(({ id }) => id === targetId) ?? currentStorage;
+  /** Size this bundle takes there already, which the save replaces. */
+  const replacedBytes = storage?.id === currentStorage?.id ? bundle.totalSize : 0;
   const exceedsMax = storage !== null && storage.maxBytes > 0 && finalBytes > storage.maxBytes;
   const otherBookmarkedBytes =
     storage !== null
-      ? Math.max(0, storage.bookmarkedBytes - (bundle.bookmarked ? bundle.totalSize : 0))
+      ? Math.max(0, storage.bookmarkedBytes - (bundle.bookmarked ? replacedBytes : 0))
       : 0;
   const isBookmarkStorageFull =
     storage !== null && storage.maxBytes > 0 && otherBookmarkedBytes >= storage.maxBytes;
@@ -124,12 +144,27 @@ export function BundleEditPanel({
     storage !== null &&
     !exceedsMax &&
     !blockedByBookmarks &&
-    Math.max(0, storage.usedBytes - bundle.totalSize) + finalBytes > storage.maxBytes;
+    Math.max(0, storage.usedBytes - replacedBytes) + finalBytes > storage.maxBytes;
+
+  /** The numbers asked for hold only for the draft and the storage they were asked with. */
+  const dropEvictionCheck = () => {
+    draftVersionRef.current += 1;
+    setChecking(false);
+    setEviction(null);
+  };
+
+  // The storage also changes by itself when another device deletes it.
+  useEffect(dropEvictionCheck, [storage?.id]);
 
   const resetNotices = () => {
-    setConfirmingFifo(false);
+    dropEvictionCheck();
     setErrorMessage(null);
   };
+
+  // The reason why the picked storage cannot take the bundle may be out of view.
+  useEffect(() => {
+    if (targetId !== null) bannersRef.current?.firstElementChild?.scrollIntoView?.({ block: 'nearest' });
+  }, [targetId]);
 
   const addFiles = (files: (File | DesktopFile)[]) => {
     if (files.length === 0) return;
@@ -211,20 +246,17 @@ export function BundleEditPanel({
   const startSave = async () => {
     if (controllerRef.current || activeCount === 0 || blockedByBookmarks || exceedsMax) return;
     const { tags: nextTags, error: typedTagError } = tagField.commitInput();
-    if (typedTagError !== null) {
-      setConfirmingFifo(false);
-      return;
-    }
+    if (typedTagError !== null) return;
 
     const controller = new AbortController();
     controllerRef.current = controller;
-    setConfirmingFifo(false);
     setErrorMessage(null);
     setProgress({ loaded: 0, total: draft.totalBytes, percent: 0 });
 
     try {
       const result = await updateBundleWithProgress({
         bundleId: bundle.id,
+        storageId: storage?.id,
         title,
         memo,
         tags: nextTags,
@@ -244,6 +276,7 @@ export function BundleEditPanel({
       if (err instanceof ApiClientError && err.code === 'UPLOAD_ABORTED') {
         onAnnounceStatus?.('수정을 취소했어요.', 'default');
       } else {
+        if (err instanceof ApiClientError && err.code === 'STORAGE_NOT_FOUND') onStoragesStale?.();
         setErrorMessage(err instanceof ApiClientError ? err.message : '저장에 실패했습니다.');
         onTriggerDialogue('uploadFail');
       }
@@ -253,12 +286,33 @@ export function BundleEditPanel({
     }
   };
 
-  const handleSubmitClick = () => {
-    if (needsEviction) {
-      setConfirmingFifo(true);
+  // Takes the texts typed while the server is asked what the save would delete.
+  const startSaveRef = useRef(startSave);
+  startSaveRef.current = startSave;
+
+  const handleSubmitClick = async () => {
+    if (!needsEviction) {
+      void startSave();
       return;
     }
-    void startSave();
+    // A tag that cannot be saved is told before anything else.
+    if (tagField.commitInput().error !== null) return;
+    const version = draftVersionRef.current;
+    const isCurrent = () => mountedRef.current && draftVersionRef.current === version;
+    setChecking(true);
+    setErrorMessage(null);
+    try {
+      const next = await fetchEvictions(storage.id, finalBytes, bundle.id);
+      if (!isCurrent()) return;
+      if (next.bundleCount > 0) setEviction(next);
+      else void startSaveRef.current();
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (err instanceof ApiClientError && err.code === 'STORAGE_NOT_FOUND') onStoragesStale?.();
+      setErrorMessage(err instanceof ApiClientError ? err.message : '저장에 실패했습니다.');
+    } finally {
+      if (isCurrent()) setChecking(false);
+    }
   };
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
@@ -318,52 +372,23 @@ export function BundleEditPanel({
       취소
     </button>
   );
-  const saveDisabled = activeCount === 0 || blockedByBookmarks || exceedsMax;
+  const saveDisabled = activeCount === 0 || blockedByBookmarks || exceedsMax || checking;
   const submitButton = (
     <button
       type="button"
       className="ariel-btn royal submit save-edit"
       data-testid="edit-submit-btn"
       disabled={saveDisabled}
-      onClick={handleSubmitClick}
+      onClick={() => void handleSubmitClick()}
     >
       <Icon name="check" size={isMobile ? 17 : 16} />
       <span>저장</span>
     </button>
   );
 
-  const askingFifo = confirmingFifo && needsEviction && !saving;
-  const fifoBanner = (
-    <div role="alert" className="notice-banner pearl" data-testid="edit-fifo-banner">
-      <div>용량 상한을 넘어 오래된 묶음이 자동 삭제됩니다.</div>
-      <div className="fifo-actions">
-        {!isMobile && pickButton}
-        <button
-          type="button"
-          className="ariel-btn pearl"
-          data-testid="edit-fifo-cancel-btn"
-          onClick={() => setConfirmingFifo(false)}
-        >
-          취소
-        </button>
-        <button
-          type="button"
-          className="ariel-btn royal submit"
-          data-testid="edit-fifo-confirm-btn"
-          disabled={saveDisabled}
-          onClick={() => void startSave()}
-        >
-          확인 후 저장
-        </button>
-      </div>
-    </div>
-  );
-
   const mobileFooter = (
     <div className="mobile-action-bar" data-testid="edit-bottom-action-bar">
-      {askingFifo ? (
-        fifoBanner
-      ) : progress !== null ? (
+      {progress !== null ? (
         <div className="flex items-center gap-[10px]">
           <EditProgressBlock progress={progress} framed />
           {cancelProgressButton}
@@ -374,9 +399,7 @@ export function BundleEditPanel({
     </div>
   );
 
-  const pcActions = askingFifo ? (
-    fifoBanner
-  ) : (
+  const pcActions = (
     <>
       {progress !== null && <EditProgressBlock progress={progress} />}
       <div className="pc-actions">
@@ -629,6 +652,20 @@ export function BundleEditPanel({
       <PanelFrame
         testId="bundle-edit-panel"
         title="수정하기"
+        beside={
+          <StorageTitle
+            storages={storages}
+            storage={storage}
+            onPick={
+              saving || checking
+                ? undefined
+                : (id) => {
+                    resetNotices();
+                    setTargetId(id);
+                  }
+            }
+          />
+        }
         onBackHome={onCancel}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -639,11 +676,25 @@ export function BundleEditPanel({
         {isMobile && (
           <div className="inner-card upload-card">
             {fields}
-            {banners}
+            <div className="edit-banners" ref={bannersRef}>
+              {banners}
+            </div>
             {pickButton}
           </div>
         )}
       </PanelFrame>
+
+      {eviction !== null && (
+        <EvictionDialog
+          eviction={eviction}
+          verb="저장"
+          onCancel={() => setEviction(null)}
+          onConfirm={() => {
+            setEviction(null);
+            void startSave();
+          }}
+        />
+      )}
 
       {previewIndex >= 0 && (
         <LightboxModal

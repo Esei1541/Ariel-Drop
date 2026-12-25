@@ -5,7 +5,7 @@ import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
 import { DownloadPanel } from '../src/components/DownloadPanel';
 import { UploadPanel } from '../src/components/UploadPanel';
-import type { BundleDto, StorageStats, TagCountDto } from '../src/types/api';
+import type { BundleDto, TagCountDto } from '../src/types/api';
 import {
   EMPTY_BUNDLE_QUERY,
   matchesBundleQuery,
@@ -14,8 +14,9 @@ import {
   type BundleQuery,
 } from '../src/utils/bundleQuery';
 import { addsSeparator, addTags, normalizeTag } from '../src/utils/tags';
+import { makeStorage, storageList } from './storageFixtures';
 
-const storage: StorageStats = {
+const storage = makeStorage({
   usedBytes: 0,
   maxBytes: 1000,
   availableBytes: 1000,
@@ -23,7 +24,7 @@ const storage: StorageStats = {
   fileCount: 0,
   bookmarkedBytes: 0,
   bookmarkedBundleCount: 0,
-};
+});
 
 const makeBundle = (id: string, tags: string[]): BundleDto => ({
   id,
@@ -132,6 +133,7 @@ describe('tag field of the forms', () => {
   const renderField = () => {
     render(
       <UploadPanel
+        storages={[]}
         storage={storage}
         existingTags={existingTags}
         onBackHome={vi.fn()}
@@ -509,14 +511,15 @@ describe('tags the app suggests in its forms', () => {
       limit: 50,
       offset: 0,
     });
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(storage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(storage));
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     const tagSpy = vi
       .spyOn(apiClient, 'fetchTags')
       .mockResolvedValue({ tags: [{ tag: '여행', count: 2 }] });
     window.history.replaceState({}, '', '/upload');
     render(<App />);
-    expect(tagSpy.mock.calls).toEqual([[{ bookmarked: false }]]);
+    const request = { storageId: 'default', bookmarked: false };
+    await waitFor(() => expect(tagSpy.mock.calls).toEqual([[request]]));
     fireEvent.change(screen.getByTestId('upload-tag-input'), { target: { value: '여' } });
     expect(await screen.findByTestId('upload-tag-suggest-여행')).toHaveTextContent('2');
 
@@ -526,6 +529,6 @@ describe('tags the app suggests in its forms', () => {
     fireEvent.click(screen.getByTestId('panel-back-home-btn'));
     tagSpy.mockClear();
     fireEvent.click(screen.getByTestId('pc-nav-upload'));
-    await waitFor(() => expect(tagSpy.mock.calls).toEqual([[{ bookmarked: false }]]));
+    await waitFor(() => expect(tagSpy.mock.calls).toEqual([[request]]));
   });
 });

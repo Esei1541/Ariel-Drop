@@ -21,7 +21,7 @@ import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.cssShadow
 
-/** Dark medallion count: 26dp floating on the lobby tile, 24dp inline in the download header. */
+/** Dark medallion count: 26dp floating on the lobby tile, 24dp inline in the inbox header. */
 @Composable
 fun FloatingCountBadge(
     count: Int,

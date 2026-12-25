@@ -6,8 +6,14 @@ import path from 'node:path';
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { AppConfig } from '../config.js';
+import type { BundleDatabase, EvictionSummary } from '../db/bundleDatabase.js';
 import type { ArielDatabase } from '../db/database.js';
-import { BadRequestError, ForbiddenError, PayloadTooLargeError } from '../errors.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  PayloadTooLargeError,
+} from '../errors.js';
 import type {
   BundleRecord,
   BundleStagingSession,
@@ -17,13 +23,44 @@ import type {
   OrphanCleanupReport,
   StagedFileInfo,
   StagingSession,
+  StorageDto,
+  StorageListDto,
   StorageStats,
 } from '../types.js';
+import { type DiskUsageProvider, readDiskUsage } from './diskUsage.js';
 import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
+import { type OpenStorage, type StorageRegistry } from './storageRegistry.js';
 import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
 import type { VideoMetadata } from './videoProbe.js';
 import { type VideoService, type VideoSource, isVideoCandidate } from './videoService.js';
+
+const BYTES_PER_GB = 1024 * 1024 * 1024;
+const STORAGE_NAME_MAX_LENGTH = 10;
+
+const floorToGb = (bytes: number) => Math.floor(Math.max(0, bytes) / BYTES_PER_GB) * BYTES_PER_GB;
+
+function parseStorageName(value: string): string {
+  const name = value.trim();
+  if (name.length === 0 || name.length > STORAGE_NAME_MAX_LENGTH) {
+    throw new BadRequestError(
+      'INVALID_STORAGE_NAME',
+      `Storage name must have 1 to ${STORAGE_NAME_MAX_LENGTH} characters`,
+    );
+  }
+  return name;
+}
+
+function assertStorageCapacity(maxBytes: number, limitBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < BYTES_PER_GB || maxBytes % BYTES_PER_GB !== 0) {
+    throw new BadRequestError('INVALID_STORAGE_CAPACITY', 'Storage capacity must be whole GB');
+  }
+  if (maxBytes > limitBytes) {
+    throw new ConflictError('STORAGE_EXCEEDS_DISK', 'Storage capacity exceeds the server disk', {
+      limitBytes,
+    });
+  }
+}
 
 function exceedsMaxStorageError(maxBytes: number): PayloadTooLargeError {
   return new PayloadTooLargeError(
@@ -176,8 +213,10 @@ export class StorageService {
   constructor(
     private readonly config: AppConfig,
     private readonly db: ArielDatabase,
+    private readonly storages: StorageRegistry,
     /** Without it, videos are stored like any other file. */
     private readonly video: VideoService | null = null,
+    private readonly readDisk: DiskUsageProvider = readDiskUsage,
   ) {
     this.filesDir = path.resolve(config.dataDir, 'files');
     this.thumbsDir = path.resolve(config.dataDir, 'thumbs');
@@ -254,7 +293,7 @@ export class StorageService {
     const generated = await generatePreview(originalPath, previewPath, origStat.size);
 
     // Guard against concurrent bundle deletion or FIFO eviction while sharp was running.
-    if (!this.db.getFileById(file.id)) {
+    if (!this.storages.findFile(file.id)) {
       await fs.rm(previewPath, { force: true }).catch(() => {});
       await fs.rmdir(bundleThumbsDir).catch(() => {});
       return null;
@@ -357,9 +396,10 @@ export class StorageService {
       // Under the mutex, so that a deletion comes either before or after both steps.
       return await this.commitMutex.runExclusive(async () => {
         const thumbKey = `${file.bundleId}/${file.id}.webp`;
-        if (!this.db.getFileById(file.id)) return null;
+        const stored = this.storages.findFile(file.id);
+        if (!stored) return null;
         await this.moveIntoSharedDir(stagedPath, this.resolveThumbPath(thumbKey));
-        this.db.updateFileThumbnailMetadata(file.id, {
+        stored.bundles.updateFileThumbnailMetadata(file.id, {
           thumbKey,
           width: metadata.width,
           height: metadata.height,
@@ -382,7 +422,7 @@ export class StorageService {
         await fs.rm(path.join(this.stagingDir, entry), { recursive: true, force: true });
       }
 
-      const activeIds = this.db.listAllActiveBundleIds();
+      const activeIds = this.storages.listAllActiveBundleIds();
       return {
         removedStagingEntries: stagingEntries.length,
         removedOrphanFileDirs: await this.removeInactiveEntries(this.filesDir, activeIds),
@@ -391,43 +431,46 @@ export class StorageService {
     });
   }
 
-  async createStagingSession(): Promise<BundleStagingSession> {
+  /** Receives files for a bundle of the given storage, up to the capacity of that storage. */
+  async createStagingSession(storageId: string): Promise<BundleStagingSession> {
+    const { maxBytes } = this.storages.get(storageId).record;
     const stagingId = randomUUID();
     const sessionDir = path.join(this.stagingDir, stagingId);
     await fs.mkdir(sessionDir, { recursive: true });
-    return new FileStagingSession(stagingId, sessionDir, this.config.maxStorageBytes);
+    return new FileStagingSession(stagingId, sessionDir, maxBytes);
+  }
+
+  private assertDeviceApproved(deviceId: string | null): void {
+    if (deviceId === null) return;
+    if (this.db.getDeviceById(deviceId)?.status !== 'APPROVED') {
+      throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
+    }
   }
 
   async commitBundle(input: {
+    storageId: string;
     stagingSession: StagingSession;
     title: string | null;
     memo: string | null;
     /** Already normalized. */
     tags: readonly string[];
     uploadedByDeviceId: string | null;
+    viewerId: string | null;
   }): Promise<CommitBundleResult> {
     const { stagingSession } = input;
     try {
       if (stagingSession.files.length === 0) {
         throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
       }
-      if (stagingSession.totalBytes > this.config.maxStorageBytes) {
-        throw exceedsMaxStorageError(this.config.maxStorageBytes);
-      }
-
       // Image and video work happens before taking the mutex to keep the critical section short.
       const videos = await this.prepareStagedMedia(stagingSession);
 
       const result = await this.commitMutex.runExclusive(async () => {
-        if (input.uploadedByDeviceId !== null) {
-          const device = this.db.getDeviceById(input.uploadedByDeviceId);
-          if (!device || device.status !== 'APPROVED') {
-            throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
-          }
-        }
+        this.assertDeviceApproved(input.uploadedByDeviceId);
 
+        const { record: storage, bundles } = this.storages.get(input.storageId);
         // Checked again inside the transaction; here it saves moving files that cannot stay.
-        this.db.assertFitsBesideBookmarks(stagingSession.totalBytes, this.config.maxStorageBytes);
+        bundles.assertFits(stagingSession.totalBytes, storage.maxBytes);
 
         const bundleId = randomUUID();
         const now = Date.now();
@@ -474,12 +517,13 @@ export class StorageService {
             uploadedByDeviceId: input.uploadedByDeviceId,
             bookmarked: false,
           };
-          const committed = this.db.commitBundleAndEvictFifo({
+          this.assertDeviceApproved(input.uploadedByDeviceId);
+          const committed = bundles.commitBundleAndEvictFifo({
             bundle: record,
             files: fileRecords,
             tags: input.tags,
-            maxStorageBytes: this.config.maxStorageBytes,
-            requireApprovedDeviceId: input.uploadedByDeviceId,
+            maxStorageBytes: storage.maxBytes,
+            viewerId: input.viewerId,
           });
           bundle = committed.bundle;
           evictedIds = committed.evicted.map((item) => item.bundleId);
@@ -492,7 +536,11 @@ export class StorageService {
           await this.removeBundleDirs(id);
         }
 
-        return { bundle, evictedBundleIds: evictedIds, storage: this.getStorageStats() };
+        return {
+          bundle,
+          evictedBundleIds: evictedIds,
+          storage: this.getStorageStats(input.storageId),
+        };
       });
       this.registerVideos(result.bundle.files, videos);
       return result;
@@ -504,10 +552,12 @@ export class StorageService {
 
   /**
    * Keeps the files named in keepFileIds, removes the others and appends the staged ones.
-   * An undefined title, memo or tags leaves the stored value as it is.
+   * An undefined title, memo or tags leaves the stored value as it is. The bundle moves when
+   * storageId is not the storage it is in.
    */
   async updateBundle(input: {
     bundleId: string;
+    storageId: string;
     stagingSession: StagingSession;
     keepFileIds: readonly string[];
     title: string | null | undefined;
@@ -516,6 +566,7 @@ export class StorageService {
     tags: readonly string[] | undefined;
     /** Device that sends the edit. The bundle keeps its original uploader. */
     uploadedByDeviceId: string | null;
+    viewerId: string | null;
   }): Promise<CommitBundleResult> {
     const { bundleId, stagingSession, keepFileIds } = input;
     try {
@@ -523,43 +574,43 @@ export class StorageService {
       const videos = await this.prepareStagedMedia(stagingSession);
 
       const result = await this.commitMutex.runExclusive(async () => {
-        if (input.uploadedByDeviceId !== null) {
-          const device = this.db.getDeviceById(input.uploadedByDeviceId);
-          if (!device || device.status !== 'APPROVED') {
-            throw new ForbiddenError('DEVICE_REVOKED', 'Device is no longer approved');
-          }
-        }
+        this.assertDeviceApproved(input.uploadedByDeviceId);
 
-        const { bundle: existing, keptFiles } = this.db.splitBundleFiles(bundleId, keepFileIds);
+        const source = this.storages.getByBundle(bundleId);
+        const target = this.storages.get(input.storageId);
+        const { bundle: existing, keptFiles } = source.bundles.splitBundleFiles(
+          bundleId,
+          keepFileIds,
+        );
         if (keptFiles.length + stagingSession.files.length === 0) {
           throw new BadRequestError('EMPTY_BUNDLE', 'At least one file is required');
         }
         const keptBytes = keptFiles.reduce((sum, file) => sum + file.size, 0);
         // Checked again inside the transaction; here it saves moving files that cannot stay.
-        this.db.assertBundleEditFits(
-          existing,
+        target.bundles.assertFits(
           keptBytes + stagingSession.totalBytes,
-          this.config.maxStorageBytes,
+          target.record.maxBytes,
+          bundleId,
         );
 
         const now = Date.now();
         const bundleFilesDir = path.join(this.filesDir, bundleId);
         const bundleThumbsDir = path.join(this.thumbsDir, bundleId);
         // The directories hold the current files, so a failure removes only what was moved here.
-        const movedPaths: string[] = [];
+        const movedPaths = new Map<string, string[]>();
 
-        let updated: ReturnType<ArielDatabase['updateBundleAndEvictFifo']>;
+        let updated: ReturnType<BundleDatabase['updateBundleAndEvictFifo']>;
         try {
           await fs.mkdir(bundleFilesDir, { recursive: true });
           const newFiles: FileRecord[] = [];
           for (const file of stagingSession.files) {
             const filePath = path.join(bundleFilesDir, file.id);
-            movedPaths.push(filePath);
+            movedPaths.set(file.id, [filePath]);
             await moveFile(file.stagedFilePath, filePath);
             let thumbKey: string | null = null;
             if (file.stagedThumbPath !== null) {
               const thumbPath = path.join(bundleThumbsDir, `${file.id}.webp`);
-              movedPaths.push(thumbPath);
+              movedPaths.set(file.id, [filePath, thumbPath]);
               await this.moveIntoSharedDir(file.stagedThumbPath, thumbPath);
               thumbKey = `${bundleId}/${file.id}.webp`;
             }
@@ -580,18 +631,26 @@ export class StorageService {
             });
           }
 
-          updated = this.db.updateBundleAndEvictFifo({
+          const edit = {
             bundleId,
             title: input.title === undefined ? existing.title : input.title,
             memo: input.memo === undefined ? existing.memo : input.memo,
             tags: input.tags ?? existing.tags,
             keepFileIds,
             newFiles,
-            maxStorageBytes: this.config.maxStorageBytes,
-            requireApprovedDeviceId: input.uploadedByDeviceId,
-          });
+            maxStorageBytes: target.record.maxBytes,
+          };
+          this.assertDeviceApproved(input.uploadedByDeviceId);
+          updated =
+            source === target
+              ? source.bundles.updateBundleAndEvictFifo(edit)
+              : this.moveEditedBundle(source, target, edit, input.viewerId);
         } catch (error) {
-          await Promise.allSettled(movedPaths.map((moved) => fs.rm(moved, { force: true })));
+          // A move that fails after its first commit has stored the new files already.
+          const unused = [...movedPaths].filter(([id]) => !this.storages.findFile(id));
+          await Promise.allSettled(
+            unused.flatMap(([, paths]) => paths.map((moved) => fs.rm(moved, { force: true }))),
+          );
           throw error;
         }
 
@@ -604,7 +663,7 @@ export class StorageService {
         return {
           bundle: updated.bundle,
           evictedBundleIds: evictedIds,
-          storage: this.getStorageStats(),
+          storage: this.getStorageStats(input.storageId),
         };
       });
       this.registerVideos(result.bundle.files, videos);
@@ -615,23 +674,81 @@ export class StorageService {
     }
   }
 
-  async deleteBundle(bundleId: string): Promise<boolean> {
+  /**
+   * Stores the edited bundle in the target before the source forgets it. The registry finishes a
+   * move that gets interrupted in between. The files stay where they are, as their directories
+   * belong to the bundle and not to a storage.
+   */
+  private moveEditedBundle(
+    source: OpenStorage,
+    target: OpenStorage,
+    edit: Parameters<BundleDatabase['updateBundleAndEvictFifo']>[0],
+    viewerId: string | null,
+  ): ReturnType<BundleDatabase['updateBundleAndEvictFifo']> {
+    const { bundleId, maxStorageBytes } = edit;
+    const {
+      bundle: { files: _files, tags: _tags, ...existing },
+      keptFiles,
+      removedFiles,
+    } = source.bundles.splitBundleFiles(bundleId, edit.keepFileIds);
+    const files = [...keptFiles, ...edit.newFiles].map((file, index) => ({
+      ...file,
+      sortOrder: index,
+    }));
+    const bundle = target.bundles.receiveMovedBundle({
+      bundle: {
+        ...existing,
+        title: edit.title,
+        memo: edit.memo,
+        totalSize: files.reduce((sum, file) => sum + file.size, 0),
+        fileCount: files.length,
+      },
+      files,
+      tags: edit.tags,
+      viewerIds: [
+        ...source.bundles.listViewerIds(bundleId),
+        ...(viewerId === null ? [] : [viewerId]),
+      ],
+      movedFrom: source.record.id,
+      maxStorageBytes,
+    });
+    try {
+      source.bundles.forgetMovedBundle(bundleId);
+    } catch (error) {
+      target.bundles.forgetMovedBundle(bundleId);
+      throw error;
+    }
+    target.bundles.finishMove(bundleId);
+    return { bundle, removedFiles, evicted: target.bundles.evictOldest(maxStorageBytes, bundleId) };
+  }
+
+  /** Returns the storage the bundle was in, or null when there is no such bundle. */
+  async deleteBundle(bundleId: string): Promise<StorageStats | null> {
     return this.commitMutex.runExclusive(async () => {
-      const deleted = this.db.deleteBundleById(bundleId);
-      if (!deleted) return false;
+      const storage = this.storages.findByBundle(bundleId);
+      if (!storage?.bundles.deleteBundleById(bundleId)) return null;
       await this.removeBundleDirs(bundleId);
-      return true;
+      return this.getStorageStats(storage.record.id);
     });
   }
 
-  /** Deletes the bundles that exist, bookmarked or not, and returns their ids. */
-  async deleteBundles(bundleIds: string[]): Promise<{ deletedIds: string[]; storage: StorageStats }> {
+  /**
+   * Deletes the bundles that exist, bookmarked or not, and returns their ids. They may be in
+   * different storages; the returned one is the storage that was asked for.
+   */
+  async deleteBundles(
+    bundleIds: string[],
+    storageId: string,
+  ): Promise<{ deletedIds: string[]; storage: StorageStats }> {
     return this.commitMutex.runExclusive(async () => {
-      const deletedIds = this.db.deleteBundlesByIds(bundleIds).map((item) => item.bundleId);
+      const deletedIds = this.storages
+        .list()
+        .flatMap(({ bundles }) => bundles.deleteBundlesByIds(bundleIds))
+        .map((item) => item.bundleId);
       for (const id of deletedIds) {
         await this.removeBundleDirs(id);
       }
-      return { deletedIds, storage: this.getStorageStats() };
+      return { deletedIds, storage: this.getStorageStats(storageId) };
     });
   }
 
@@ -641,23 +758,168 @@ export class StorageService {
     bookmarked: boolean,
   ): Promise<{ bundle: BundleWithFiles; storage: StorageStats } | null> {
     return this.commitMutex.runExclusive(async () => {
-      const bundle = this.db.setBundleBookmark(bundleId, bookmarked);
-      return bundle ? { bundle, storage: this.getStorageStats() } : null;
+      const storage = this.storages.findByBundle(bundleId);
+      const bundle = storage?.bundles.setBundleBookmark(bundleId, bookmarked);
+      return storage && bundle
+        ? { bundle, storage: this.getStorageStats(storage.record.id) }
+        : null;
     });
   }
 
-  getStorageStats(): StorageStats {
-    const usedBytes = this.db.getTotalStorageBytes();
-    const maxBytes = this.config.maxStorageBytes;
+  getStorageStats(storageId: string): StorageStats {
+    const { record, bundles } = this.storages.get(storageId);
+    const usedBytes = bundles.getTotalStorageBytes();
     return {
+      id: record.id,
+      name: record.name,
       usedBytes,
-      maxBytes,
-      availableBytes: Math.max(0, maxBytes - usedBytes),
-      bundleCount: this.db.getBundleCount(),
-      fileCount: this.db.getFileCount(),
-      bookmarkedBytes: this.db.getBookmarkedStorageBytes(),
-      bookmarkedBundleCount: this.db.getBookmarkedBundleCount(),
+      maxBytes: record.maxBytes,
+      availableBytes: Math.max(0, record.maxBytes - usedBytes),
+      bundleCount: bundles.getBundleCount(),
+      fileCount: bundles.getFileCount(),
+      bookmarkedBytes: bundles.getBookmarkedStorageBytes(),
+      bookmarkedBundleCount: bundles.getBookmarkedBundleCount(),
     };
+  }
+
+  /** Disk of the server and how much of it is not yet given to a storage. */
+  private async readServerCapacity() {
+    const { usedBytes, freeBytes } = await this.readDisk(this.config.dataDir);
+    const storages = this.storages.list();
+    const bundleBytes = storages.reduce((sum, { bundles }) => sum + bundles.getTotalStorageBytes(), 0);
+    const assignedBytes = storages.reduce((sum, { record }) => sum + record.maxBytes, 0);
+    const totalBytes = usedBytes + freeBytes;
+    const otherBytes = Math.max(0, usedBytes - bundleBytes);
+    return { totalBytes, freeBytes, otherBytes, unassignedBytes: totalBytes - otherBytes - assignedBytes };
+  }
+
+  /** A storage may always keep its capacity, even when the disk has become too full for it. */
+  private limitOf({ record }: OpenStorage, unassignedBytes: number): number {
+    return Math.max(record.maxBytes, floorToGb(unassignedBytes + record.maxBytes));
+  }
+
+  async listStorages(viewerId: string | null): Promise<StorageListDto> {
+    const { unassignedBytes, ...server } = await this.readServerCapacity();
+    return {
+      items: this.storages
+        .list()
+        .map((storage) => this.toStorageDto(storage, viewerId, unassignedBytes)),
+      server: { ...server, assignableBytes: floorToGb(unassignedBytes) },
+    };
+  }
+
+  private toStorageDto(
+    storage: OpenStorage,
+    viewerId: string | null,
+    unassignedBytes: number,
+  ): StorageDto {
+    return {
+      ...this.getStorageStats(storage.record.id),
+      unseenCount: viewerId === null ? 0 : storage.bundles.countUnseen(viewerId),
+      limitBytes: this.limitOf(storage, unassignedBytes),
+    };
+  }
+
+  async createStorage(
+    input: { name: string; maxBytes: number },
+    viewerId: string | null,
+  ): Promise<StorageDto> {
+    const name = parseStorageName(input.name);
+    return this.commitMutex.runExclusive(async () => {
+      const { unassignedBytes } = await this.readServerCapacity();
+      assertStorageCapacity(input.maxBytes, floorToGb(unassignedBytes));
+      const storage = this.storages.create(name, input.maxBytes);
+      return this.toStorageDto(storage, viewerId, unassignedBytes - input.maxBytes);
+    });
+  }
+
+  /**
+   * Renames a storage or changes its capacity. A smaller one deletes the oldest bundles without a
+   * bookmark right away, which the caller has to confirm.
+   */
+  async updateStorage(
+    storageId: string,
+    input: { name?: string; maxBytes?: number; confirmEviction?: boolean },
+    viewerId: string | null,
+  ): Promise<{ storage: StorageDto; evictedBundleIds: string[] }> {
+    const name = input.name === undefined ? undefined : parseStorageName(input.name);
+    return this.commitMutex.runExclusive(async () => {
+      const storage = this.storages.get(storageId);
+      const maxBytes = input.maxBytes ?? storage.record.maxBytes;
+      const { unassignedBytes } = await this.readServerCapacity();
+      if (maxBytes !== storage.record.maxBytes) {
+        assertStorageCapacity(maxBytes, this.limitOf(storage, unassignedBytes));
+        const bookmarkedBytes = storage.bundles.getBookmarkedStorageBytes();
+        if (maxBytes < bookmarkedBytes) {
+          throw new ConflictError(
+            'STORAGE_BELOW_BOOKMARKS',
+            'Storage capacity is smaller than its bookmarked bundles',
+            { bookmarkedBytes },
+          );
+        }
+        const eviction = storage.bundles.previewEviction({ maxStorageBytes: maxBytes, addBytes: 0 });
+        if (maxBytes < storage.record.maxBytes && eviction.bundleCount > 0 && !input.confirmEviction) {
+          throw new ConflictError(
+            'EVICTION_CONFIRMATION_REQUIRED',
+            'The smaller capacity deletes stored bundles',
+            { ...eviction },
+          );
+        }
+      }
+
+      const assignedBefore = storage.record.maxBytes;
+      this.storages.update(storageId, { name: name ?? storage.record.name, maxBytes });
+      const evictedIds =
+        maxBytes < assignedBefore
+          ? storage.bundles.evictOldest(maxBytes, null).map((item) => item.bundleId)
+          : [];
+      for (const id of evictedIds) {
+        await this.removeBundleDirs(id);
+      }
+      return {
+        storage: this.toStorageDto(storage, viewerId, unassignedBytes + assignedBefore - maxBytes),
+        evictedBundleIds: evictedIds,
+      };
+    });
+  }
+
+  async markStorageSeen(storageId: string, viewerId: string | null): Promise<void> {
+    await this.commitMutex.runExclusive(async () => {
+      const { bundles } = this.storages.get(storageId);
+      if (viewerId !== null) bundles.markAllSeen(viewerId);
+    });
+  }
+
+  /** Call once the device is deleted. Its bundles stay. */
+  async forgetDevice(deviceId: string): Promise<void> {
+    await this.commitMutex.runExclusive(async () => this.storages.forgetDevice(deviceId));
+  }
+
+  /** Deletes a storage with all its bundles, bookmarked or not. One storage always remains. */
+  async deleteStorage(storageId: string): Promise<void> {
+    await this.commitMutex.runExclusive(async () => {
+      this.storages.get(storageId);
+      if (this.storages.list().length === 1) {
+        throw new ConflictError('LAST_STORAGE', 'The last storage cannot be deleted');
+      }
+      for (const id of this.storages.remove(storageId)) {
+        await this.removeBundleDirs(id);
+      }
+    });
+  }
+
+  /**
+   * What storing a bundle of addBytes would delete, a new one or the edited bundleId. Throws like
+   * the upload itself when no deletion makes enough room.
+   */
+  previewEviction(storageId: string, addBytes: number, bundleId?: string): EvictionSummary {
+    const { record, bundles } = this.storages.get(storageId);
+    bundles.assertFits(addBytes, record.maxBytes, bundleId);
+    return bundles.previewEviction({
+      maxStorageBytes: record.maxBytes,
+      addBytes,
+      replacedBundleId: bundleId,
+    });
   }
 
   /**

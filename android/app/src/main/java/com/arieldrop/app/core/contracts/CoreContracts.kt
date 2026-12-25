@@ -7,6 +7,7 @@ import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
@@ -16,15 +17,17 @@ import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.DownloadedCacheFile
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
@@ -67,6 +70,10 @@ interface DevicePreferencesStore {
     fun getPendingAckSenderName(transferId: String): String? = null
     fun savePendingAckSenderName(transferId: String, senderName: String) = Unit
     fun clearPendingAck(transferId: String) = Unit
+
+    /** Storage picked on the lobby. */
+    fun getSelectedStorageId(serverUrl: String): String? = null
+    fun setSelectedStorageId(serverUrl: String, storageId: String) = Unit
 
     /** Quality a video starts with on [network]. */
     fun getStreamQuality(network: VideoNetworkType): StreamQualityPreference = network.defaultQuality
@@ -186,11 +193,46 @@ interface ArielBackendClient {
 
     suspend fun probeExternalListener(serverUrl: String): Boolean = false
 
-    suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto
+    suspend fun listStorages(serverUrl: String, deviceId: String): StorageListResponse
 
+    suspend fun createStorage(
+        serverUrl: String,
+        deviceId: String,
+        name: String,
+        maxBytes: Long,
+    ): CreateStorageResponse
+
+    /**
+     * Changes what is not null. A smaller capacity that deletes bundles is refused with
+     * `EVICTION_CONFIRMATION_REQUIRED` until [confirmEviction] is set.
+     */
+    suspend fun updateStorage(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        name: String?,
+        maxBytes: Long?,
+        confirmEviction: Boolean,
+    ): UpdateStorageResponse
+
+    suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String)
+
+    /** What storing [addBytes] deletes. [bundleId] is the bundle they replace. */
+    suspend fun getEvictions(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        addBytes: Long,
+        bundleId: String? = null,
+    ): EvictionDto
+
+    suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String)
+
+    /** Without [storageId] the server takes the first storage. */
     suspend fun listBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         limit: Int = 50,
         offset: Int = 0,
     ): BundleListResponse
@@ -204,6 +246,7 @@ interface ArielBackendClient {
     suspend fun uploadBundle(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         title: String?,
         memo: String?,
         files: List<UploadFileDraft>,
@@ -212,10 +255,14 @@ interface ArielBackendClient {
         onProgress: (TransferProgress) -> Unit,
     ): UploadBundleResponse
 
-    /** Replaces title, memo and tags, keeps only the files of [keepFileIds] and adds [newFiles]. */
+    /**
+     * Replaces title, memo and tags, keeps only the files of [keepFileIds] and adds [newFiles]. The bundle
+     * moves to [storageId] when it lies in another one.
+     */
     suspend fun updateBundle(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         bundleId: String,
         title: String,
         memo: String,
@@ -237,6 +284,7 @@ interface ArielBackendClient {
     suspend fun batchDeleteBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         bundleIds: List<String>,
     ): BatchDeleteBundlesResponse
 

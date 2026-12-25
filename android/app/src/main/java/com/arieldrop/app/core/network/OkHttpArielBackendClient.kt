@@ -14,6 +14,8 @@ import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
+import com.arieldrop.app.core.model.CreateStorageRequest
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceMeResponse
 import com.arieldrop.app.core.model.DirectStorageStatsDto
@@ -24,6 +26,7 @@ import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.DirectTransferTargetsResponse
 import com.arieldrop.app.core.model.DownloadedCacheFile
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.HealthzResponse
 import com.arieldrop.app.core.model.PendingDirectTransfersResponse
 import com.arieldrop.app.core.model.PublicDeviceDto
@@ -32,10 +35,12 @@ import com.arieldrop.app.core.model.RegisterDeviceResponse
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
 import com.arieldrop.app.core.model.SetBundleBookmarkRequest
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UpdateDeviceNameRequest
+import com.arieldrop.app.core.model.UpdateStorageRequest
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
@@ -94,14 +99,21 @@ private const val VIDEO_READ_TIMEOUT_SECONDS = 75L
 private const val API_PATH_PREFIX = "/api/v1/"
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
+internal const val STORAGE_NOT_FOUND = "STORAGE_NOT_FOUND"
 
-/** 태그와 북마크 때문에 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
-internal fun tagAndBookmarkErrorMessage(code: String): String? = when (code) {
+/** 태그, 북마크, 스토리지 때문에 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
+internal fun apiErrorMessage(code: String): String? = when (code) {
     "BOOKMARK_STORAGE_FULL" -> "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
     "TAG_TOO_LONG" -> "태그는 50자까지 입력할 수 있습니다"
     "TAG_CONTAINS_WHITESPACE" -> "태그에는 띄어쓰기를 넣을 수 없습니다"
     "TOO_MANY_TAGS" -> "태그는 20개까지 추가할 수 있습니다"
     "INVALID_TAGS" -> "태그 형식이 올바르지 않습니다"
+    STORAGE_NOT_FOUND -> "스토리지를 찾을 수 없습니다"
+    "LAST_STORAGE" -> "마지막 스토리지는 삭제할 수 없습니다"
+    "INVALID_STORAGE_NAME" -> "별명은 1자 이상 10자 이하로 입력해 주세요"
+    "INVALID_STORAGE_CAPACITY" -> "용량은 1 GB 단위로 입력해 주세요"
+    "STORAGE_EXCEEDS_DISK" -> "서버 용량보다 크게 저장할 수 없습니다"
+    "STORAGE_BELOW_BOOKMARKS" -> "북마크된 묶음보다 작게 줄일 수 없습니다"
     else -> null
 }
 
@@ -114,7 +126,7 @@ internal fun bundleEditErrorMessage(code: String): String? = when (code) {
     "BUNDLE_NOT_FOUND" -> "수정할 묶음을 찾을 수 없습니다 (404)"
     "TITLE_TOO_LONG" -> "제목은 ${TITLE_MAX_LENGTH}자까지 입력할 수 있습니다"
     "MEMO_TOO_LONG" -> "메모는 ${MEMO_MAX_LENGTH}자까지 입력할 수 있습니다"
-    else -> tagAndBookmarkErrorMessage(code)
+    else -> apiErrorMessage(code)
 }
 
 internal class DestinationIOException(cause: IOException) : IOException(cause.message, cause)
@@ -130,6 +142,16 @@ private val apiJson = Json {
 /** 서버는 알 수 없는 값을 null로 보내므로, null이 될 수 없는 필드는 기본값으로 읽는다. */
 @OptIn(ExperimentalSerializationApi::class)
 private val manifestJson = Json(apiJson) { coerceInputValues = true }
+
+/** 확인 없이는 묶음을 지울 수 없다고 서버가 거절했을 때, 지워질 묶음의 수와 용량. 다른 오류는 null이다. */
+internal fun ArielApiException.requiredEviction(): EvictionDto? {
+    if (code != "EVICTION_CONFIRMATION_REQUIRED") return null
+    return try {
+        details?.let { apiJson.decodeFromJsonElement(EvictionDto.serializer(), it) }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
 
 @Serializable
 private data class BundleEnvelope(val bundle: BundleDto)
@@ -669,18 +691,80 @@ class OkHttpArielBackendClient(
         }
     }
 
-    override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto {
-        val request = signedRequest(apiUrl(serverUrl, "storage").build(), deviceId).get().build()
-        return requestJson(apiClient, request, StorageStatsDto.serializer())
+    override suspend fun listStorages(serverUrl: String, deviceId: String): StorageListResponse {
+        val request = signedRequest(apiUrl(serverUrl, "storages").build(), deviceId).get().build()
+        return requestJson(apiClient, request, StorageListResponse.serializer())
+    }
+
+    override suspend fun createStorage(
+        serverUrl: String,
+        deviceId: String,
+        name: String,
+        maxBytes: Long,
+    ): CreateStorageResponse {
+        val payload = apiJson.encodeToString(CreateStorageRequest.serializer(), CreateStorageRequest(name, maxBytes))
+        val request = signedRequest(apiUrl(serverUrl, "storages").build(), deviceId)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, CreateStorageResponse.serializer())
+    }
+
+    override suspend fun updateStorage(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        name: String?,
+        maxBytes: Long?,
+        confirmEviction: Boolean,
+    ): UpdateStorageResponse {
+        val payload = apiJson.encodeToString(
+            UpdateStorageRequest.serializer(),
+            UpdateStorageRequest(name, maxBytes, confirmEviction = if (confirmEviction) true else null),
+        )
+        val request = signedRequest(apiUrl(serverUrl, "storages", storageId).build(), deviceId)
+            .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, UpdateStorageResponse.serializer())
+    }
+
+    override suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String) {
+        val request = signedRequest(apiUrl(serverUrl, "storages", storageId).build(), deviceId)
+            .delete(null)
+            .build()
+        requestUnit(request)
+    }
+
+    override suspend fun getEvictions(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        addBytes: Long,
+        bundleId: String?,
+    ): EvictionDto {
+        val url = apiUrl(serverUrl, "storages", storageId, "evictions")
+            .addQueryParameter("addBytes", addBytes.toString())
+            .apply { if (bundleId != null) addQueryParameter("bundleId", bundleId) }
+            .build()
+        val request = signedRequest(url, deviceId).get().build()
+        return requestJson(apiClient, request, EvictionDto.serializer())
+    }
+
+    override suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String) {
+        val request = signedRequest(apiUrl(serverUrl, "storages", storageId, "seen").build(), deviceId)
+            .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        requestUnit(request)
     }
 
     override suspend fun listBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         limit: Int,
         offset: Int,
     ): BundleListResponse {
         val url = apiUrl(serverUrl, "bundles")
+            .forStorage(storageId)
             .addQueryParameter("limit", limit.toString())
             .addQueryParameter("offset", offset.toString())
             .build()
@@ -696,6 +780,7 @@ class OkHttpArielBackendClient(
     override suspend fun uploadBundle(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         title: String?,
         memo: String?,
         files: List<UploadFileDraft>,
@@ -746,7 +831,7 @@ class OkHttpArielBackendClient(
             .build()
 
         val request = signedRequest(
-            apiUrl(serverUrl, "bundles").build(),
+            apiUrl(serverUrl, "bundles").forStorage(storageId).build(),
             deviceId,
             allowUnsignedMultipart = true,
         ).post(multipart).build()
@@ -756,6 +841,7 @@ class OkHttpArielBackendClient(
     override suspend fun updateBundle(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         bundleId: String,
         title: String,
         memo: String,
@@ -809,7 +895,7 @@ class OkHttpArielBackendClient(
             .build()
 
         val request = signedRequest(
-            apiUrl(serverUrl, "bundles", bundleId).build(),
+            apiUrl(serverUrl, "bundles", bundleId).forStorage(storageId).build(),
             deviceId,
             allowUnsignedMultipart = true,
         ).patch(multipart).build()
@@ -840,13 +926,14 @@ class OkHttpArielBackendClient(
     override suspend fun batchDeleteBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         bundleIds: List<String>,
     ): BatchDeleteBundlesResponse {
         val payload = apiJson.encodeToString(
             BatchDeleteBundlesRequest.serializer(),
             BatchDeleteBundlesRequest(ids = bundleIds),
         )
-        val request = signedRequest(apiUrl(serverUrl, "bundles", "batch-delete").build(), deviceId)
+        val request = signedRequest(apiUrl(serverUrl, "bundles", "batch-delete").forStorage(storageId).build(), deviceId)
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         return requestJson(apiClient, request, BatchDeleteBundlesResponse.serializer())
@@ -1195,6 +1282,9 @@ class OkHttpArielBackendClient(
         return builder
     }
 
+    private fun HttpUrl.Builder.forStorage(storageId: String?): HttpUrl.Builder =
+        if (storageId == null) this else addQueryParameter("storageId", storageId)
+
     private fun signedRequest(
         url: HttpUrl,
         deviceId: String,
@@ -1208,7 +1298,7 @@ class OkHttpArielBackendClient(
         client: OkHttpClient,
         request: Request,
         serializer: KSerializer<T>,
-        describeCode: (String) -> String? = ::tagAndBookmarkErrorMessage,
+        describeCode: (String) -> String? = ::apiErrorMessage,
         json: Json = apiJson,
     ): T = execute(client, request) { response ->
         if (!response.isSuccessful) throw response.toApiException(describeCode)
@@ -1218,6 +1308,11 @@ class OkHttpArielBackendClient(
         } catch (_: IllegalArgumentException) {
             throw ArielApiException(response.code, "INVALID_RESPONSE", "서버 응답을 해석할 수 없습니다")
         }
+    }
+
+    /** 성공 응답의 내용을 쓰지 않는 요청. */
+    private suspend fun requestUnit(request: Request) = execute(apiClient, request) { response ->
+        if (!response.isSuccessful) throw response.toApiException()
     }
 
     /** 코루틴이 취소되면 진행 중인 Call도 취소해 블로킹 읽기와 쓰기를 즉시 중단한다. */
@@ -1248,7 +1343,7 @@ class OkHttpArielBackendClient(
     }
 
     private fun Response.toApiException(
-        describeCode: (String) -> String? = ::tagAndBookmarkErrorMessage,
+        describeCode: (String) -> String? = ::apiErrorMessage,
     ): ArielApiException {
         val text = try {
             peekBody(MAX_ERROR_BODY_BYTES).string()
@@ -1265,6 +1360,7 @@ class OkHttpArielBackendClient(
             code = error?.code ?: "HTTP_$code",
             message = error?.let { describeCode(it.code) ?: it.message }
                 ?: "서버 요청에 실패했습니다 (HTTP $code)",
+            details = error?.details,
         )
     }
 
