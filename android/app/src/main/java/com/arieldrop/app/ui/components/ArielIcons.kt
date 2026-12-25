@@ -76,6 +76,13 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
             "M7 7.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0",
     ),
     PLUS("M5 12h14M12 5v14"),
+    MINUS("M5 12h14"),
+    COPY(
+        "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z" +
+            "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+    ),
+    WRAP_TEXT("M16 16l-3 3 3 3M3 12h14.5a1 1 0 0 1 0 7H13M3 19h6M3 5h18"),
+    LETTER_SIZE("M21 14h-5M16 16v-3.5a2.5 2.5 0 0 1 5 0V16M4.5 13h6M3 16l4.5-9 4.5 9"),
     CIRCLE_ALERT("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 8v4M12 16h.01"),
     FOLDER(
         "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4" +

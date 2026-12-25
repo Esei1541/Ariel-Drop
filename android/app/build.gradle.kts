@@ -69,9 +69,9 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
-val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 25
+val configuredVersionCode = providers.gradleProperty("arielVersionCode").orNull?.toIntOrNull() ?: 26
 val configuredVersionName = providers.gradleProperty("arielVersionName").orNull
-    ?.takeIf { it.isNotBlank() } ?: "1.14.1"
+    ?.takeIf { it.isNotBlank() } ?: "1.15.0"
 
 android {
     namespace = "com.arieldrop.app"
@@ -180,6 +180,9 @@ dependencies {
     implementation(libs.androidx.fragment)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.ext.gfm.tables)
+    implementation(libs.commonmark.ext.gfm.strikethrough)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

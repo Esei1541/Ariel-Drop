@@ -22,6 +22,7 @@ import { DirectTransferStorageService } from './storage/directTransferStorage.js
 import type { DiskUsageProvider } from './storage/diskUsage.js';
 import { StorageRegistry } from './storage/storageRegistry.js';
 import { StorageService } from './storage/storageService.js';
+import { DocumentService, type DocumentServiceOptions } from './storage/documentService.js';
 import { VideoService, type VideoServiceOptions } from './storage/videoService.js';
 
 export interface ArielDropServer {
@@ -31,6 +32,7 @@ export interface ArielDropServer {
   storage: StorageService;
   directStorage: DirectTransferStorageService;
   video: VideoService;
+  documents: DocumentService;
   fcmSender: FcmSender;
   eventHub: DirectEventHub;
   nonceStore: NonceStore;
@@ -168,7 +170,13 @@ function isDirectory(dir: string): boolean {
 
 export async function createArielDropServer(
   config: AppConfig,
-  options?: { nowProvider?: () => number; fcmSender?: FcmSender; video?: VideoServiceOptions; readDisk?: DiskUsageProvider },
+  options?: {
+    nowProvider?: () => number;
+    fcmSender?: FcmSender;
+    video?: VideoServiceOptions;
+    documents?: DocumentServiceOptions;
+    readDisk?: DiskUsageProvider;
+  },
 ): Promise<ArielDropServer> {
   const nowProvider = options?.nowProvider;
   const lock = acquireInstanceLock(config.dataDir);
@@ -195,10 +203,11 @@ export async function createArielDropServer(
   let cleanupTimer: NodeJS.Timeout | null = null;
   const eventHub = new DirectEventHub();
   const video = new VideoService(config, options?.video);
+  const documents = new DocumentService(config, options?.documents);
 
   try {
-    const storage = new StorageService(config, db, storages, video, options?.readDisk);
-    const directStorage = new DirectTransferStorageService(config, db, { nowProvider, video });
+    const storage = new StorageService(config, db, storages, video, documents, options?.readDisk);
+    const directStorage = new DirectTransferStorageService(config, db, { nowProvider, video, documents });
     const fcmSender =
       options?.fcmSender ??
       new FcmHttpV1Sender({
@@ -219,10 +228,10 @@ export async function createArielDropServer(
     await storage.cleanupOrphansOnStartup();
     await directStorage.ensureDirectories();
     await directStorage.cleanupOrphansOnStartup();
-    await video.cleanupOrphans(
-      storages.listAllActiveBundleIds(),
-      db.listAllPendingDirectTransferIds(),
-    );
+    const activeBundleIds = storages.listAllActiveBundleIds();
+    const activeTransferIds = db.listAllPendingDirectTransferIds();
+    await video.cleanupOrphans(activeBundleIds, activeTransferIds);
+    await documents.cleanupOrphans(activeBundleIds, activeTransferIds);
 
     if (config.directTransferCleanupIntervalMs > 0) {
       cleanupTimer = setInterval(() => {
@@ -239,6 +248,7 @@ export async function createArielDropServer(
     });
     apps.push(internalApp);
     video.setLogger(internalApp.log);
+    documents.setLogger(internalApp.log);
     installErrorHandler(internalApp);
     internalApp.addHook('onRequest', async (request) => {
       if (STATE_CHANGING_METHODS.has(request.method.toUpperCase())) {
@@ -248,12 +258,13 @@ export async function createArielDropServer(
     await internalApp.register(multipart, MULTIPART_OPTIONS);
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
-      await registerSharedRoutes(scope, { storage, storages, video, config });
+      await registerSharedRoutes(scope, { storage, storages, video, documents, config });
       await registerStorageRoutes(scope, { storage });
       await registerDirectTransferRoutes(scope, {
         db,
         directStorage,
         video,
+        documents,
         fcmSender,
         eventHub,
         config,
@@ -335,12 +346,13 @@ export async function createArielDropServer(
           throw err;
         }
       });
-      await registerSharedRoutes(protectedApp, { storage, storages, video, config });
+      await registerSharedRoutes(protectedApp, { storage, storages, video, documents, config });
       await registerStorageRoutes(protectedApp, { storage });
       await registerDirectTransferRoutes(protectedApp, {
         db,
         directStorage,
         video,
+        documents,
         fcmSender,
         eventHub,
         config,
@@ -358,8 +370,8 @@ export async function createArielDropServer(
             cleanupTimer = null;
           }
           eventHub.closeAll();
-          // First, because the listeners wait for requests that wait for an encoder.
-          await video.shutdown();
+          // First, because the listeners wait for requests that wait for an encoder or a conversion.
+          await Promise.all([video.shutdown(), documents.shutdown()]);
           await Promise.all([internalApp.close(), externalApp.close()]);
         } finally {
           closeDatabases();
@@ -392,6 +404,7 @@ export async function createArielDropServer(
       storage,
       directStorage,
       video,
+      documents,
       fcmSender,
       eventHub,
       nonceStore,
@@ -405,7 +418,7 @@ export async function createArielDropServer(
   } catch (err) {
     if (cleanupTimer !== null) clearInterval(cleanupTimer);
     eventHub.closeAll();
-    await video.shutdown();
+    await Promise.all([video.shutdown(), documents.shutdown()]);
     await Promise.allSettled(apps.map((app) => app.close()));
     closeDatabases();
     throw err;

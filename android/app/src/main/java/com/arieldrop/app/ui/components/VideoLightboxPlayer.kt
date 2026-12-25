@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -302,20 +303,25 @@ internal fun VideoButton(
     text: String? = null,
     iconSize: Float = 18f,
     iconModifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = ArielColors.OnRoyal,
+    textWeight: FontWeight = FontWeight.Bold,
+    minWidth: Dp = evenVideoSize(32f, vs),
 ) {
     Row(
         modifier = modifier
             .height(evenVideoSize(32f, vs))
-            .widthIn(min = evenVideoSize(32f, vs))
+            .widthIn(min = minWidth)
+            .alpha(if (enabled) 1f else 0.3f)
             .clip(PillShape)
             .semantics { contentDescription = description }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 7.dp * vs),
         horizontalArrangement = Arrangement.spacedBy(5.dp * vs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) ArielIconImage(icon, ArielColors.OnRoyal, evenVideoSize(iconSize, vs), iconModifier)
-        if (text != null) VideoText(text, 12f * vs, FontWeight.Bold)
+        if (icon != null) ArielIconImage(icon, color, evenVideoSize(iconSize, vs), iconModifier)
+        if (text != null) VideoText(text, 12f * vs, textWeight, color = color)
     }
 }
 

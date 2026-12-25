@@ -1,15 +1,18 @@
-//! `ariel://localhost/<path>`: pictures and videos for the pages, from the server or from picked files.
+//! `ariel://localhost/<path>`: pictures, videos and documents for the pages, from the server or from
+//! picked files.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
-use ariel_core::{is_media_type, local_media, ArielError, Engine, MediaResponse, UploadFile};
+use ariel_core::{is_document_type, is_media_type, local_media, ArielError, Engine, MediaResponse, UploadFile};
 use percent_encoding::percent_decode_str;
 use tauri::{http, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
-use crate::commands::PickedFiles;
+use crate::commands::{OpenedDocuments, PickedFiles};
 
 /// Larger pictures show their file card instead of a preview.
 const MAX_LOCAL_BYTES: u64 = 200 * 1024 * 1024;
+
+const PDF: &str = "application/pdf";
 
 type Response = http::Response<Cow<'static, [u8]>>;
 
@@ -34,9 +37,16 @@ pub fn respond<R: Runtime>(
     tauri::async_runtime::spawn(async move {
         let found = if let Some(id) = path.strip_prefix("local/") {
             local(app.state::<PickedFiles>().get(id), range.as_deref()).await
+        } else if let Some(id) = path.strip_prefix("opened/") {
+            opened(app.state::<OpenedDocuments>().get(id), range.as_deref()).await
         } else {
             let engine = Arc::clone(&app.state::<Arc<Engine>>());
-            engine.media(&format!("/{path}"), range.as_deref()).await
+            let path = format!("/{path}");
+            if path.ends_with("/document") {
+                engine.document(&path, range.as_deref()).await
+            } else {
+                engine.media(&path, range.as_deref()).await
+            }
         };
         responder.respond(answer(found));
     });
@@ -59,7 +69,13 @@ fn build(builder: http::response::Builder, body: Vec<u8>) -> Response {
 
 fn answer(found: Result<MediaResponse, ArielError>) -> Response {
     let media = match found {
-        Ok(media) if media.status == 416 || is_media_type(&media.media_type) => media,
+        Ok(media)
+            if media.status == 416
+                || is_media_type(&media.media_type)
+                || is_document_type(&media.media_type) =>
+        {
+            media
+        }
         Ok(_) => return build(response(404), Vec::new()),
         Err(error) => {
             // A player tries again after trouble on the way or in the server, not after a 404.
@@ -90,9 +106,20 @@ async fn local(file: Option<UploadFile>, range: Option<&str>) -> Result<MediaRes
     if file.mime_type.starts_with("video/") {
         return local_media(&file.path, &file.mime_type, range).await;
     }
-    if !file.mime_type.starts_with("image/") || file.size > MAX_LOCAL_BYTES {
+    if !file.mime_type.starts_with("image/") {
+        // Whatever it is, a page gets it as text and never as something to run.
+        let is_pdf = file.name.to_ascii_lowercase().ends_with(".pdf") || file.mime_type == PDF;
+        return local_media(&file.path, if is_pdf { PDF } else { "text/plain" }, range).await;
+    }
+    if file.size > MAX_LOCAL_BYTES {
         return Err(missing());
     }
     let bytes = tokio::fs::read(&file.path).await.map_err(|_| missing())?;
     Ok(MediaResponse::whole(file.mime_type, bytes))
+}
+
+/// A PDF that the server made for this app alone.
+async fn opened(path: Option<PathBuf>, range: Option<&str>) -> Result<MediaResponse, ArielError> {
+    let path = path.ok_or_else(|| ArielError::local("FILE_NOT_FOUND", "파일을 찾을 수 없습니다"))?;
+    local_media(&path, PDF, range).await
 }

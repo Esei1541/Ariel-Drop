@@ -23,6 +23,7 @@ import type {
   StagedFileInfo,
   StagingSession,
 } from '../types.js';
+import type { DocumentService, DocumentSource } from './documentService.js';
 import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
 import type { ResolvedPreviewFile } from './storageService.js';
@@ -164,13 +165,14 @@ export class DirectTransferStorageService {
   private readonly inFlightPreviews = new Map<string, Promise<ResolvedPreviewFile | null>>();
   private readonly inFlightThumbs = new Map<string, Promise<string | null>>();
   private readonly video: VideoService | null;
+  private readonly documents: DocumentService | null;
   private readonly now: () => number;
 
   constructor(
     private readonly config: AppConfig,
     private readonly db: ArielDatabase,
     /** Without a video service, videos are stored like any other file. */
-    options?: { nowProvider?: () => number; video?: VideoService },
+    options?: { nowProvider?: () => number; video?: VideoService; documents?: DocumentService },
   ) {
     this.rootDir = path.resolve(config.dataDir, 'direct-transfers');
     this.filesDir = path.join(this.rootDir, 'files');
@@ -178,6 +180,7 @@ export class DirectTransferStorageService {
     this.stagingDir = path.join(this.rootDir, 'staging');
     this.now = options?.nowProvider ?? Date.now;
     this.video = options?.video ?? null;
+    this.documents = options?.documents ?? null;
   }
 
   async ensureDirectories(): Promise<void> {
@@ -424,6 +427,17 @@ export class DirectTransferStorageService {
       const metadata = videos.get(file.id);
       if (metadata) this.video?.registerUpload(this.videoSourceOf(file), metadata);
     }
+  }
+
+  documentSourceOf(file: DirectTransferFileRecord): DocumentSource {
+    return {
+      ownerScope: 'direct-transfers',
+      ownerId: file.transferId,
+      fileId: file.id,
+      inputPath: this.resolveFilePath(file.storageKey),
+      mimeType: file.mimeType,
+      originalName: file.originalName,
+    };
   }
 
   videoSourceOf(file: DirectTransferFileRecord): VideoSource {
@@ -686,6 +700,7 @@ export class DirectTransferStorageService {
   private async removeTransferDirs(transferId: string): Promise<void> {
     await Promise.allSettled([
       this.video?.invalidateOwner('direct-transfers', transferId),
+      this.documents?.invalidateOwner('direct-transfers', transferId),
       fs.rm(path.join(this.filesDir, transferId), { recursive: true, force: true }),
       fs.rm(path.join(this.thumbsDir, transferId), { recursive: true, force: true }),
     ]);

@@ -139,6 +139,7 @@ export function playlistMediaSrc(address: string): string | null {
     : null;
 }
 
+/** Address of the content of a picked picture or document. */
 export function localImageSrc(file: DesktopFile): string {
   return convertFileSrc(`local/${file.desktopId}`, 'ariel');
 }
@@ -265,6 +266,18 @@ export const desktop = {
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
+  /**
+   * Has the server make a PDF of a document that is locked or not uploaded yet, and keeps it for this
+   * app until `closeDocument`. Names either a document of the server or a picked file.
+   */
+  openDocument: (
+    input: { path: string | null; file: string | null; password: string | null },
+    signal: AbortSignal,
+  ) => runJob<string>('open_document', input, [], { signal }),
+  openedDocumentSrc: (id: string) => convertFileSrc(`opened/${id}`, 'ariel'),
+  closeDocument: (id: string) => invoke<void>('close_document', { id }),
+  /** Opens a web or mail address outside the app. */
+  openLink: (url: string) => invoke<void>('open_link', { url }),
   acceptTransfer: (id: string) => invoke<number>('accept_transfer', { id }),
   rejectTransfer: (id: string) => invoke<void>('reject_transfer', { id }),
   checkUpdate: () => invoke<void>('check_update'),

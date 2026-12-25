@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,7 @@ fun TransferProgressView(
 }
 
 @Composable
-fun ArielIndeterminateBar(modifier: Modifier = Modifier) {
+fun ArielIndeterminateBar(modifier: Modifier = Modifier, trackColor: Color = ArielColors.GoldLine.copy(alpha = 0.2f)) {
     val context = LocalContext.current.applicationContext
     val animatorsEnabled = remember(context) {
         val scale = try {
@@ -87,7 +88,7 @@ fun ArielIndeterminateBar(modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .height(6.dp)
             .clip(PillShape)
-            .background(ArielColors.GoldLine.copy(alpha = 0.2f)),
+            .background(trackColor),
     ) {
         val segmentWidth = size.width * 0.34f
         // Single segment enters from fully outside left (-segmentWidth) and exits fully past right (size.width).

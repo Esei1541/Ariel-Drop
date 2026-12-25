@@ -11,7 +11,8 @@ import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { EvictionSummary, FileDto } from '../types/api';
-import { formatBytes, isPreviewableMedia } from '../utils/format';
+import { isPreviewableFile } from '../document/documentTypes';
+import { formatBytes } from '../utils/format';
 import { EvictionDialog } from './AlertDialog';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FileCard } from './FileCard';
@@ -199,10 +200,10 @@ export function BundleEditPanel({
     resetNotices();
   };
 
-  // Combined list for the lightbox: existing pictures and videos, then the newly picked ones.
+  // Combined list for the lightbox: existing files it can show, then the newly picked ones.
   const lightboxFiles = useMemo<LightboxFile[]>(() => {
     const existingMedia: LightboxFile[] = existingFiles
-      .filter((file: FileDto) => isPreviewableMedia(file.mimeType, file.originalName))
+      .filter((file: FileDto) => isPreviewableFile(file))
       .map((file) => ({
         ...file,
         id: `existing:${file.id}`,
@@ -500,7 +501,7 @@ export function BundleEditPanel({
           >
             {existingFiles.map((file) => {
               const isMarked = markedForDeleteIds.has(file.id);
-              const isMedia = isPreviewableMedia(file.mimeType, file.originalName);
+              const isMedia = isPreviewableFile(file);
               return (
                 <FileCard
                   key={`existing:${file.id}`}
@@ -554,7 +555,7 @@ export function BundleEditPanel({
                 thumbnailUrl={item.previewUrl}
                 durationSec={item.durationSec}
                 isNew
-                onPreview={item.isImage || item.isVideo ? () => setPreviewKey(`new:${item.id}`) : undefined}
+                onPreview={item.isImage || item.isVideo || item.documentKind ? () => setPreviewKey(`new:${item.id}`) : undefined}
                 action={
                   saving ? undefined : (
                     <button

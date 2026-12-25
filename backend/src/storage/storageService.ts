@@ -32,6 +32,7 @@ import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
 import { type OpenStorage, type StorageRegistry } from './storageRegistry.js';
 import { generatePreview, generateThumbnail, isThumbnailCandidate } from './thumbnail.js';
+import type { DocumentService, DocumentSource } from './documentService.js';
 import type { VideoMetadata } from './videoProbe.js';
 import { type VideoService, type VideoSource, isVideoCandidate } from './videoService.js';
 
@@ -216,6 +217,7 @@ export class StorageService {
     private readonly storages: StorageRegistry,
     /** Without it, videos are stored like any other file. */
     private readonly video: VideoService | null = null,
+    private readonly documents: DocumentService | null = null,
     private readonly readDisk: DiskUsageProvider = readDiskUsage,
   ) {
     this.filesDir = path.resolve(config.dataDir, 'files');
@@ -356,6 +358,17 @@ export class StorageService {
       const metadata = videos.get(file.id);
       if (metadata) this.video?.registerUpload(this.videoSourceOf(file), metadata);
     }
+  }
+
+  documentSourceOf(file: FileRecord): DocumentSource {
+    return {
+      ownerScope: 'bundles',
+      ownerId: file.bundleId,
+      fileId: file.id,
+      inputPath: this.resolveFilePath(file.storageKey),
+      mimeType: file.mimeType,
+      originalName: file.originalName,
+    };
   }
 
   videoSourceOf(file: FileRecord): VideoSource {
@@ -929,6 +942,7 @@ export class StorageService {
   private async removeBundleDirs(bundleId: string): Promise<void> {
     await Promise.allSettled([
       this.video?.invalidateOwner('bundles', bundleId),
+      this.documents?.invalidateOwner('bundles', bundleId),
       fs.rm(path.join(this.filesDir, bundleId), { recursive: true, force: true }),
       fs.rm(path.join(this.thumbsDir, bundleId), { recursive: true, force: true }),
     ]);
@@ -962,6 +976,7 @@ export class StorageService {
         if (file.thumbKey !== null) paths.push(this.resolveThumbPath(file.thumbKey));
         await Promise.allSettled([
           this.video?.invalidateFile('bundles', file.bundleId, file.id),
+          this.documents?.invalidateFile('bundles', file.bundleId, file.id),
           ...paths.map((target) => fs.rm(target, { force: true })),
         ]);
       }),

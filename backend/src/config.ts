@@ -10,6 +10,8 @@ export const DEFAULT_MAX_PENDING_DEVICES = 50;
 export const DEFAULT_VIDEO_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 export const DEFAULT_VIDEO_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_DOCUMENT_CACHE_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB
+export const DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS = 120_000;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -117,6 +119,18 @@ const envSchema = z.object({
     .max(24 * 60 * 60 * 1000)
     .default(DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS),
   VIDEO_PREENCODE_ENABLED: enabledFromEnv.default(true),
+  DOCUMENT_CACHE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_DOCUMENT_CACHE_MAX_BYTES),
+  DOCUMENT_CONVERT_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(60 * 60 * 1000)
+    .default(DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS),
 });
 
 export interface AppConfig {
@@ -152,6 +166,8 @@ export interface AppConfig {
   videoStreamChunkBytes: number;
   videoTranscodeIdleTimeoutMs: number;
   videoPreencodeEnabled: boolean;
+  documentCacheMaxBytes: number;
+  documentConvertTimeoutMs: number;
 }
 
 export function loadConfig(
@@ -215,5 +231,7 @@ export function loadConfig(
     videoStreamChunkBytes: parsed.VIDEO_STREAM_CHUNK_BYTES,
     videoTranscodeIdleTimeoutMs: parsed.VIDEO_TRANSCODE_IDLE_TIMEOUT_MS,
     videoPreencodeEnabled: parsed.VIDEO_PREENCODE_ENABLED,
+    documentCacheMaxBytes: parsed.DOCUMENT_CACHE_MAX_BYTES,
+    documentConvertTimeoutMs: parsed.DOCUMENT_CONVERT_TIMEOUT_MS,
   };
 }

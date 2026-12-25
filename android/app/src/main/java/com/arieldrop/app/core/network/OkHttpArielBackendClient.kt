@@ -5,6 +5,7 @@ import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.UploadSourceReader
 import com.arieldrop.app.core.crypto.RequestSigner
+import com.arieldrop.app.core.document.DocumentPiece
 import com.arieldrop.app.core.model.AckDirectTransferRequest
 import com.arieldrop.app.core.model.ApiErrorEnvelope
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
@@ -38,6 +39,7 @@ import com.arieldrop.app.core.model.SetBundleBookmarkRequest
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UnlockDocumentRequest
 import com.arieldrop.app.core.model.UpdateDeviceNameRequest
 import com.arieldrop.app.core.model.UpdateStorageRequest
 import com.arieldrop.app.core.model.UpdateStorageResponse
@@ -53,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +99,11 @@ private const val COPY_CHUNK_SIZE = 64 * 1024
 private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
 /** 서버는 아직 인코딩되지 않은 구간을 60초까지 기다렸다가 응답한다. */
 private const val VIDEO_READ_TIMEOUT_SECONDS = 75L
+/** 서버는 문서 변환을 120초까지 기다렸다가 응답한다. */
+private const val DOCUMENT_READ_TIMEOUT_SECONDS = 150L
+/** 문서 조회가 네트워크 문제로 끊겼을 때 다시 요청하는 횟수. */
+private const val DOCUMENT_RETRIES = 2
+private const val DOCUMENT_RETRY_DELAY_MS = 500L
 private const val API_PATH_PREFIX = "/api/v1/"
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
@@ -340,6 +348,11 @@ class OkHttpArielBackendClient(
         .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
+    internal val documentClient: OkHttpClient = apiClient.newBuilder()
+        .readTimeout(DOCUMENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(DOCUMENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
     /** 동영상 플레이어 전용. 플레이어는 요청에 태그를 붙일 수 없어 주소를 보고 서명한다. */
     fun createVideoHttpClient(serverUrl: String, deviceId: String): OkHttpClient {
         val builder = apiClient.newBuilder()
@@ -357,14 +370,136 @@ class OkHttpArielBackendClient(
         manifestPath: String,
         preferQuality: String?,
     ): VideoManifestDto {
-        val origin = apiUrl(serverUrl).build()
-        val url = origin.resolve(manifestPath)?.takeIf { it.isSignableApi(origin) }
+        val url = resolveApiPath(serverUrl, manifestPath)
             ?: throw ArielApiException(0, "INVALID_VIDEO_URL", "동영상 주소가 올바르지 않습니다")
         val request = signedRequest(
             url.newBuilder().apply { if (preferQuality != null) setQueryParameter("prefer", preferQuality) }.build(),
             deviceId,
         ).get().build()
         return requestJson(apiClient, request, VideoManifestDto.serializer(), json = manifestJson)
+    }
+
+    override suspend fun downloadDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        destinationFile: File,
+    ) = getDocument(
+        signedRequest(documentUrl(serverUrl, documentPath), deviceId)
+            .header("Accept-Encoding", "identity"),
+    ) { response ->
+        if (!response.isSuccessful) throw response.toApiException()
+        response.saveBody(destinationFile)
+    }
+
+    override suspend fun readDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): DocumentPiece = getDocument(
+        signedRequest(documentUrl(serverUrl, documentPath), deviceId)
+            .header("Range", "bytes=$offset-${offset + maxBytes - 1}"),
+    ) { response ->
+        // 빈 파일이거나 정확히 끝에서 이어 읽을 때다.
+        if (response.code == 416) return@getDocument DocumentPiece(ByteArray(0), isLast = true)
+        if (!response.isSuccessful) throw response.toApiException()
+        val bytes = response.body?.bytes() ?: throw IOException("문서 응답이 비어 있습니다")
+        if (response.code != 206) {
+            if (offset > 0L) throw IOException("서버가 문서를 나눠 보내지 않았습니다")
+            return@getDocument DocumentPiece(bytes, isLast = true)
+        }
+        val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+            ?: throw IOException("문서 크기를 알 수 없습니다")
+        DocumentPiece(bytes, isLast = bytes.isEmpty() || offset + bytes.size >= total)
+    }
+
+    override suspend fun unlockDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        password: String,
+        destinationFile: File,
+    ) {
+        val url = documentUrl(serverUrl, documentPath).newBuilder().addPathSegment("unlock").build()
+        val payload = apiJson.encodeToString(UnlockDocumentRequest.serializer(), UnlockDocumentRequest(password))
+        val request = signedRequest(url, deviceId).post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+        savePdf(request, destinationFile)
+    }
+
+    override suspend fun convertDocument(
+        serverUrl: String,
+        deviceId: String,
+        draft: UploadFileDraft,
+        sourceReader: UploadSourceReader,
+        password: String?,
+        destinationFile: File,
+    ) {
+        // 서버가 파일을 받기 전에 암호를 알아야 하므로 암호를 먼저 넣는다.
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply { if (password != null) addFormDataPart("password", password) }
+            .addFormDataPart(
+                "file",
+                multipartFilename(draft.displayName),
+                CountingStreamRequestBody(draft, sourceReader, onBytesWritten = {}, onComplete = {}),
+            )
+            .build()
+        val request = signedRequest(
+            apiUrl(serverUrl, "documents", "convert").build(),
+            deviceId,
+            allowUnsignedMultipart = true,
+        ).post(multipart).build()
+        savePdf(request, destinationFile)
+    }
+
+    private fun documentUrl(serverUrl: String, documentPath: String): HttpUrl =
+        resolveApiPath(serverUrl, documentPath)
+            ?: throw ArielApiException(0, "INVALID_DOCUMENT_URL", "문서 주소가 올바르지 않습니다")
+
+    private suspend fun savePdf(request: Request, destinationFile: File) =
+        execute(documentClient, request) { response ->
+            if (!response.isSuccessful) throw response.toApiException()
+            response.saveBody(destinationFile)
+        }
+
+    /** 서버가 응답하지 못한 요청만 다시 보낸다. HTTP 오류와 저장 실패는 다시 보내도 같다. */
+    private suspend fun <T> getDocument(request: Request.Builder, handle: suspend (Response) -> T): T {
+        var retries = 0
+        while (true) {
+            try {
+                return execute(documentClient, request.get().build(), handle)
+            } catch (failure: IOException) {
+                if (failure is DestinationIOException || retries == DOCUMENT_RETRIES) throw failure
+                retries++
+                delay(DOCUMENT_RETRY_DELAY_MS * retries)
+            }
+        }
+    }
+
+    private suspend fun Response.saveBody(destinationFile: File) {
+        val body = body ?: throw IOException("문서 응답이 비어 있습니다")
+        val output = try {
+            destinationFile.outputStream()
+        } catch (failure: IOException) {
+            throw DestinationIOException(failure)
+        }
+        output.use {
+            body.byteStream().use { input ->
+                val buffer = ByteArray(COPY_CHUNK_SIZE)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    try {
+                        it.write(buffer, 0, read)
+                    } catch (failure: IOException) {
+                        throw DestinationIOException(failure)
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun registerDevice(
@@ -1280,6 +1415,12 @@ class OkHttpArielBackendClient(
             .addPathSegment("v1")
         segments.forEach { builder.addPathSegment(it) }
         return builder
+    }
+
+    /** 서버가 알려 준 상대 경로의 주소. 서버의 API가 아니면 null이다. */
+    private fun resolveApiPath(serverUrl: String, path: String): HttpUrl? {
+        val origin = apiUrl(serverUrl).build()
+        return origin.resolve(path)?.takeIf { it.isSignableApi(origin) }
     }
 
     private fun HttpUrl.Builder.forStorage(storageId: String?): HttpUrl.Builder =

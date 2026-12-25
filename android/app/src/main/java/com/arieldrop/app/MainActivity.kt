@@ -41,6 +41,7 @@ import com.arieldrop.app.core.direct.DirectTransferNotifier
 import com.arieldrop.app.core.direct.DirectTransferSafHelper
 import com.arieldrop.app.core.direct.MediaStoreDirectFileSaver
 import com.arieldrop.app.core.direct.SafFolderDirectFileSaver
+import com.arieldrop.app.core.document.DocumentFiles
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.storage.SafDownloadDestination
 import com.arieldrop.app.core.update.AndroidAppUpdateInstaller
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val appContext = applicationContext
+        DocumentFiles.deleteLeftovers(appContext)
         val vm = ViewModelProvider(
             this,
             ArielViewModel.factory(
@@ -183,6 +185,7 @@ class MainActivity : ComponentActivity() {
                 loadDirectPreview = vm::loadDirectPreviewImage,
                 loadVideoManifest = vm::loadVideoManifest,
                 videoHttpClientFactory = dependencies.videoHttpClientFactory,
+                documentLoader = vm.documentLoader,
             )
         }
 

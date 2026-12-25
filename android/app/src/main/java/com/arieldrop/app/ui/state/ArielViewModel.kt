@@ -14,6 +14,7 @@ import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DialogueEnginePort
 import com.arieldrop.app.core.contracts.DirectTransferWorkScheduler
+import com.arieldrop.app.core.contracts.DocumentLoader
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.FcmTokenProvider
 import com.arieldrop.app.core.contracts.NoOpAppUpdateInstaller
@@ -655,6 +656,41 @@ class ArielViewModel(
         } catch (e: Exception) {
             if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
             null
+        }
+    }
+
+    /** Requests of the document viewer, which tells the failures apart itself. */
+    val documentLoader: DocumentLoader = object : DocumentLoader {
+        override suspend fun download(documentPath: String, destinationFile: File) = request { serverUrl, deviceId ->
+            backendClient.downloadDocument(serverUrl, deviceId, documentPath, destinationFile)
+        }
+
+        override suspend fun read(documentPath: String, offset: Long, maxBytes: Int) = request { serverUrl, deviceId ->
+            backendClient.readDocument(serverUrl, deviceId, documentPath, offset, maxBytes)
+        }
+
+        override suspend fun unlock(documentPath: String, password: String, destinationFile: File) =
+            request { serverUrl, deviceId ->
+                backendClient.unlockDocument(serverUrl, deviceId, documentPath, password, destinationFile)
+            }
+
+        override suspend fun convert(draft: UploadFileDraft, password: String?, destinationFile: File) =
+            request { serverUrl, deviceId ->
+                backendClient.convertDocument(serverUrl, deviceId, draft, uploadSourceReader, password, destinationFile)
+            }
+
+        private suspend fun <T> request(send: suspend (serverUrl: String, deviceId: String) -> T): T {
+            val snapshot = _state.value
+            val deviceId = snapshot.deviceId?.takeIf { snapshot.deviceStatus == DeviceStatus.APPROVED }
+                ?: throw IOException("The device is not approved")
+            return try {
+                withContext(ioDispatcher) { send(snapshot.serverUrl, deviceId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
+                throw e
+            }
         }
     }
 

@@ -513,10 +513,10 @@ describe('ArielDrop Web UI Components', () => {
       expect(mediaClickSpy).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId('upload-picker-sheet')).toBeNull();
 
-      // Select image + PDF -> horizontal rail, image lightbox preview & remove from list
+      // Select image + ZIP -> horizontal rail, image lightbox preview & remove from list
       const photoFile = new File(['img-bytes'], 'holiday.jpg', { type: 'image/jpeg' });
-      const pdfFile = new File(['pdf-bytes'], 'memo.pdf', { type: 'application/pdf' });
-      fireEvent.change(mediaInput, { target: { files: [photoFile, pdfFile] } });
+      const zipFile = new File(['zip-bytes'], 'memo.zip', { type: 'application/zip' });
+      fireEvent.change(mediaInput, { target: { files: [photoFile, zipFile] } });
 
       expect(screen.queryByTestId('upload-empty-file-placeholder')).toBeNull();
       expect(screen.getByTestId('upload-file-rail').children).toHaveLength(2);
@@ -532,7 +532,7 @@ describe('ArielDrop Web UI Components', () => {
       expect(screen.queryByTestId('lightbox-modal')).toBeNull();
       expect(revokedUrls).toEqual(['blob:test-preview-1']);
       expect(screen.queryByText('holiday.jpg')).toBeNull();
-      expect(screen.getByText('memo.pdf')).toBeInTheDocument();
+      expect(screen.getByText('memo.zip')).toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
       URL.createObjectURL = originalCreateObjectUrl;

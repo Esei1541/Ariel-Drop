@@ -655,6 +655,33 @@ impl Engine {
         self.call(|s| async move { s.media(path, range).await }).await
     }
 
+    /// A part of what the document viewer shows of a stored file.
+    pub async fn document(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        if !is_document_path(path) {
+            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+        }
+        self.call(|s| async move { s.document(path, range).await }).await
+    }
+
+    /// Opens a stored document with its password and saves the PDF, which is for the caller to delete.
+    pub async fn unlock_document(&self, job: &str, path: &str, password: &str, target: &Path) -> Result<()> {
+        if !is_document_path(path) {
+            return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+        }
+        self.cancelable(job, self.call(|s| async move { s.unlock_document(path, password, target).await })).await
+    }
+
+    /// Makes a PDF of a file that was not sent yet and saves it, which is for the caller to delete.
+    pub async fn convert_document(
+        &self,
+        job: &str,
+        file: &UploadFile,
+        password: Option<&str>,
+        target: &Path,
+    ) -> Result<()> {
+        self.cancelable(job, self.call(|s| async move { s.convert_document(file, password, target).await })).await
+    }
+
     fn progress(self: &Arc<Self>, job: &str) -> OnProgress {
         let (engine, job) = (self.clone(), job.to_owned());
         Arc::new(move |moved, total| engine.host.job_progress(&job, moved, total))
@@ -1490,6 +1517,14 @@ pub(crate) fn is_media_path(path: &str) -> bool {
     }
 }
 
+/// Whether this is what the document viewer shows of a file.
+pub(crate) fn is_document_path(path: &str) -> bool {
+    matches!(
+        segments(path).as_slice(),
+        ["files", _, "document"] | ["direct-transfers", _, "files", _, "document"]
+    )
+}
+
 /// Names the storage a request is about.
 fn in_storage(path: &str, storage: Option<&str>) -> Result<String> {
     match storage {
@@ -1613,6 +1648,48 @@ mod tests {
         ] {
             assert_eq!(code(refused.into()).await, "FORBIDDEN", "{refused}");
         }
+    }
+
+    #[tokio::test]
+    async fn opens_only_documents_as_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let target = dir.path().join("out.pdf");
+        for owner in OWNERS {
+            let document = format!("{owner}/document");
+            assert_eq!(engine.document(&document, None).await.unwrap_err().code, "UNREGISTERED");
+            let unlocked = engine.unlock_document("job", &document, "pw", &target).await;
+            assert_eq!(unlocked.unwrap_err().code, "UNREGISTERED");
+            assert_eq!(engine.media(&document, None).await.unwrap_err().code, "FORBIDDEN");
+            for refused in ["", "download", "document/unlock", "document?x=1", "document/..", "../document"] {
+                let path = format!("{owner}/{refused}");
+                assert_eq!(engine.document(&path, None).await.unwrap_err().code, "FORBIDDEN", "{path}");
+                let unlocked = engine.unlock_document("job", &path, "pw", &target).await;
+                assert_eq!(unlocked.unwrap_err().code, "FORBIDDEN", "{path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn takes_documents_in_pieces_and_saves_unlocked_ones() {
+        let pdf = |status: &str| format!("{status}\r\nContent-Type: application/pdf");
+        let (session, ranges) = serve(vec![
+            (format!("{}\r\nContent-Range: bytes 0-3/9", pdf("206 Partial Content")), b"%PDF".to_vec()),
+            ("200 OK\r\nContent-Type: text/html".into(), b"<p>".to_vec()),
+            (
+                "423 Locked\r\nContent-Type: application/json".into(),
+                br#"{"error":{"code":"DOCUMENT_PASSWORD_REQUIRED"}}"#.to_vec(),
+            ),
+        ])
+        .await;
+        let path = "/api/v1/files/f/document";
+        let part = session.document(path, Some("bytes=0-3")).await.unwrap();
+        assert_eq!((part.status, part.bytes.as_slice()), (206, b"%PDF".as_slice()));
+        assert_eq!(session.document(path, None).await.unwrap_err().code, "UNSUPPORTED_MEDIA");
+        let locked = session.document(path, None).await.unwrap_err();
+        assert_eq!((locked.status, locked.code.as_str()), (423, "DOCUMENT_PASSWORD_REQUIRED"));
+        let whole = Some(format!("bytes=0-{}", MEDIA_CHUNK_BYTES - 1));
+        assert_eq!(*ranges.lock().unwrap(), [Some("bytes=0-3".into()), whole.clone(), whole]);
     }
 
     #[tokio::test]

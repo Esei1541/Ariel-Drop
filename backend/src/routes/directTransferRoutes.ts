@@ -20,6 +20,7 @@ import {
   sanitizeMimeType,
 } from '../storage/downloadUtils.js';
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
+import type { DocumentService } from '../storage/documentService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import type { VideoService } from '../storage/videoService.js';
 import {
@@ -29,6 +30,7 @@ import {
   toDirectTransferDto,
   toDirectTransferTargetDto,
 } from '../types.js';
+import { sendDocument, sendUnlockedDocument } from './documentHttp.js';
 import {
   sendVideoManifest,
   sendVideoPlaylist,
@@ -40,6 +42,7 @@ export interface DirectTransferRoutesDeps {
   db: ArielDatabase;
   directStorage: DirectTransferStorageService;
   video: VideoService;
+  documents: DocumentService;
   fcmSender: FcmSender;
   eventHub: DirectEventHub;
   config: AppConfig;
@@ -89,7 +92,7 @@ export async function registerDirectTransferRoutes(
   app: FastifyInstance,
   deps: DirectTransferRoutesDeps,
 ): Promise<void> {
-  const { db, directStorage, video, fcmSender, eventHub, config } = deps;
+  const { db, directStorage, video, documents, fcmSender, eventHub, config } = deps;
   const now = deps.nowProvider ?? Date.now;
 
   app.get('/api/v1/direct-transfers/targets', async (request) => {
@@ -457,8 +460,8 @@ export async function registerDirectTransferRoutes(
     return reply.send(fs.createReadStream(resolved.filePath));
   });
 
-  /** Only the receiving device may watch, and only until the transfer is finished. */
-  const findVideo = async (request: FastifyRequest<FileParams>) => {
+  /** Only the receiving device may open a file, and only until the transfer is finished. */
+  const findPendingFile = async (request: FastifyRequest<FileParams>) => {
     const device = requireAuthenticatedDevice(request);
     await directStorage.purgeExpired();
 
@@ -475,8 +478,34 @@ export async function registerDirectTransferRoutes(
     }
     const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
     if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    return file;
+  };
+
+  const findVideo = async (request: FastifyRequest<FileParams>) => {
+    const file = await findPendingFile(request);
     return { file, source: directStorage.videoSourceOf(file) };
   };
+
+  // A HEAD request would convert a document only to discard it.
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/document',
+    { exposeHeadRoute: false },
+    async (request, reply) => {
+      const file = await findPendingFile(request);
+      return sendDocument(request, reply, documents, directStorage.documentSourceOf(file), {
+        etag: `"ddocument-${file.sha256}"`,
+        cacheControl: 'private, max-age=3600',
+      });
+    },
+  );
+
+  app.post<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/document/unlock',
+    async (request, reply) => {
+      const file = await findPendingFile(request);
+      return sendUnlockedDocument(request, reply, documents, directStorage.documentSourceOf(file));
+    },
+  );
 
   app.get<FileParams>(
     '/api/v1/direct-transfers/:id/files/:fileId/video/manifest',

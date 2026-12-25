@@ -1,5 +1,8 @@
 export type DeviceStatus = 'PENDING' | 'APPROVED' | 'REVOKED';
 
+/** How the document viewer shows a file. The server makes a PDF of `office` files, Hangul among them. */
+export type DocumentKind = 'pdf' | 'office' | 'markdown' | 'text';
+
 export interface FileDto {
   id: string;
   bundleId: string;
@@ -19,6 +22,9 @@ export interface FileDto {
   durationSec?: number | null;
   videoManifestUrl?: string | null;
   videoStreamUrl?: string | null;
+  /** Only documents have these two. Servers without document preview leave them out. */
+  documentKind?: DocumentKind | null;
+  documentUrl?: string | null;
 }
 
 export type VideoQualityId = 'original' | '1080p' | '720p' | '480p' | '360p';
@@ -164,6 +170,9 @@ export interface DirectTransferFileDto {
   durationSec?: number | null;
   videoManifestUrl?: string | null;
   videoStreamUrl?: string | null;
+  /** Only documents have these two. Servers without document preview leave them out. */
+  documentKind?: DocumentKind | null;
+  documentUrl?: string | null;
 }
 
 export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';

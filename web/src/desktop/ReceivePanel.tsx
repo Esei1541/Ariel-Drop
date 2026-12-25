@@ -3,9 +3,10 @@ import { FileCard } from '../components/FileCard';
 import { FileRail } from '../components/FileRail';
 import { deviceIconName, Icon } from '../components/Icon';
 import { LightboxModal } from '../components/LightboxModal';
+import { isPreviewableFile } from '../document/documentTypes';
 import type { PanelCommonProps } from '../components/panelTypes';
 import type { DirectTransferDto } from '../types/api';
-import { formatBytes, getStoragePercent, isPreviewableMedia } from '../utils/format';
+import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
 
@@ -58,7 +59,7 @@ export function ReceivePanel({
     });
 
   const files = [...(transfer?.files ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
-  const media = files.filter((file) => isPreviewableMedia(file.mimeType, file.originalName));
+  const media = files.filter((file) => isPreviewableFile(file));
   const previewIndex = media.findIndex((file) => file.id === previewId);
   const progress = state.receiving?.transferId === transferId ? state.receiving : null;
 
@@ -104,7 +105,7 @@ export function ReceivePanel({
                 thumbnailUrl={file.thumbnailUrl}
                 durationSec={file.durationSec}
                 onPreview={
-                  isPreviewableMedia(file.mimeType, file.originalName)
+                  isPreviewableFile(file)
                     ? () => setPreviewId(file.id)
                     : undefined
                 }

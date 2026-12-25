@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use tauri::{ipc::Invoke, AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::{
@@ -76,6 +77,29 @@ impl PickedFiles {
                     .ok_or_else(|| ArielError::local("INVALID_FILE", "선택한 파일을 읽을 수 없습니다"))
             })
             .collect()
+    }
+}
+
+/// PDFs the server made for a page of this app, until the page closes them.
+pub struct OpenedDocuments {
+    folder: PathBuf,
+    files: Mutex<HashMap<String, PathBuf>>,
+}
+
+impl OpenedDocuments {
+    /// Starts with an empty folder: what a crash left there may have been behind a password.
+    pub fn new(folder: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&folder);
+        Self { folder, files: Mutex::default() }
+    }
+
+    pub fn get(&self, id: &str) -> Option<PathBuf> {
+        self.files.lock().unwrap().get(id).cloned()
+    }
+
+    pub fn close_all(&self) {
+        self.files.lock().unwrap().clear();
+        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -177,6 +201,56 @@ async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
         }
     };
     tauri::async_runtime::spawn_blocking(paste).await.map_err(failed)?
+}
+
+/// Has the server make a PDF of a locked document, or of a picked file, and returns its id.
+#[tauri::command]
+async fn open_document(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    opened: State<'_, OpenedDocuments>,
+    job: String,
+    path: Option<String>,
+    file: Option<String>,
+    password: Option<String>,
+) -> Result<String> {
+    std::fs::create_dir_all(&opened.folder).map_err(failed)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let target = opened.folder.join(format!("{id}.pdf"));
+    let made = match (path, file) {
+        (Some(path), None) => {
+            engine.unlock_document(&job, &path, password.as_deref().unwrap_or_default(), &target).await
+        }
+        (None, Some(file)) => {
+            let files = picked.take(&[file])?;
+            engine.convert_document(&job, &files[0], password.as_deref(), &target).await
+        }
+        _ => Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
+    };
+    if let Err(error) = made {
+        // Closing the viewer may have ended this halfway through the file.
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
+    opened.files.lock().unwrap().insert(id.clone(), target);
+    Ok(id)
+}
+
+#[tauri::command]
+fn close_document(opened: State<'_, OpenedDocuments>, id: String) {
+    if let Some(path) = opened.files.lock().unwrap().remove(&id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Opens a link of a document in the browser or mail program of the system.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<()> {
+    let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(failed)
 }
 
 #[tauri::command]
@@ -363,6 +437,9 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         pick_files,
         paste_files,
         forget_files,
+        open_document,
+        close_document,
+        open_link,
         upload_bundle,
         update_bundle,
         send_direct,

@@ -37,7 +37,7 @@ internal fun UploadFileDraft.isPreviewableImage(): Boolean {
 }
 
 /** Files the lightbox can show. */
-internal fun UploadFileDraft.isPreviewable(): Boolean = isPreviewableImage() || isVideoFile()
+internal fun UploadFileDraft.isPreviewable(): Boolean = isPreviewableImage() || isVideoFile() || isDocumentFile()
 
 /** Cards for picked files; [tagPrefix] separates the test tags of the screens that show them. */
 internal fun List<UploadFileDraft>.toRailFiles(tagPrefix: String): List<RailFile> = mapIndexed { index, draft ->
@@ -49,6 +49,7 @@ internal fun List<UploadFileDraft>.toRailFiles(tagPrefix: String): List<RailFile
         mimeType = draft.mimeType,
         isImage = draft.isPreviewableImage(),
         isVideo = isVideo,
+        isDocument = draft.isDocumentFile(),
         durationSec = if (isVideo) LocalVideoDurations.get(draft.uriString) else null,
         blockTag = "${tagPrefix}_file_block_$index",
         previewTag = "${tagPrefix}_file_preview_$index",
