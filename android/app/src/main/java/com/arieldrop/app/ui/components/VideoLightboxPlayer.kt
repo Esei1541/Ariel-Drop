@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -132,6 +133,22 @@ private fun DrawScope.drawVignette() {
     }
 }
 
+/** The buttons of the inline player need this much room. */
+private val MinStageWidth = 280.dp
+
+/**
+ * Size of the inline player in an area of [maxWidth] by [maxHeight]. A video that is taller than wide
+ * gets a stage of its own proportions, as large as a picture would be, and any other one gets 16:9.
+ */
+internal fun videoStageSize(maxWidth: Dp, maxHeight: Dp, ratio: Float): DpSize {
+    if (ratio >= 1f) {
+        val width = minOf(maxWidth, maxHeight * (16f / 9f))
+        return DpSize(width, width * (9f / 16f))
+    }
+    val height = minOf(maxHeight, maxWidth / ratio)
+    return DpSize(maxOf(height * ratio, minOf(maxWidth, MinStageWidth)), height)
+}
+
 /**
  * Design `.video-inline-stage`. A page beside the current one has no [controller] and only shows its
  * [poster] with the play button.
@@ -139,15 +156,15 @@ private fun DrawScope.drawVignette() {
 @Composable
 internal fun VideoLightboxPlayer(
     controller: VideoPlaybackController?,
-    name: String,
+    video: LightboxVideo,
     poster: ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val width = minOf(maxWidth, maxHeight * (16f / 9f))
+        val ratio = controller?.aspectRatio ?: video.ratioBeforeLoading(poster)
         Box(
             modifier
-                .size(width, width * (9f / 16f))
+                .size(videoStageSize(maxWidth, maxHeight, ratio))
                 // Taps between the buttons must not reach the background, which closes the lightbox.
                 .pointerInput(Unit) { detectTapGestures {} },
         ) {
@@ -157,7 +174,7 @@ internal fun VideoLightboxPlayer(
                     .fillMaxSize()
                     .clip(shape)
                     .background(FrameSurface)
-                    .semantics { contentDescription = name }
+                    .semantics { contentDescription = video.name }
                     .clickable(interactionSource = null, indication = null, enabled = controller != null) {
                         if (controller?.openMenu != null) controller.openMenu = null else controller?.togglePlay()
                     }

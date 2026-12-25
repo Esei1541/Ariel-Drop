@@ -139,7 +139,6 @@ internal class VideoFullscreenSession(private val activity: Activity?, dialogWin
             }
             state
         }
-        requestLandscape(true)
     }
 
     fun requestLandscape(landscape: Boolean) {
@@ -407,6 +406,8 @@ internal fun VideoFullscreenOverlay(controller: VideoPlaybackController) {
         session.enter()
         onDispose { session.exit() }
     }
+    // The proportions may only become known once the video is loaded.
+    LaunchedEffect(session, controller.isPortrait) { session.requestLandscape(!controller.isPortrait) }
     // Nothing is composed any more once the app is in the background, so this must not wait for onDispose.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         controller.pause()

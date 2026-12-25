@@ -431,6 +431,77 @@ describe('turning a phone', () => {
   });
 });
 
+describe('a video taller than wide', () => {
+  const TALL = { ...VIDEO, width: 1080, height: 1920 };
+  const lock = vi.fn(async () => {});
+
+  /** `shown` is what the media queries of the page find. */
+  const stubPhone = (shown: string[]) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: shown.includes(query),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    vi.stubGlobal('screen', { orientation: { lock, unlock: () => {} } });
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', {
+      configurable: true,
+      value: vi.fn(async () => {}),
+    });
+  };
+  beforeEach(() => lock.mockClear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('gets a stage of its own shape and an upright full screen on a phone', async () => {
+    stubPhone([MOBILE_MEDIA_QUERY, '(orientation: portrait)']);
+    await openLightbox(ALL_READY, { files: [TALL], initialIndex: 0 });
+    const player = screen.getByTestId('video-player');
+    expect(player).toHaveClass('tall');
+    expect(player.style.getPropertyValue('--ratio')).toBe('0.5625');
+    await openFull();
+    expect(player).not.toHaveClass('tall');
+    expect(lock.mock.calls).toEqual([['portrait']]);
+    fireEvent.click(screen.getByTestId('video-rotate-btn'));
+    expect(lock).toHaveBeenLastCalledWith('landscape');
+  });
+
+  it('keeps wide videos as they are', async () => {
+    stubPhone([MOBILE_MEDIA_QUERY]);
+    await openLightbox();
+    expect(screen.getByTestId('video-player')).not.toHaveClass('tall');
+    await openFull();
+    expect(lock.mock.calls).toEqual([['landscape']]);
+  });
+
+  it('changes nothing on a PC', async () => {
+    stubPhone([]);
+    await openLightbox(ALL_READY, { files: [TALL], initialIndex: 0 });
+    expect(screen.getByTestId('video-player')).not.toHaveClass('tall');
+    await openFull();
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  it('is recognized by its picture before it is sent', async () => {
+    stubPhone([MOBILE_MEDIA_QUERY]);
+    await openLightbox(null, { files: [{ ...VIDEO, width: null, height: null }], initialIndex: 0 });
+    expect(screen.getByTestId('video-player')).not.toHaveClass('tall');
+    Object.defineProperty(video(), 'videoWidth', { configurable: true, value: 720 });
+    Object.defineProperty(video(), 'videoHeight', { configurable: true, value: 1280 });
+    await loaded();
+    expect(screen.getByTestId('video-player')).toHaveClass('tall');
+  });
+
+  it('turns the full screen upright when its size only arrives there', async () => {
+    stubPhone([MOBILE_MEDIA_QUERY]);
+    await openLightbox(null, { files: [{ ...VIDEO, width: null, height: null }], initialIndex: 0 });
+    await openFull();
+    expect(lock.mock.calls).toEqual([['landscape']]);
+    Object.defineProperty(video(), 'videoWidth', { configurable: true, value: 720 });
+    Object.defineProperty(video(), 'videoHeight', { configurable: true, value: 1280 });
+    await loaded();
+    expect(lock.mock.calls).toEqual([['landscape'], ['portrait']]);
+  });
+});
+
 describe('videos picked on this device', () => {
   it('play from their own address, which never lands in a picture', async () => {
     const create = vi.fn(() => 'blob:clip');

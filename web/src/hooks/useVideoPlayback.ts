@@ -16,6 +16,10 @@ const HLS_MIME_TYPE = 'application/vnd.apple.mpegurl';
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
+/** Width by height of a picture that is taller than wide, and null for every other one. */
+const portraitRatioOf = (width: number, height: number) =>
+  width > 0 && width < height ? width / height : null;
+
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
 
 /**
@@ -57,6 +61,7 @@ export function useVideoPlayback(file: FileDto) {
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
+  const [mediaPortraitRatio, setMediaPortraitRatio] = useState<number | null>(null);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [rate, setRateState] = useState(1);
   const [volume, setVolumeState] = useState(1);
@@ -320,6 +325,10 @@ export function useVideoPlayback(file: FileDto) {
 
   /** Goes on `<video>`. The element tells nothing useful while its source is being replaced. */
   const events = {
+    onLoadedMetadata: () => {
+      const video = videoRef.current;
+      if (video) setMediaPortraitRatio(portraitRatioOf(video.videoWidth, video.videoHeight));
+    },
     onPlay: () => {
       wantPlayRef.current = true;
       setPlaying(true);
@@ -356,6 +365,9 @@ export function useVideoPlayback(file: FileDto) {
   return {
     videoRef,
     events,
+    /** Set only for a video taller than wide. A file that is not sent yet has no size of its own. */
+    portraitRatio:
+      file.width && file.height ? portraitRatioOf(file.width, file.height) : mediaPortraitRatio,
     network,
     manifest,
     /** Quality on its way when `waiting`, else the one that plays. */

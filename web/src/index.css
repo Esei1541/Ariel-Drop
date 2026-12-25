@@ -890,6 +890,17 @@ ul.file-rail {
   backdrop-filter: none;
 }
 
+/* A video taller than wide gets a stage of its own proportions. The buttons need 280px. */
+.video-inline-stage.tall {
+  --tall-height: min(100cqh, calc(100cqw / var(--ratio)));
+  width: round(down, max(calc(var(--tall-height) * var(--ratio)), min(100cqw, 280px)), 2px);
+  height: round(down, var(--tall-height), 2px);
+}
+
+.video-inline-stage.tall .vid-menu {
+  max-height: calc(50cqh + var(--tall-height) / 2 - 48px);
+}
+
 .lightbox-overlay .lightbox-top {
   padding-top: calc(env(safe-area-inset-top) + 6px);
 }

@@ -381,7 +381,7 @@ private fun LightboxPage(
     loadThumbnail: suspend (String) -> ByteArray?,
 ) {
     if (file.isVideoFile()) {
-        VideoPage(file.id, file.originalName, page, player) { loadCachedThumbnail(file, loadThumbnail) }
+        VideoPage(file.toLightboxVideo(), page, player) { loadCachedThumbnail(file, loadThumbnail) }
         return
     }
     val loadState by produceState<LightboxLoadState>(
@@ -455,19 +455,18 @@ private fun LightboxPage(
 /** A video never goes through the preview cache. Only its thumbnail is loaded before it is played. */
 @Composable
 private fun VideoPage(
-    fileKey: String,
-    name: String,
+    video: LightboxVideo,
     page: Int,
     player: VideoPlaybackController?,
     loadPoster: suspend () -> ImageBitmap?,
 ) {
-    val poster by produceState<ImageBitmap?>(null, fileKey) {
+    val poster by produceState<ImageBitmap?>(null, video.key) {
         value = runCatching { loadPoster() }.getOrNull()
     }
     SideEffect { player?.poster = poster }
     VideoLightboxPlayer(
         controller = player,
-        name = name,
+        video = video,
         poster = poster,
         modifier = Modifier.testTag(if (player != null) "lightbox_video" else "lightbox_video_page_$page"),
     )
@@ -539,7 +538,7 @@ private fun DraftLightboxPage(
     loadMedia: suspend (UploadFileDraft) -> LightboxMedia?,
 ) {
     if (draft.isVideoFile()) {
-        VideoPage(draft.uriString, draft.displayName, page, player) { loadThumbnail(draft) }
+        VideoPage(draft.toLightboxVideo(), page, player) { loadThumbnail(draft) }
         return
     }
     val loadState by produceState<LightboxLoadState>(LightboxLoadState.Loading, draft.uriString) {

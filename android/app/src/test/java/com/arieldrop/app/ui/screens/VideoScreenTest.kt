@@ -13,6 +13,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -53,6 +55,7 @@ import com.arieldrop.app.ui.components.PreviewByteCache
 import com.arieldrop.app.ui.components.ThumbnailByteCache
 import com.arieldrop.app.ui.components.VideoPlaybackController
 import com.arieldrop.app.ui.components.VideoPlaybackHost
+import com.arieldrop.app.ui.components.videoStageSize
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.BundleEditUiState
@@ -354,6 +357,63 @@ class VideoScreenTest {
         assertMissing("lightbox_dialog")
     }
 
+    private fun renderPortrait() =
+        render(
+            state().let { s ->
+                val tall = files.map { if (it.id == "v1") it.copy(width = 1080, height = 1920) else it }
+                s.copy(bundles = s.bundles.map { it.copy(files = tall) })
+            },
+        )
+
+    @Test
+    fun portraitVideoFillsTheSpaceOfAPicture() {
+        renderPortrait()
+        tap("file_preview_p1")
+        // The page beside the current one already has its final size.
+        assertEquals(9f / 16f, bounds("lightbox_video_page_1").run { width / height }, 0.01f)
+        tap("lightbox_next_button")
+        val area = bounds("lightbox_pager")
+        val stage = bounds("lightbox_video")
+        assertEquals(9f / 16f, stage.width / stage.height, 0.01f)
+        assertEquals(area.width.value, stage.width.value, 1f)
+        assertTrue(stage.top >= area.top && stage.bottom <= area.bottom)
+        listOf("video_play_button", "video_time", "video_quality_button", "video_fullscreen_button")
+            .map(::bounds)
+            .onEach { assertTrue(it.left >= stage.left && it.right <= stage.right && it.bottom <= stage.bottom) }
+            .zipWithNext { left, right -> assertTrue(left.right <= right.left) }
+        capture("video-lightbox-portrait", "lightbox_dialog")
+        tap("video_quality_button")
+        val menu = bounds("video_quality_menu")
+        assertTrue(menu.top >= stage.top && menu.left >= stage.left && menu.right <= stage.right)
+        capture("video-lightbox-portrait-menu", "lightbox_dialog")
+        tap("lightbox_next_button")
+        assertEquals(16f / 9f, bounds("lightbox_video").run { width / height }, 0.02f)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w915dp-h412dp-land-xxhdpi")
+    fun portraitVideoKeepsRoomForItsButtonsOnALyingPhone() {
+        renderPortrait()
+        tap("file_preview_v1")
+        val area = bounds("lightbox_pager")
+        val stage = bounds("lightbox_video")
+        assertEquals(280f, stage.width.value, 0.5f)
+        assertEquals(area.height.value, stage.height.value, 0.5f)
+        assertTrue(bounds("video_time").right <= bounds("video_quality_button").left)
+        capture("video-lightbox-portrait-land", "lightbox_dialog")
+    }
+
+    @Test
+    fun stageSizeFollowsPortraitVideosOnly() {
+        fun size(width: Int, height: Int, ratio: Float) = videoStageSize(width.dp, height.dp, ratio)
+        assertEquals(DpSize(320.dp, 180.dp), size(320, 600, 16f / 9f))
+        assertEquals(DpSize(320.dp, 180.dp), size(320, 600, 1f))
+        assertEquals(DpSize(320.dp, 400.dp), size(320, 600, 0.8f))
+        assertEquals(DpSize(300.dp, 600.dp), size(320, 600, 0.5f))
+        assertEquals(DpSize(280.dp, 600.dp), size(320, 600, 0.25f))
+        assertEquals(DpSize(240.dp, 600.dp), size(240, 600, 0.25f))
+    }
+
     @Test
     fun failedPlaybackShowsANoticeInPlaceOfThePlayButton() {
         // Without a signing client nothing of the server can be played.
@@ -494,6 +554,32 @@ class VideoScreenTest {
         composeRule.waitForIdle()
         assertMissing("video_fullscreen")
         assertShown("lightbox_video")
+    }
+
+    @Test
+    fun portraitVideoStartsTheFullScreenUpright() {
+        renderPortrait()
+        tap("file_preview_v1")
+        tap("video_fullscreen_button")
+        val activity = composeRule.activity
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, activity.requestedOrientation)
+        capture("video-fullscreen-portrait", "video_fullscreen")
+        tap("video_rotate_button")
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, activity.requestedOrientation)
+        tap("video_exit_fullscreen_button")
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, activity.requestedOrientation)
+    }
+
+    @Test
+    fun pickedPortraitVideoTakesItsShapeFromTheThumbnail() {
+        val draft = UploadFileDraft("content://test/tall", "tall.mov", "video/quicktime", 2_048L)
+        LocalDraftThumbnailCache.put(draft.uriString, Bitmap.createBitmap(90, 160, Bitmap.Config.ARGB_8888).asImageBitmap())
+        render(state(ScreenRoute.UPLOAD).copy(uploadFiles = listOf(draft)))
+        tap("upload_file_preview_0")
+        assertEquals(9f / 16f, bounds("lightbox_video").run { width / height }, 0.01f)
+        tap("video_fullscreen_button")
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, composeRule.activity.requestedOrientation)
+        LocalDraftThumbnailCache.clear()
     }
 
     @Test
