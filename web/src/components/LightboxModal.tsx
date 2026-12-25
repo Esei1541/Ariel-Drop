@@ -7,19 +7,30 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { imageSrc, isDesktop } from '../desktop/bridge';
+import { imageSrc, isDesktop, type DesktopFile } from '../desktop/bridge';
+import type { DocumentFile } from '../document/source';
 import type { FileDto } from '../types/api';
-import { canBrowserRenderImageDirectly, formatBytes } from '../utils/format';
+import { canBrowserRenderImageDirectly, formatBytes, isVideoMimeType } from '../utils/format';
+import { DocumentViewer } from './DocumentViewer';
 import { Icon } from './Icon';
+import { VideoPlayer } from './VideoPlayer';
+
+export interface LightboxFile extends FileDto {
+  isNew?: boolean;
+  markedForDelete?: boolean;
+  /** Content of a file that is not on the server yet. Only documents need it. */
+  localFile?: File | DesktopFile;
+}
 
 interface LightboxModalProps {
-  files: FileDto[];
+  files: LightboxFile[];
   initialIndex: number;
   onClose: () => void;
-  onDownloadFile?: (file: FileDto) => void;
+  onDownloadFile?: (file: LightboxFile) => void;
   /** Shown next to the download button. */
-  renderStatus?: (file: FileDto) => ReactNode;
-  onRemoveFile?: (file: FileDto) => void;
+  renderStatus?: (file: LightboxFile) => ReactNode;
+  onRemoveFile?: (file: LightboxFile) => void;
+  onToggleDeleteFile?: (file: LightboxFile) => void;
   readOnly?: boolean;
 }
 
@@ -33,6 +44,30 @@ function buildPreviewSources(file: FileDto): string[] {
     sources.push(file.thumbnailUrl);
   }
   return sources.map(imageSrc);
+}
+
+const isVideoFile = (file: FileDto) => isVideoMimeType(file.mimeType, file.originalName);
+
+const isDocumentFile = (file: LightboxFile): file is LightboxFile & DocumentFile =>
+  Boolean(file.documentKind && (file.documentUrl || file.localFile));
+
+/** Picture to fetch ahead for a neighbour. Videos and documents load only once they are open. */
+function preloadSource(file: LightboxFile | undefined): string | undefined {
+  return file && !isVideoFile(file) && !isDocumentFile(file) ? buildPreviewSources(file)[0] : undefined;
+}
+
+/**
+ * Whether a drag from here may show another file. On a document a mouse selects text, and a finger
+ * scrolls what is wider than its frame.
+ */
+function swipesFrom(target: Element, pointerType: string): boolean {
+  const viewer = target.closest('.docv');
+  if (!viewer) return true;
+  if (pointerType === 'mouse' || viewer.classList.contains('full') || target.closest('input, button')) {
+    return false;
+  }
+  const scroller = target.closest('.docv-scroll');
+  return !scroller || scroller.scrollWidth <= scroller.clientWidth;
 }
 
 function LightboxImage({
@@ -98,6 +133,7 @@ export function LightboxModal({
   onDownloadFile,
   renderStatus,
   onRemoveFile,
+  onToggleDeleteFile,
   readOnly = false,
 }: LightboxModalProps) {
   const [index, setIndex] = useState(initialIndex);
@@ -120,10 +156,8 @@ export function LightboxModal({
   const file = files[safeIndex];
   const open = file !== undefined;
 
-  const prevNeighborFile = files[safeIndex - 1];
-  const nextNeighborFile = files[safeIndex + 1];
-  const prevNeighborSrc = prevNeighborFile ? buildPreviewSources(prevNeighborFile)[0] : undefined;
-  const nextNeighborSrc = nextNeighborFile ? buildPreviewSources(nextNeighborFile)[0] : undefined;
+  const prevNeighborSrc = preloadSource(files[safeIndex - 1]);
+  const nextNeighborSrc = preloadSource(files[safeIndex + 1]);
 
   useEffect(() => {
     if (!open) return;
@@ -145,6 +179,8 @@ export function LightboxModal({
       if (event.key === 'Escape') {
         onClose();
       } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        // There they move the cursor.
+        if (event.target instanceof HTMLInputElement) return;
         event.preventDefault();
         const delta = event.key === 'ArrowLeft' ? -1 : 1;
         setIndex((current) => Math.min(Math.max(current + delta, 0), count - 1));
@@ -189,13 +225,17 @@ export function LightboxModal({
     if (activePointerIdRef.current !== null) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (!Number.isFinite(event.clientX)) return;
+    if (event.target instanceof Element && !swipesFrom(event.target, event.pointerType)) return;
     const pointerId = event.pointerId ?? 0;
     activePointerIdRef.current = pointerId;
     dragStartXRef.current = event.clientX;
     dragMovedRef.current = false;
     setIsDragging(true);
     setDragOffsetX(0);
-    if (typeof event.pointerId === 'number') {
+    // Capturing would take the tap away from a player. Touches stay with their target anyway.
+    const onPlayer =
+      event.target instanceof Element && event.target.closest('.video-inline-stage, .docv');
+    if (typeof event.pointerId === 'number' && !onPlayer) {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
   };
@@ -250,6 +290,11 @@ export function LightboxModal({
           </div>
           <div className="lightbox-counter" data-testid="lightbox-counter">
             {safeIndex + 1} / {count}
+            {file.markedForDelete && (
+              <span className="lightbox-removed-badge" data-testid="lightbox-removed-badge">
+                삭제 예정
+              </span>
+            )}
           </div>
         </div>
         <button
@@ -298,7 +343,13 @@ export function LightboxModal({
               isDragging ? '' : 'transition-transform duration-200 ease-out'
             }`}
           >
-            <LightboxImage key={file.id} file={file} onBackdropClick={closeOnBackdrop} />
+            {isVideoFile(file) ? (
+              <VideoPlayer key={file.id} file={file} />
+            ) : isDocumentFile(file) ? (
+              <DocumentViewer key={file.id} file={file} />
+            ) : (
+              <LightboxImage key={file.id} file={file} onBackdropClick={closeOnBackdrop} />
+            )}
           </div>
         </div>
 
@@ -318,7 +369,29 @@ export function LightboxModal({
       <div className="lightbox-bottom">
         <span className="lightbox-size">{formatBytes(file.size)}</span>
         {renderStatus?.(file)}
-        {readOnly ? null : onRemoveFile ? (
+        {readOnly ? null : onToggleDeleteFile && !file.isNew ? (
+          file.markedForDelete ? (
+            <button
+              type="button"
+              className="ariel-btn pearl"
+              data-testid="edit-lightbox-restore-btn"
+              onClick={() => onToggleDeleteFile(file)}
+            >
+              <Icon name="rotateCcw" size={15} />
+              <span>삭제 취소</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ariel-btn danger"
+              data-testid="edit-lightbox-mark-delete-btn"
+              onClick={() => onToggleDeleteFile(file)}
+            >
+              <Icon name="trash" size={15} />
+              <span>삭제 예정으로 표시</span>
+            </button>
+          )
+        ) : onRemoveFile ? (
           <button
             type="button"
             className="ariel-btn danger"

@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ariel_core::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile};
+use ariel_core::{
+    start_media_proxy, DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, Transfer, UploadFile,
+    MEDIA_CHUNK_BYTES,
+};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -201,7 +204,8 @@ impl Backend {
         let request = match action {
             "delete" => self.http.delete(url),
             _ => self.http.post(format!("{url}/{action}")),
-        };
+        }
+        .header("X-Ariel-Admin", "1");
         assert!(request.send().await.unwrap().status().is_success());
     }
 
@@ -468,7 +472,7 @@ async fn shares_files_both_ways() {
         file(backend.dir.path(), "여행 \"사진\" 1.png", &big),
         file(backend.dir.path(), "빈 파일.txt", b""),
     ];
-    let result = app.engine.upload_bundle("job", " 주말 여행 ", "", &[], files).await.unwrap();
+    let result = app.engine.upload_bundle("job", None, " 주말 여행 ", "", &[], files).await.unwrap();
     assert_eq!(result["bundle"]["title"], "주말 여행");
     let bundles = app.engine.request("GET", "/api/v1/bundles?limit=50&offset=0", None).await.unwrap();
     let bundle = &bundles["items"][0];
@@ -481,8 +485,7 @@ async fn shares_files_both_ways() {
     let one = app.download(&[(url, "여행.png", Some(900_000))], save_as(chosen.clone())).await;
     assert_eq!((&one["kind"], &one["name"]), (&json!("file"), &json!("고른 이름.png")));
     assert_eq!((&one["moved"], &one["total"]), (&json!(900_000), &json!(900_000)));
-    assert_eq!(one["location"], "Downloads / ArielDrop / 고른 이름.png");
-    assert_eq!(app.engine.downloaded_file(one["id"].as_str().unwrap()), Some(chosen));
+    assert_eq!(std::fs::read(&chosen).unwrap(), big);
 
     let archive = bundle["archiveUrl"].as_str().unwrap();
     let other = backend.dir.path().join("다른 곳");
@@ -500,7 +503,6 @@ async fn shares_files_both_ways() {
     let items = [(url, name, Some(900_000)), (url, name, Some(900_000))];
     let all = app.download(&items, DownloadTarget::Folder(app.downloads.clone())).await;
     assert_eq!((&all["kind"], &all["savedCount"], &all["fileCount"]), (&json!("all"), &json!(2), &json!(2)));
-    assert_eq!(all["location"], "Downloads / ArielDrop");
     let names: Vec<_> = app.saved().into_iter().map(|(name, content)| (name, content == big)).collect();
     let expected = ["고른 이름.png", "여행 _사진_ 1 (1).png", "여행 _사진_ 1.png"];
     assert_eq!(names, expected.map(|name| (name.to_owned(), true)));
@@ -520,6 +522,10 @@ async fn shares_files_both_ways() {
         ("PATCH", "/api/v1/devices/me"),
         ("PATCH", "/api/v1/bundles/../bookmark"),
         ("PUT", "/api/v1/bundles/x/bookmark"),
+        ("GET", "/api/v1/storages/x"),
+        ("POST", "/api/v1/storages/x"),
+        ("DELETE", "/api/v1/storages"),
+        ("PATCH", "/api/v1/storages/../devices/me"),
     ] {
         let refused = app.engine.request(method, path, Some(json!({}))).await.unwrap_err();
         assert_eq!(refused.code, "FORBIDDEN", "{method} {path}");
@@ -535,20 +541,25 @@ async fn tags_bookmarks_and_deletes_several_bundles() {
     let backend = Backend::start().await;
     let app = App::approved(&backend).await;
     let mut ids = Vec::new();
-    for (title, tags) in [("바다", vec!["#여행", "Sea, Sand"]), ("산", vec!["여행"]), ("빈 태그", vec![])]
+    for (title, tags) in [("바다", vec!["#여행", "Sea,Sand"]), ("산", vec!["여행"]), ("빈 태그", vec![])]
     {
         let tags: Vec<String> = tags.into_iter().map(str::to_owned).collect();
         let source = file(backend.dir.path(), "a.txt", b"first");
-        let result = app.engine.upload_bundle("job", title, "", &tags, vec![source]).await.unwrap();
+        let result = app.engine.upload_bundle("job", None, title, "", &tags, vec![source]).await.unwrap();
         ids.push(result["bundle"]["id"].as_str().unwrap().to_owned());
     }
+    let source = file(backend.dir.path(), "a.txt", b"first");
+    let blank = ["여름 휴가".to_owned()];
+    let refused = app.engine.upload_bundle("job", None, "거부", "", &blank, vec![source]).await.unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (400, "TAG_CONTAINS_WHITESPACE"));
+    assert_eq!(backend.get("/api/v1/storage").await["bundleCount"], 3);
     let page = app.engine.request("GET", "/api/v1/bundles", None).await.unwrap();
     // The newest comes first. A comma inside a tag does not split it.
-    assert_eq!(page["items"][2]["tags"], json!(["여행", "Sea, Sand"]));
+    assert_eq!(page["items"][2]["tags"], json!(["여행", "Sea,Sand"]));
     assert_eq!(page["items"][0]["tags"], json!([]));
     // A body has no place in a GET and is left out.
     let counts = app.engine.request("GET", "/api/v1/tags", Some(json!({}))).await.unwrap();
-    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 2 }, { "tag": "Sea, Sand", "count": 1 }]));
+    assert_eq!(counts["tags"], json!([{ "tag": "여행", "count": 2 }, { "tag": "Sea,Sand", "count": 1 }]));
     let search = "/api/v1/bundles?category=tag&q=%23%EC%97%AC%ED%96%89";
     assert_eq!(app.engine.request("GET", search, None).await.unwrap()["total"], 2);
 
@@ -571,12 +582,98 @@ async fn tags_bookmarks_and_deletes_several_bundles() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn edits_a_bundle_and_clears_what_is_left_empty() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let dir = backend.dir.path();
+    let files = vec![file(dir, "a.txt", b"first"), file(dir, "b.txt", b"second")];
+    let tags = ["여행".to_owned()];
+    let bundle =
+        app.engine.upload_bundle("job", None, "바다", "메모", &tags, files).await.unwrap()["bundle"].clone();
+    let id = bundle["id"].as_str().unwrap();
+    let kept = bundle["files"][1]["id"].as_str().unwrap().to_owned();
+
+    let tags = ["산".to_owned(), "Sea,Sand".to_owned()];
+    let added = vec![file(dir, "새 파일.txt", b"third!!")];
+    let keep = [kept.clone()];
+    let result = app.engine.update_bundle("job", id, None, " 산 ", " 새 메모 ", &tags, &keep, added).await.unwrap();
+    assert_eq!(result["evictedBundleIds"], json!([]));
+    let edited = backend.get("/api/v1/bundles").await["items"][0].clone();
+    assert_eq!(edited["id"], id);
+    assert_eq!((&edited["title"], &edited["memo"]), (&json!("산"), &json!("새 메모")));
+    assert_eq!(edited["tags"], json!(["산", "Sea,Sand"]));
+    assert_eq!((&edited["fileCount"], &edited["totalSize"]), (&json!(2), &json!(13)));
+    assert_eq!(edited["files"][0]["id"], kept.as_str());
+    assert_eq!(edited["files"][1]["originalName"], "새 파일.txt");
+    assert_eq!(backend.get("/api/v1/storage").await["usedBytes"], 13);
+
+    // Without new files. Empty text and tags clear what was there.
+    app.engine.update_bundle("job", id, None, "", " ", &[], &keep, Vec::new()).await.unwrap();
+    let cleared = backend.get("/api/v1/bundles").await["items"][0].clone();
+    assert_eq!((&cleared["title"], &cleared["memo"]), (&Value::Null, &Value::Null));
+    assert_eq!((&cleared["tags"], &cleared["fileCount"]), (&json!([]), &json!(1)));
+
+    let empty = app.engine.update_bundle("job", id, None, "", "", &[], &[], Vec::new()).await.unwrap_err();
+    assert_eq!((empty.status, empty.code.as_str()), (400, "EMPTY_BUNDLE"));
+    let unknown = ["gone".to_owned()];
+    let invalid = app.engine.update_bundle("job", id, None, "", "", &[], &unknown, Vec::new()).await.unwrap_err();
+    assert_eq!((invalid.status, invalid.code.as_str()), (400, "INVALID_KEEP_FILES"));
+    let missing = app.engine.update_bundle("job", "gone", None, "", "", &[], &keep, Vec::new()).await.unwrap_err();
+    assert_eq!((missing.status, missing.code.as_str()), (404, "BUNDLE_NOT_FOUND"));
+    for id in ["", "../devices/me", "x/bookmark", "x?y"] {
+        let refused = app.engine.update_bundle("job", id, None, "", "", &[], &keep, Vec::new()).await.unwrap_err();
+        assert_eq!(refused.code, "FORBIDDEN", "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manages_storages_and_sends_bundles_to_them() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let dir = backend.dir.path();
+    let gb: u64 = 1024 * 1024 * 1024;
+    let request = |method, path: String, body| {
+        let engine = app.engine.clone();
+        async move { engine.request(method, &path, body).await }
+    };
+    let storages = "/api/v1/storages".to_owned();
+    let new = Some(json!({ "name": "업무", "maxBytes": gb }));
+    let work = request("POST", storages.clone(), new).await.unwrap()["storage"]["id"].clone();
+    let work = work.as_str().unwrap();
+
+    let bytes = vec![file(dir, "a.txt", b"first")];
+    let sent = app.engine.upload_bundle("job", Some(work), "보고", "", &[], bytes).await.unwrap();
+    assert_eq!((&sent["storage"]["id"], &sent["storage"]["usedBytes"]), (&json!(work), &json!(5)));
+    let (id, kept) = (sent["bundle"]["id"].as_str().unwrap(), sent["bundle"]["files"][0]["id"].as_str().unwrap());
+    let preview = format!("{storages}/{work}/evictions?addBytes={gb}");
+    let evictions = request("GET", preview, None).await.unwrap();
+    assert_eq!(evictions, json!({ "bundleCount": 1, "totalBytes": 5 }));
+
+    let keep = [kept.to_owned()];
+    let moved = app.engine.update_bundle("job", id, Some("default"), "보고", "", &[], &keep, Vec::new()).await;
+    assert_eq!(moved.unwrap()["storage"]["id"], "default");
+    let seen = request("POST", format!("{storages}/default/seen"), Some(json!({}))).await.unwrap();
+    assert_eq!(seen["unseenCount"], 0);
+
+    let too_big = Some(json!({ "maxBytes": gb * 1_000_000 }));
+    let refused = request("PATCH", format!("{storages}/{work}"), too_big).await.unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (409, "STORAGE_EXCEEDS_DISK"));
+    assert!(refused.details.unwrap()["limitBytes"].is_u64());
+    request("DELETE", format!("{storages}/{work}"), None).await.unwrap();
+    assert_eq!(request("GET", storages, None).await.unwrap()["items"].as_array().unwrap().len(), 1);
+
+    let bytes = vec![file(dir, "b.txt", b"b")];
+    let refused = app.engine.upload_bundle("job", Some("a&b=c"), "", "", &[], bytes).await.unwrap_err();
+    assert_eq!(refused.code, "FORBIDDEN");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn downloads_leave_nothing_behind_when_they_stop() {
     let backend = Backend::start().await;
     let app = App::approved(&backend).await;
     let content = vec![7u8; 900_000];
     let files = ["a.bin", "b.bin"].map(|name| file(backend.dir.path(), name, &content)).to_vec();
-    let bundle = app.engine.upload_bundle("job", "", "", &[], files).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", None, "", "", &[], files).await.unwrap()["bundle"].clone();
     let url = |index: usize| bundle["files"][index]["downloadUrl"].as_str().unwrap().to_owned();
     let (first, second) = (url(0), url(1));
     let second_id: &'static str = bundle["files"][1]["id"].as_str().unwrap().to_owned().leak();
@@ -619,7 +716,7 @@ async fn downloads_leave_nothing_behind_when_they_stop() {
 
     let nowhere = save_as(backend.dir.path().join("gone/a.bin"));
     let failed = app.download(&items[..1], nowhere).await;
-    assert_eq!((&failed["savedCount"], &failed["location"]), (&json!(0), &Value::Null));
+    assert_eq!((&failed["savedCount"], &failed["failedCount"]), (&json!(0), &json!(1)));
     assert_eq!(failed["error"], "저장 위치에 접근할 수 없습니다");
 
     // The drive goes away in the middle: what is left there is cleared once it is back.
@@ -666,12 +763,12 @@ async fn drops_an_upload_that_changes_or_is_canceled() {
             }
         })),
     );
-    let error = app.engine.upload_bundle("shrinks", "", "", &[], vec![source]).await.unwrap_err();
+    let error = app.engine.upload_bundle("shrinks", None, "", "", &[], vec![source]).await.unwrap_err();
     assert_eq!(error.code, "INVALID_FILE");
 
     let source = file(backend.dir.path(), "영상.mp4", &vec![1u8; 30_000_000]);
     let engine = app.engine.clone();
-    let upload = tokio::spawn(async move { engine.upload_bundle("stop", "", "", &[], vec![source]).await });
+    let upload = tokio::spawn(async move { engine.upload_bundle("stop", None, "", "", &[], vec![source]).await });
     tokio::time::sleep(Duration::from_millis(20)).await;
     app.engine.cancel("stop");
     assert_eq!(upload.await.unwrap().unwrap_err().code, "UPLOAD_ABORTED");
@@ -851,11 +948,11 @@ async fn moves_to_another_port_but_never_sends_files_twice() {
     // The server keeps the upload, only its answer is lost.
     backend.fail("POST /api/v1/bundles", Fault::LoseAnswer);
     let source = file(backend.dir.path(), "a.txt", b"once");
-    assert!(app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", None, "", "", &[], vec![source]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 1);
     let empty = file(backend.dir.path(), "empty.txt", b"");
-    assert!(app.engine.upload_bundle("job", "", "", &[], vec![empty]).await.unwrap_err().is_network());
+    assert!(app.engine.upload_bundle("job", None, "", "", &[], vec![empty]).await.unwrap_err().is_network());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(backend.get("/api/v1/bundles").await["total"], 2);
 
@@ -941,7 +1038,7 @@ async fn a_silent_download_ends_soon_and_leaves_the_event_stream_alone() {
     let app = App::approved(&backend).await;
     app.until_connected().await;
     let source = file(backend.dir.path(), "a.bin", &vec![7u8; 900_000]);
-    let bundle = app.engine.upload_bundle("job", "", "", &[], vec![source]).await.unwrap()["bundle"].clone();
+    let bundle = app.engine.upload_bundle("job", None, "", "", &[], vec![source]).await.unwrap()["bundle"].clone();
     let url = bundle["files"][0]["downloadUrl"].as_str().unwrap();
 
     backend.fail("/download", Fault::Stall);
@@ -1038,4 +1135,209 @@ async fn recovers_from_a_silent_event_stream_and_catches_up() {
     .await;
     assert_eq!(app.saved(), [("silent.txt".to_owned(), b"recovered".to_vec())]);
     assert!(app.is_online());
+}
+
+/// A connection to the media proxy that stays open between requests, like the one of a player.
+struct Player {
+    stream: BufReader<TcpStream>,
+    /// `/m/<token>`.
+    prefix: String,
+}
+
+struct Answer {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Player {
+    async fn connect(base: &str) -> Self {
+        let (address, token) = base.strip_prefix("http://").unwrap().split_once("/m/").unwrap();
+        assert!(address.starts_with("127.0.0.1:"));
+        assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+        let stream = BufReader::new(TcpStream::connect(address).await.unwrap());
+        Self { stream, prefix: format!("/m/{token}") }
+    }
+
+    async fn ask(&mut self, method: &str, address: &str, extra: &str) -> Answer {
+        let request = format!("{method} {address} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n");
+        self.stream.write_all(request.as_bytes()).await.unwrap();
+        self.answer(method).await
+    }
+
+    async fn answer(&mut self, method: &str) -> Answer {
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert!(self.stream.read_line(&mut line).await.unwrap() > 0, "closed inside of a head");
+            match line.trim_end() {
+                "" => break,
+                line => lines.push(line.to_owned()),
+            }
+        }
+        let status = lines[0].split(' ').nth(1).unwrap().parse().unwrap();
+        let headers: BTreeMap<_, _> = lines[1..]
+            .iter()
+            .filter_map(|line| line.split_once(": "))
+            .map(|(name, value)| (name.to_lowercase(), value.to_owned()))
+            .collect();
+        let length = headers.get("content-length").map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; if method == "HEAD" { 0 } else { length }];
+        self.stream.read_exact(&mut body).await.unwrap();
+        Answer { status, headers, body }
+    }
+
+    async fn get(&mut self, path: &str, range: &str) -> Answer {
+        let address = format!("{}{path}", self.prefix);
+        self.ask("GET", &address, &format!("Range: {range}\r\n")).await
+    }
+
+    async fn is_closed(mut self) -> bool {
+        self.stream.read_u8().await.is_err()
+    }
+}
+
+#[track_caller]
+fn assert_piece(answer: &Answer, content: &[u8], first: usize, last: usize) {
+    assert_eq!(answer.status, 206);
+    assert_eq!(answer.headers["content-type"], "video/mp4");
+    assert_eq!(answer.headers["accept-ranges"], "bytes");
+    assert_eq!(answer.headers["content-range"], format!("bytes {first}-{last}/{}", content.len()));
+    assert!(answer.body == content[first..=last]);
+}
+
+/// Uploads a file that the server takes for a video and returns its address there.
+async fn upload_video(app: &App, backend: &Backend, content: &[u8]) -> (String, UploadFile) {
+    let video =
+        UploadFile { mime_type: "video/mp4".into(), ..file(backend.dir.path(), "영상.mp4", content) };
+    let sent = app.engine.upload_bundle("job", None, "", "", &[], vec![video.clone()]).await.unwrap();
+    (sent["bundle"]["files"][0]["videoStreamUrl"].as_str().unwrap().to_owned(), video)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_videos_over_the_local_proxy() {
+    let chunk = MEDIA_CHUNK_BYTES as usize;
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    let content: Vec<u8> = (0..chunk * 2 + 1000).map(|i| (i % 251) as u8).collect();
+    let (stream, video) = upload_video(&app, &backend, &content).await;
+    let picture = UploadFile { mime_type: "image/png".into(), ..video.clone() };
+    let local = Box::new(move |id: &str| match id {
+        "7" => Some(video.clone()),
+        "8" => Some(picture.clone()),
+        _ => None,
+    });
+    let base = start_media_proxy(app.engine.clone(), local).await.unwrap();
+    let mut player = Player::connect(&base).await;
+    let address = format!("{}{stream}", player.prefix);
+
+    let head = player.ask("HEAD", &address, "").await;
+    assert_eq!((head.status, &head.headers["content-length"]), (200, &content.len().to_string()));
+    assert_eq!(head.headers["accept-ranges"], "bytes");
+    assert_eq!(head.headers["content-type"], "video/mp4");
+    assert_eq!(head.headers["cache-control"], "no-store");
+    assert_eq!(player.get(&stream, "bytes=0-1").await.headers["cache-control"], "no-store");
+    for _ in 0..50 {
+        assert_piece(&player.get(&stream, "bytes=0-1").await, &content, 0, 1);
+    }
+    assert_piece(&player.get(&stream, "bytes=0-").await, &content, 0, chunk - 1);
+    let edge = format!("bytes={}-{}", chunk - 2, chunk + 1);
+    assert_piece(&player.get(&stream, &edge).await, &content, chunk - 2, chunk + 1);
+    assert_piece(&player.get(&stream, "bytes=-5").await, &content, content.len() - 5, content.len() - 1);
+    let beyond = player.get(&stream, &format!("bytes={}-", content.len())).await;
+    assert_eq!((beyond.status, beyond.body.len()), (416, 0));
+    assert_eq!(beyond.headers["content-range"], format!("bytes */{}", content.len()));
+    // Each of the three blocks came from the server once.
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+    // `ariel://` shares them.
+    let shared = app.engine.media(&stream, Some("bytes=9-10")).await.unwrap();
+    assert_eq!((shared.status, shared.bytes), (206, content[9..=10].to_vec()));
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+
+    let preflight = player.ask("OPTIONS", &address, "").await;
+    assert_eq!((preflight.status, preflight.body.len()), (204, 0));
+    assert_eq!(preflight.headers["access-control-allow-origin"], "*");
+    assert_eq!(preflight.headers["access-control-allow-headers"], "Range");
+    assert_eq!(player.ask("DELETE", &address, "").await.status, 405);
+
+    assert_piece(&player.get("/local/7", "bytes=100-199").await, &content, 100, 199);
+    let head = player.ask("HEAD", &format!("{}/local/7", player.prefix), "").await;
+    assert_eq!((head.status, &head.headers["content-length"]), (200, &content.len().to_string()));
+    let prefix = player.prefix.clone();
+    let wrong = format!("/m/{}{stream}", "0".repeat(64));
+    let refused = [
+        wrong,
+        format!("/m{stream}"),
+        format!("{}{stream}", &prefix[..prefix.len() - 1]),
+        stream.clone(),
+        "/".into(),
+        prefix.clone(),
+        format!("{prefix}/local/../7"),
+        format!("{prefix}/api/v1/devices/me"),
+        format!("{prefix}/api/v1/files/../devices/me"),
+        format!("{prefix}{stream}?x=1"),
+        format!("{prefix}{stream}/.."),
+    ];
+    // A file that was not picked, and one that is no video.
+    for id in ["9", "8"] {
+        assert_eq!(player.get(&format!("/local/{id}"), "bytes=0-1").await.status, 404, "{id}");
+        assert_eq!(player.ask("HEAD", &format!("{prefix}/local/{id}"), "").await.status, 404, "{id}");
+    }
+    for address in refused {
+        for method in ["GET", "HEAD", "OPTIONS", "POST"] {
+            assert_eq!(player.ask(method, &address, "").await.status, 404, "{method} {address}");
+        }
+    }
+
+    // Two requests at once are answered in their order.
+    let both = format!("GET {address} HTTP/1.1\r\nRange: bytes=1-1\r\n\r\nHEAD {address} HTTP/1.1\r\n\r\n");
+    player.stream.write_all(both.as_bytes()).await.unwrap();
+    assert_piece(&player.answer("GET").await, &content, 1, 1);
+    assert_eq!(player.answer("HEAD").await.status, 200);
+    let last = player.ask("GET", &address, "Range: bytes=2-3\r\nConnection: close\r\n").await;
+    assert_piece(&last, &content, 2, 3);
+    assert_eq!(last.headers["connection"], "close");
+    assert!(player.is_closed().await);
+
+    let mut player = Player::connect(&base).await;
+    let long = player.ask("GET", &address, &format!("X: {}\r\n", "x".repeat(20_000))).await;
+    assert_eq!(long.status, 431);
+    assert!(player.is_closed().await);
+    let mut player = Player::connect(&base).await;
+    player.stream.write_all(b"hello\r\n\r\n").await.unwrap();
+    assert_eq!(player.answer("GET").await.status, 400);
+
+    // A player that hangs up in the middle of a piece leaves the others alone.
+    for _ in 0..5 {
+        let mut player = Player::connect(&base).await;
+        let request = format!("GET {address} HTTP/1.1\r\n\r\n");
+        player.stream.write_all(request.as_bytes()).await.unwrap();
+        player.stream.read_u8().await.unwrap();
+    }
+    let mut player = Player::connect(&base).await;
+    assert_piece(&player.get(&stream, "bytes=0-3").await, &content, 0, 3);
+    assert_eq!(backend.requests("/video/stream").len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cached_videos_do_not_hide_the_state_of_the_connection() {
+    let backend = Backend::start().await;
+    let app = App::approved(&backend).await;
+    app.until_connected().await;
+    let (stream, _) = upload_video(&app, &backend, b"0123456789").await;
+    let media = |range: &'static str| app.engine.media(&stream, Some(range));
+    assert_eq!(media("bytes=0-1").await.unwrap().bytes, b"01");
+
+    backend.go_dark();
+    assert!(app.engine.request("GET", "/api/v1/bundles", None).await.is_err());
+    assert!(!app.is_online());
+    // Nothing was asked of the server, so this says nothing about it.
+    assert_eq!(media("bytes=2-3").await.unwrap().bytes, b"23");
+    assert!(!app.is_online());
+
+    backend.recover();
+    app.until("the connection", App::is_online).await;
+    backend.admin("revoke").await;
+    app.until("the revocation", |app| app.status() == "REVOKED").await;
+    assert_eq!(media("bytes=2-3").await.unwrap_err().status, 403);
 }

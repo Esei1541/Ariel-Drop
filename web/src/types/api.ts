@@ -1,5 +1,8 @@
 export type DeviceStatus = 'PENDING' | 'APPROVED' | 'REVOKED';
 
+/** How the document viewer shows a file. The server makes a PDF of `office` files, Hangul among them. */
+export type DocumentKind = 'pdf' | 'office' | 'markdown' | 'text';
+
 export interface FileDto {
   id: string;
   bundleId: string;
@@ -15,6 +18,40 @@ export interface FileDto {
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl?: string | null;
+  /** Only videos have these three. Servers without video preview leave them out. */
+  durationSec?: number | null;
+  videoManifestUrl?: string | null;
+  videoStreamUrl?: string | null;
+  /** Only documents have these two. Servers without document preview leave them out. */
+  documentKind?: DocumentKind | null;
+  documentUrl?: string | null;
+}
+
+export type VideoQualityId = 'original' | '1080p' | '720p' | '480p' | '360p';
+
+export type VideoQualityStatus = 'ready' | 'encoding' | 'pending';
+
+export interface VideoQualityOption {
+  id: VideoQualityId;
+  label: string;
+  height: number | null;
+  bitrateKbps: number | null;
+  mode: 'direct' | 'hls';
+  status: VideoQualityStatus;
+  url: string;
+}
+
+export interface VideoManifestDto {
+  fileId: string;
+  durationSec: number | null;
+  width: number | null;
+  height: number | null;
+  hasAudio: boolean | null;
+  /** Whether the original is in a format browsers usually play. */
+  canStreamOriginal: boolean;
+  transcodingAvailable: boolean;
+  sourceQualityLabel: string | null;
+  qualities: VideoQualityOption[];
 }
 
 export interface BundleDto {
@@ -42,6 +79,8 @@ export interface TagCountDto {
 }
 
 export interface StorageStats {
+  id: string;
+  name: string;
   usedBytes: number;
   maxBytes: number;
   availableBytes: number;
@@ -49,6 +88,40 @@ export interface StorageStats {
   fileCount: number;
   bookmarkedBytes: number;
   bookmarkedBundleCount: number;
+}
+
+export interface StorageDto extends StorageStats {
+  /** Bundles this browser or device has not seen on its download screen yet. */
+  unseenCount: number;
+  /** Largest capacity this storage can be given, at least its present one. */
+  limitBytes: number;
+}
+
+/** Disk of the server. */
+export interface ServerCapacityDto {
+  totalBytes: number;
+  freeBytes: number;
+  /** Used by anything but the stored bundles. */
+  otherBytes: number;
+  /** Capacity left for one more storage. */
+  assignableBytes: number;
+}
+
+export interface StorageListResponse {
+  /** Oldest first, and never empty. */
+  items: StorageDto[];
+  server: ServerCapacityDto;
+}
+
+/** What an automatic cleanup deletes. */
+export interface EvictionSummary {
+  bundleCount: number;
+  totalBytes: number;
+}
+
+export interface UpdateStorageResponse {
+  storage: StorageDto;
+  evictedBundleIds: string[];
 }
 
 export interface PublicDeviceDto {
@@ -93,6 +166,13 @@ export interface DirectTransferFileDto {
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl?: string | null;
+  /** Only videos have these three. Servers without video preview leave them out. */
+  durationSec?: number | null;
+  videoManifestUrl?: string | null;
+  videoStreamUrl?: string | null;
+  /** Only documents have these two. Servers without document preview leave them out. */
+  documentKind?: DocumentKind | null;
+  documentUrl?: string | null;
 }
 
 export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';
@@ -110,7 +190,16 @@ export interface DirectTransferDto {
   fileCount: number;
   createdAt: number;
   expiresAt: number;
+  completedAt?: number | null;
   files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferInboxResponse {
+  /** Newest first. */
+  pending: DirectTransferDto[];
+  /** Answered or expired ones, last completed first. Their files are gone from the server. */
+  history: DirectTransferDto[];
+  historyLimit: number;
 }
 
 export interface DirectTransferStorageStats {
@@ -139,6 +228,8 @@ export interface UploadBundleResponse {
   evictedBundleIds: string[];
   storage: StorageStats;
 }
+
+export type UpdateBundleResponse = UploadBundleResponse;
 
 export interface TagListResponse {
   tags: TagCountDto[];

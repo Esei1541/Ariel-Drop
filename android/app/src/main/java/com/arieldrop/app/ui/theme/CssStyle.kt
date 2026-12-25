@@ -24,7 +24,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -120,6 +122,18 @@ fun Modifier.cssLineBox(size: Float, lineHeight: Float): Modifier = layout { mea
     }
 }
 
+/**
+ * CSS `text-box: trim-both cap alphabetic` around an [ArielText]: the box reaches from the top of the
+ * capitals to the baseline, so that centering it centers what is visible.
+ */
+fun Modifier.cssCapBox(size: Float): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+    val height = (size * 0.707f).sp.roundToPx()
+    layout(placeable.width, height) {
+        placeable.place(0, height - placeable[FirstBaseline])
+    }
+}
+
 @Composable
 fun ArielText(
     text: String,
@@ -135,10 +149,12 @@ fun ArielText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     softWrap: Boolean = maxLines > 1,
+    decoration: TextDecoration? = null,
 ) {
     Text(
         text = text,
         modifier = modifier.cssLineBox(size, lineHeight),
+        textDecoration = decoration,
         maxLines = maxLines,
         overflow = overflow,
         softWrap = softWrap,

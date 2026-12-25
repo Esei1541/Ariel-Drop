@@ -8,12 +8,16 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferTargetDto
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.ServerCapacityDto
+import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
-import java.text.Normalizer
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
+import java.util.Locale
 
 enum class ScreenRoute {
     LOBBY,
@@ -21,8 +25,10 @@ enum class ScreenRoute {
     SETTINGS,
     UPLOAD,
     DOWNLOAD,
+    BUNDLE_EDIT,
     DIRECT_TRANSFER,
     DIRECT_RECEIVE,
+    INBOX,
 }
 
 enum class DirectTransferPhase {
@@ -37,7 +43,20 @@ data class SettingsUiState(
     val saveFolderLabel: String? = null,
     val isSyncingDirectReceive: Boolean = false,
     val errorMessage: String? = null,
-)
+    val wifiStreamQuality: StreamQualityPreference = VideoNetworkType.WIFI.defaultQuality,
+    val cellularStreamQuality: StreamQualityPreference = VideoNetworkType.CELLULAR.defaultQuality,
+) {
+    fun streamQuality(network: VideoNetworkType): StreamQualityPreference = when (network) {
+        VideoNetworkType.WIFI -> wifiStreamQuality
+        VideoNetworkType.CELLULAR -> cellularStreamQuality
+    }
+
+    fun withStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference): SettingsUiState =
+        when (network) {
+            VideoNetworkType.WIFI -> copy(wifiStreamQuality = quality)
+            VideoNetworkType.CELLULAR -> copy(cellularStreamQuality = quality)
+        }
+}
 
 data class DirectTransferUiState(
     val step: Int = 1,
@@ -64,6 +83,105 @@ data class DirectReceiveUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
+
+data class DirectInboxUiState(
+    val pending: List<DirectTransferDto> = emptyList(),
+    val history: List<DirectTransferDto> = emptyList(),
+    val expandedHistoryIds: Set<String> = emptySet(),
+    val effectiveSaveLocationLabel: String = "Download/ArielDrop",
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val activeTransferId: String? = null,
+    val isAccepting: Boolean = false,
+    val isRejecting: Boolean = false,
+    val progress: TransferProgress? = null,
+    val cardErrors: Map<String, String> = emptyMap(),
+    val errorMessage: String? = null,
+)
+
+/** Name and capacity typed on the settings screen. Without [original] they are for a new storage. */
+data class StorageFormUiState(
+    val original: StorageDto? = null,
+    val name: String = "",
+    /** Capacity in GB as typed. */
+    val capacity: String = "",
+    val errorMessage: String? = null,
+) {
+    /** An untouched capacity is not saved, so it may be one that cannot be typed. */
+    val isCapacityChanged: Boolean
+        get() = original == null || capacity != capacityInGb(original.maxBytes)
+
+    /** Null while nothing usable is typed. */
+    val capacityBytes: Long?
+        get() = capacity.toLongOrNull()?.takeIf { it > 0L }?.let { it * BYTES_PER_GB }
+}
+
+/** Question asked before something on the settings screen deletes bundles. */
+sealed interface StorageAlert {
+    val storageId: String
+
+    data class Shrink(
+        override val storageId: String,
+        val capacity: String,
+        val eviction: EvictionDto,
+    ) : StorageAlert
+
+    data class Delete(override val storageId: String) : StorageAlert
+}
+
+data class StorageSettingsUiState(
+    val form: StorageFormUiState? = null,
+    val alert: StorageAlert? = null,
+    /** A change is on its way to the server. */
+    val isBusy: Boolean = false,
+)
+
+/** Everything typed and picked on the edit screen. The upload screen keeps its own values. */
+data class BundleEditUiState(
+    val bundleId: String = "",
+    /** Storage the bundle lies in. */
+    val sourceStorageId: String? = null,
+    /** Storage the bundle lies in once it is saved. */
+    val storageId: String? = null,
+    val originalTotalBytes: Long = 0L,
+    val originalBookmarked: Boolean = false,
+    val existingFiles: List<FileDto> = emptyList(),
+    val markedForDeleteIds: Set<String> = emptySet(),
+    val newFiles: List<UploadFileDraft> = emptyList(),
+    val titleInput: String = "",
+    val memoInput: String = "",
+    val tags: List<String> = emptyList(),
+    val tagInput: String = "",
+    val tagError: String? = null,
+    val isSaving: Boolean = false,
+    val saveProgress: TransferProgress? = null,
+    /** Bundles that saving deletes, while that has to be confirmed. */
+    val eviction: EvictionDto? = null,
+    val errorMessage: String? = null,
+) {
+    /** Stored files that stay in the bundle. */
+    val activeExistingFiles: List<FileDto>
+        get() = existingFiles.filterNot { it.id in markedForDeleteIds }
+
+    val activeFileCount: Int
+        get() = activeExistingFiles.size + newFiles.size
+
+    val removedCount: Int
+        get() = existingFiles.count { it.id in markedForDeleteIds }
+
+    val keptExistingBytes: Long
+        get() = activeExistingFiles.sumOf { it.size }
+
+    /** Sum of the new files whose size is known. */
+    val newFilesKnownBytes: Long
+        get() = newFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
+
+    val finalKnownBytes: Long
+        get() = keptExistingBytes + newFilesKnownBytes
+
+    val isMoving: Boolean
+        get() = storageId != sourceStorageId
+}
 
 data class ActiveDownload(
     val token: Long,
@@ -108,9 +226,19 @@ data class ArielUiState(
     val isRegistering: Boolean = false,
     val isRenamingDevice: Boolean = false,
     val isRefreshing: Boolean = false,
-    val storage: StorageStatsDto? = null,
+    /** Every storage in the order they were made. */
+    val storages: List<StorageDto> = emptyList(),
+    val serverCapacity: ServerCapacityDto? = null,
+    /** Picked on the lobby and kept on the device. */
+    val selectedStorageId: String? = null,
+    /** Picked on the upload or the download screen, until the way back to the lobby. */
+    val viewStorageId: String? = null,
+    /** Storage a running upload goes to. */
+    val uploadStorageId: String? = null,
+    val storagePickerOpen: Boolean = false,
+    val storageSettings: StorageSettingsUiState = StorageSettingsUiState(),
+    /** Bundles of [storage]. */
     val bundles: List<BundleDto> = emptyList(),
-    val bundleTotal: Int = 0,
     val isLoadingData: Boolean = false,
     val uploadFiles: List<UploadFileDraft> = emptyList(),
     val pendingSharedFiles: List<UploadFileDraft> = emptyList(),
@@ -121,9 +249,19 @@ data class ArielUiState(
     val uploadTagError: String? = null,
     val isUploading: Boolean = false,
     val uploadProgress: TransferProgress? = null,
-    val confirmingFifoUpload: Boolean = false,
+    /** Bundles that the upload deletes, while that has to be confirmed. */
+    val uploadEviction: EvictionDto? = null,
     val activeDownload: ActiveDownload? = null,
+    /** The query of every category except the tags, which use the values below. */
     val searchQuery: String = "",
+    val searchTags: List<String> = emptyList(),
+    /** Text before, between and after the pills, so always one more than [searchTags]. */
+    val searchSlots: List<String> = listOf(""),
+    val searchActiveSlot: Int = 0,
+    /** Where the cursor goes in the active slot when [searchFocusTick] changes. */
+    val searchCaretOffset: Int = 0,
+    /** Grows only when the tag editor has to take the focus, which also opens the keyboard. */
+    val searchFocusTick: Int = 0,
     val searchCategory: BundleSearchCategory = BundleSearchCategory.ALL,
     val searchDropdownOpen: Boolean = false,
     val searchSuggestOpen: Boolean = false,
@@ -138,11 +276,81 @@ data class ArielUiState(
     val settings: SettingsUiState = SettingsUiState(),
     val directTransfer: DirectTransferUiState = DirectTransferUiState(),
     val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
+    val directInbox: DirectInboxUiState = DirectInboxUiState(),
     val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
+    val bundleEdit: BundleEditUiState = BundleEditUiState(),
 ) {
     /** True until a build without a default server address has registered with one. */
     val needsServerAddress: Boolean
         get() = !hasDefaultServerUrl && deviceStatus == DeviceStatus.UNREGISTERED
+
+    /** The storage every screen shows. Null until the storages are loaded. */
+    val storage: StorageDto?
+        get() = findStorage(viewStorageId) ?: findStorage(selectedStorageId) ?: storages.firstOrNull()
+
+    val hasSeveralStorages: Boolean
+        get() = storages.size > 1
+
+    /** The storage an upload is measured against. */
+    val uploadStorage: StorageDto?
+        get() = if (isUploading) findStorage(uploadStorageId) else storage
+
+    /** The storage the edited bundle is measured against. */
+    val editStorage: StorageDto?
+        get() = findStorage(bundleEdit.storageId)
+
+    /** The storage named on the current screen. */
+    val pickedStorage: StorageDto?
+        get() = when (route) {
+            ScreenRoute.UPLOAD -> uploadStorage
+            ScreenRoute.BUNDLE_EDIT -> editStorage
+            else -> storage
+        }
+
+    val canPickStorage: Boolean
+        get() = hasSeveralStorages && deviceStatus == DeviceStatus.APPROVED && when (route) {
+            ScreenRoute.LOBBY -> true
+            ScreenRoute.UPLOAD -> !isUploading
+            ScreenRoute.DOWNLOAD -> !isDeleteMode && !isDeleting
+            ScreenRoute.BUNDLE_EDIT -> !bundleEdit.isSaving
+            else -> false
+        }
+
+    /** Bundles of [storage] this device has not seen yet. */
+    val unseenBundleCount: Int
+        get() = if (deviceStatus == DeviceStatus.APPROVED) storage?.unseenCount ?: 0 else 0
+
+    fun findStorage(id: String?): StorageDto? = storages.find { it.id == id }
+
+    /** Largest capacity the open form can save. */
+    val storageFormLimitBytes: Long
+        get() {
+            val original = storageSettings.form?.original ?: return serverCapacity?.assignableBytes ?: 0L
+            return (findStorage(original.id) ?: original).limitBytes
+        }
+
+    val storageFormExceedsLimit: Boolean
+        get() = storageSettings.form.let { form ->
+            form != null && form.isCapacityChanged && (form.capacityBytes ?: 0L) > storageFormLimitBytes
+        }
+
+    /** Bookmarked bytes that do not fit into the typed capacity. Null when they do. */
+    val storageFormBookmarkedBytes: Long?
+        get() {
+            val form = storageSettings.form ?: return null
+            val capacity = form.capacityBytes?.takeIf { form.isCapacityChanged } ?: return null
+            return findStorage(form.original?.id)?.bookmarkedBytes?.takeIf { it > capacity }
+        }
+
+    val canSaveStorageForm: Boolean
+        get() {
+            val form = storageSettings.form ?: return false
+            return !storageSettings.isBusy &&
+                form.name.isNotBlank() &&
+                (!form.isCapacityChanged || form.capacityBytes != null) &&
+                !storageFormExceedsLimit &&
+                storageFormBookmarkedBytes == null
+        }
 
     /** Sum of the picked files whose size is known. */
     val selectedUploadBytes: Long
@@ -150,63 +358,116 @@ data class ArielUiState(
 
     /** Bookmarked bundles are never deleted automatically, so nothing can be uploaded beside them any more. */
     val isBookmarkStorageFull: Boolean
-        get() = storage != null && storage.maxBytes > 0L && storage.bookmarkedBytes >= storage.maxBytes
+        get() = uploadStorage.let { it != null && it.maxBytes > 0L && it.bookmarkedBytes >= it.maxBytes }
 
     /** The picked files would fit into an empty storage, but not beside the bookmarked bundles. */
     val isBlockedByBookmarkCapacity: Boolean
-        get() = !isBookmarkStorageFull &&
-            storage != null &&
-            storage.maxBytes > 0L &&
-            selectedUploadBytes > 0L &&
-            selectedUploadBytes <= storage.maxBytes &&
-            storage.bookmarkedBytes + selectedUploadBytes > storage.maxBytes
+        get() = !isBookmarkStorageFull && uploadStorage.let {
+            it != null &&
+                it.maxBytes > 0L &&
+                selectedUploadBytes in 1L..it.maxBytes &&
+                it.bookmarkedBytes + selectedUploadBytes > it.maxBytes
+        }
 
     /** Nothing can be uploaded for one of the two reasons above. */
     val isBlockedByBookmarks: Boolean
         get() = isBookmarkStorageFull || isBlockedByBookmarkCapacity
 
-    /** The number on the download badge: every stored bundle, whatever is filtered. */
-    val totalBundleCount: Int
-        get() = storage?.bundleCount ?: bundles.size
+    val uploadExceedsMaxStorage: Boolean
+        get() = !isBookmarkStorageFull &&
+            uploadStorage.let { it != null && it.maxBytes > 0L && selectedUploadBytes > it.maxBytes }
+
+    /** The upload makes the server delete the oldest bundles without a bookmark. */
+    val uploadNeedsEviction: Boolean
+        get() = uploadStorage.let {
+            it != null && it.maxBytes > 0L && it.usedBytes + selectedUploadBytes > it.maxBytes
+        }
+
+    /** What the edited bundle takes of [editStorage] already, which its new size replaces. */
+    private val replacedEditBytes: Long
+        get() = if (bundleEdit.isMoving) 0L else bundleEdit.originalTotalBytes
+
+    /** Bookmarked bytes of the other bundles in [editStorage]. */
+    val bookmarkedBytesBesideEdit: Long
+        get() = (editStorage?.bookmarkedBytes ?: 0L) - (if (bundleEdit.originalBookmarked) replacedEditBytes else 0L)
+
+    /** The other bookmarked bundles alone fill the storage. */
+    val isEditBookmarkStorageFull: Boolean
+        get() = editStorage.let { it != null && it.maxBytes > 0L && bookmarkedBytesBesideEdit >= it.maxBytes }
+
+    /** The edited bundle would fit into an empty storage, but not beside the other bookmarked bundles. */
+    val isEditBlockedByBookmarkCapacity: Boolean
+        get() = !isEditBookmarkStorageFull && editStorage.let {
+            it != null &&
+                it.maxBytes > 0L &&
+                bundleEdit.finalKnownBytes in 1L..it.maxBytes &&
+                bookmarkedBytesBesideEdit + bundleEdit.finalKnownBytes > it.maxBytes
+        }
+
+    /** The edit cannot be saved for one of the two reasons above. */
+    val isEditBlockedByBookmarks: Boolean
+        get() = isEditBookmarkStorageFull || isEditBlockedByBookmarkCapacity
+
+    val editExceedsMaxStorage: Boolean
+        get() = !isEditBookmarkStorageFull &&
+            editStorage.let { it != null && it.maxBytes > 0L && bundleEdit.finalKnownBytes > it.maxBytes }
+
+    /** Saving makes the server delete the oldest bundles without a bookmark. */
+    val editNeedsEviction: Boolean
+        get() = editStorage.let {
+            it != null &&
+                it.maxBytes > 0L &&
+                it.usedBytes - replacedEditBytes + bundleEdit.finalKnownBytes > it.maxBytes
+        }
+
+    val canSaveBundleEdit: Boolean
+        get() = !bundleEdit.isSaving &&
+            bundleEdit.activeFileCount > 0 &&
+            !editExceedsMaxStorage &&
+            !isEditBlockedByBookmarks
+
+    /** Something is typed or picked that the clear button can remove. */
+    val hasSearchInput: Boolean
+        get() = if (searchCategory == BundleSearchCategory.TAG) {
+            searchTags.isNotEmpty() || searchSlots.any { it.isNotEmpty() }
+        } else {
+            searchQuery.isNotEmpty()
+        }
 
     /** Bundles that the bookmark filter and the search leave in the list. */
     fun visibleBundles(): List<BundleDto> {
         val pool = filterableBundles()
-        val query = searchText()
+        if (searchCategory == BundleSearchCategory.TAG) {
+            val tokens = searchTagTokens()
+            return pool.filter { bundle -> tokens.all { token -> bundle.tags.any { foldedContains(it, token) } } }
+        }
+        val query = foldSearchText(searchQuery.trim())
         if (query.isEmpty()) return pool
-        val tagQuery = tagText(query)
+        // Tags are stored without the leading `#`. A query of nothing but `#` is looked up as it is.
+        val tagQuery = query.trimStart('#').trimStart().ifEmpty { query }
 
         fun BundleDto.titleMatches() = foldedContains(title, query)
         fun BundleDto.fileMatches() = files.any { foldedContains(it.originalName, query) }
-        fun BundleDto.tagMatches() = tags.any { foldedContains(it, tagQuery) }
         return pool.filter { bundle ->
             when (searchCategory) {
                 BundleSearchCategory.TITLE -> bundle.titleMatches()
                 BundleSearchCategory.FILE -> bundle.fileMatches()
-                BundleSearchCategory.TAG -> bundle.tagMatches()
-                BundleSearchCategory.ALL ->
+                else ->
                     bundle.titleMatches() ||
                         foldedContains(bundle.memo, query) ||
                         bundle.fileMatches() ||
-                        bundle.tagMatches()
+                        bundle.tags.any { foldedContains(it, tagQuery) }
             }
         }
     }
 
-    /**
-     * Tags that contain the typed text, the most used first. A lone `#` keeps all of them. Spellings that
-     * differ only in case count as one tag, shown the way that sorts first, like the server does.
-     */
-    fun tagSuggestions(): List<TagSuggestion> {
-        val typed = searchText().trimStart('#').trim()
-        return filterableBundles()
-            .flatMap { bundle -> bundle.tags.distinctBy { foldSearchText(it) } }
-            .groupBy { foldSearchText(it) }
-            .filterKeys { typed in it }
-            .entries
-            .sortedWith(compareByDescending<Map.Entry<String, List<String>>> { it.value.size }.thenBy { it.key })
-            .map { (_, spellings) -> TagSuggestion(spellings.min(), spellings.size) }
-    }
+    /** Tags for the slot with the cursor, without the ones already picked. A lone `#` keeps all of them. */
+    fun tagSuggestions(): List<TagSuggestion> =
+        countTags(filterableBundles(), searchSlots.getOrElse(searchActiveSlot) { "" }, excluded = searchTags)
+
+    /** Tags of the shown storage for the upload and the edit screen, once something is typed. */
+    fun allTagSuggestions(typed: String, excluded: List<String>): List<TagSuggestion> =
+        if (normalizeTag(typed).isEmpty()) emptyList() else countTags(bundles, typed, excluded)
 
     fun allVisibleSelected(): Boolean =
         visibleBundles().let { visible -> visible.isNotEmpty() && visible.all { it.id in selectedBundleIds } }
@@ -223,14 +484,21 @@ data class ArielUiState(
     private fun filterableBundles(): List<BundleDto> =
         if (bookmarkOnly) bundles.filter { it.bookmarked } else bundles
 
-    private fun searchText(): String = foldSearchText(searchQuery.trim())
-
-    /** Tags are stored without the leading `#`. A query of nothing but `#` is looked up as it is. */
-    private fun tagText(query: String): String = query.trimStart('#').trimStart().ifEmpty { query }
+    /** Every pill and typed word has to match. When nothing but `#` is typed, it is looked up as it is. */
+    private fun searchTagTokens(): List<String> {
+        val text = foldSearchText((searchTags + searchSlots).joinToString(" ")).trim()
+        if (text.isEmpty()) return emptyList()
+        return text.split(SearchWhitespace).map { it.trimStart('#') }.filter { it.isNotEmpty() }.ifEmpty { listOf(text) }
+    }
 }
 
-/** Ignores case and joins the split letters that macOS uses in file names, like the server does. */
-private fun foldSearchText(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase()
+const val BYTES_PER_GB = 1024L * 1024L * 1024L
+
+/** Capacity for the settings form: whole GB, or one decimal for a capacity that was not typed there. */
+fun capacityInGb(bytes: Long): String = when {
+    bytes % BYTES_PER_GB == 0L -> (bytes / BYTES_PER_GB).toString()
+    else -> String.format(Locale.US, "%.1f", bytes / BYTES_PER_GB.toDouble()).removeSuffix(".0")
+}
 
 private fun foldedContains(text: String?, foldedQuery: String): Boolean =
     text != null && foldedQuery in foldSearchText(text)
@@ -260,10 +528,11 @@ sealed interface ArielIntent {
     data class MemoChanged(val value: String) : ArielIntent
     data class UploadTagInputChanged(val value: String) : ArielIntent
     data object AddUploadTag : ArielIntent
+    data class PickUploadTagSuggestion(val tag: String) : ArielIntent
     data class RemoveUploadTag(val tag: String) : ArielIntent
     data object SubmitUpload : ArielIntent
-    data object CancelFifoUpload : ArielIntent
-    data object ConfirmFifoUpload : ArielIntent
+    data object CancelUploadEviction : ArielIntent
+    data object ConfirmUploadEviction : ArielIntent
     data object CancelUpload : ArielIntent
 
     data class DownloadZip(val bundle: BundleDto) : ArielIntent
@@ -279,6 +548,21 @@ sealed interface ArielIntent {
     data class SetSearchDropdownOpen(val open: Boolean) : ArielIntent
     data class SetSearchSuggestOpen(val open: Boolean) : ArielIntent
     data class PickTagSuggestion(val tag: String) : ArielIntent
+
+    /** Text typed in a slot of the tag search. While [composing] a separator does not end a tag yet. */
+    data class SearchSlotChanged(
+        val slot: Int,
+        val text: String,
+        val caret: Int = text.length,
+        val composing: Boolean = false,
+    ) : ArielIntent
+    data class SearchSlotFocused(val slot: Int) : ArielIntent
+    data class MoveSearchCaret(val slot: Int, val offset: Int) : ArielIntent
+    data object CommitSearchSlot : ArielIntent
+
+    /** Without [focus] the removal leaves the keyboard closed. */
+    data class RemoveSearchTag(val tag: String, val focus: Boolean) : ArielIntent
+    data class ClickBundleTag(val tag: String) : ArielIntent
     data object ClearSearchQuery : ArielIntent
     data object ResetSearch : ArielIntent
     data object ToggleBookmarkFilter : ArielIntent
@@ -291,6 +575,39 @@ sealed interface ArielIntent {
     data object ToggleSelectAllVisible : ArielIntent
     data object ConfirmBatchDelete : ArielIntent
 
+    data class OpenBundleEdit(val bundle: BundleDto) : ArielIntent
+    data object CancelBundleEdit : ArielIntent
+    data class EditTitleChanged(val value: String) : ArielIntent
+    data class EditMemoChanged(val value: String) : ArielIntent
+    data class EditTagInputChanged(val value: String) : ArielIntent
+    data object CommitEditTagInput : ArielIntent
+    data class PickEditTagSuggestion(val tag: String) : ArielIntent
+    data class RemoveEditTag(val tag: String) : ArielIntent
+    data class ToggleExistingFileDelete(val fileId: String) : ArielIntent
+    data class RemoveNewEditFile(val uriString: String) : ArielIntent
+    data object ClearEditFiles : ArielIntent
+    data object RestoreAllEditFiles : ArielIntent
+    data object RequestSaveBundleEdit : ArielIntent
+    data object CancelBundleEditEviction : ArielIntent
+    data object ConfirmBundleEditEviction : ArielIntent
+    data object CancelActiveBundleEditSave : ArielIntent
+
+    data object OpenStoragePicker : ArielIntent
+    data object CloseStoragePicker : ArielIntent
+
+    /** On the lobby the pick lasts, on the edit screen it moves the bundle, elsewhere it only changes the view. */
+    data class PickStorage(val storageId: String) : ArielIntent
+
+    /** Without [storageId] the form is for a new storage. */
+    data class OpenStorageForm(val storageId: String?) : ArielIntent
+    data object CloseStorageForm : ArielIntent
+    data class StorageNameChanged(val value: String) : ArielIntent
+    data class StorageCapacityChanged(val value: String) : ArielIntent
+    data object SubmitStorageForm : ArielIntent
+    data class AskDeleteStorage(val storageId: String) : ArielIntent
+    data object CancelStorageAlert : ArielIntent
+    data object ConfirmStorageAlert : ArielIntent
+
     data object CheckForAppUpdate : ArielIntent
     data object StartAppUpdate : ArielIntent
     data object CancelAppUpdate : ArielIntent
@@ -301,6 +618,10 @@ sealed interface ArielIntent {
     data class ToggleDirectReceive(val enabled: Boolean) : ArielIntent
     data object PickDirectReceiveFolder : ArielIntent
     data class DirectReceiveFolderPicked(val treeUriString: String?, val label: String?) : ArielIntent
+    data class SetStreamQuality(
+        val network: VideoNetworkType,
+        val quality: StreamQualityPreference,
+    ) : ArielIntent
     data class NotificationPermissionResult(val granted: Boolean) : ArielIntent
 
     data object PickDirectFiles : ArielIntent
@@ -320,6 +641,11 @@ sealed interface ArielIntent {
     data object AcceptIncomingDirectTransfer : ArielIntent
     data object RejectIncomingDirectTransfer : ArielIntent
     data object RefreshIncomingDirectTransfer : ArielIntent
+
+    data object RefreshInbox : ArielIntent
+    data class AcceptInboxTransfer(val transferId: String) : ArielIntent
+    data class RejectInboxTransfer(val transferId: String) : ArielIntent
+    data class ToggleInboxHistoryExpand(val transferId: String) : ArielIntent
 }
 
 sealed interface ArielEffect {

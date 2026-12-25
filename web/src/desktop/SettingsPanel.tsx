@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
+import { QualityTabs } from '../components/QualityTabs';
+import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
 import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
@@ -128,7 +130,12 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
   );
 }
 
-export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsPanelProps) {
+export function SettingsPanel({
+  state,
+  onBackHome,
+  onAnnounceStatus,
+  ...storageProps
+}: SettingsPanelProps & StorageSettingsCardProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
 
   const toggleAutoReceive = async (enabled: boolean) => {
@@ -200,6 +207,11 @@ export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsP
           </div>
         )}
       </div>
+      <div className="inner-card" data-testid="desk-video-card">
+        <div className="section-kicker">VIDEO STREAMING</div>
+        <div className="desk-title">기본 스트리밍 화질</div>
+        <QualityTabs scope="desktop" label="기본 스트리밍 화질" testIdPrefix="desk-quality" />
+      </div>
       <div className="inner-card">
         <div className="desk-row">
           <div className="desk-title">시스템 시작 시 실행</div>
@@ -215,6 +227,8 @@ export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsP
           </div>
         )}
       </div>
+      {/* Only an approved device gets an answer about the storages. */}
+      {state.status === 'APPROVED' && <StorageSettingsCard {...storageProps} />}
       <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
     </DeskFrame>
   );

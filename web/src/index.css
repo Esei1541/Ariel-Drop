@@ -70,8 +70,10 @@ body {
   flex-shrink: 0;
 }
 
-.clear-link:disabled {
+.clear-link:disabled,
+.restore-all-link:disabled {
   opacity: 0.45;
+  cursor: default;
 }
 
 .icon-btn-frameless:disabled,
@@ -205,10 +207,46 @@ a.ariel-btn {
   padding-top: calc(env(safe-area-inset-top) + 4px);
 }
 
+.mobile-panel-body {
+  display: contents;
+}
+
+.mobile-panel .inner-header:has(+ .mobile-panel-body) {
+  padding-bottom: 4px;
+}
+
+.mobile-panel .inner-scroll {
+  padding-top: 10px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
+}
+
+.mobile-panel-body:not(:last-child) > .inner-scroll {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+.mobile-panel .inner-scroll:has(> .list-center) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .mobile-action-bar {
   position: relative;
   z-index: 15;
-  padding: 0 16px 4px;
+  padding: 6px 16px 4px;
   flex-shrink: 0;
 }
 
@@ -227,20 +265,21 @@ a.ariel-btn {
   gap: 12px;
 }
 
+/* Takes no room between the fields while there is nothing to tell. */
+.edit-banners {
+  display: contents;
+}
+
+/* Clear of the fade at the end of the scrolling body. */
+.edit-banners .notice-banner,
+.storage-form {
+  scroll-margin-block: 16px;
+}
+
 .upload-progress.frosted-panel {
   flex: 1;
   min-width: 0;
   padding: 10px 14px;
-}
-
-.fifo-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.fifo-actions .ariel-btn {
-  flex: 1;
 }
 
 .pc-storage-box .storage-row {
@@ -279,11 +318,81 @@ a.ariel-btn {
 .pc-panel-scroll {
   flex: 1;
   min-width: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-top: 16px;
+  margin: 0 calc(-16px * var(--pc-scale));
+  padding: calc(12px * var(--pc-scale)) calc(16px * var(--pc-scale) - 6px) 14px
+    calc(16px * var(--pc-scale));
+}
+
+.pc-panel-body:last-child > .pc-panel-scroll {
+  margin-bottom: calc(-24px * var(--pc-scale));
+  padding-bottom: calc(24px * var(--pc-scale));
+}
+
+.download-search-wrap + .pc-panel-body > .pc-panel-scroll {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+}
+
+.screen-pc .pc-panel-scroll:has(> .list-center) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.screen-pc .pc-upload-form {
+  overflow-y: scroll;
+  margin: 0 calc(-16px * var(--pc-scale));
+  padding: 12px calc(16px * var(--pc-scale) - 6px) 12px calc(16px * var(--pc-scale));
+}
+
+.pc-panel-scroll::-webkit-scrollbar,
+.screen-pc .pc-upload-form::-webkit-scrollbar {
+  width: 6px;
+}
+
+.pc-panel-scroll::-webkit-scrollbar-track,
+.screen-pc .pc-upload-form::-webkit-scrollbar-track {
+  background: transparent;
+  margin: calc(14px * var(--pc-scale)) 0 calc(8px * var(--pc-scale));
+}
+
+.pc-panel-body:last-child > .pc-panel-scroll::-webkit-scrollbar-track {
+  margin-bottom: calc(20px * var(--pc-scale));
+}
+
+.pc-panel-scroll::-webkit-scrollbar-thumb,
+.screen-pc .pc-upload-form::-webkit-scrollbar-thumb {
+  background: rgba(197, 143, 46, 0.34);
+  border-radius: 999px;
+}
+
+.pc-panel-scroll::-webkit-scrollbar-thumb:hover,
+.screen-pc .pc-upload-form::-webkit-scrollbar-thumb:hover {
+  background: rgba(197, 143, 46, 0.56);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .pc-panel-scroll,
+  .screen-pc .pc-upload-form {
+    overflow-y: auto;
+    padding-right: calc(16px * var(--pc-scale));
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(197, 143, 46, 0.38) transparent;
+  }
 }
 
 .pc-panel-scroll > * {
@@ -302,6 +411,10 @@ a.ariel-btn {
 
 .pc-actions > .ariel-btn {
   flex: 1;
+}
+
+.pc-actions > .ariel-btn.cancel-edit {
+  flex: 0.85;
 }
 
 .pc-actions > .ariel-btn.danger {
@@ -332,12 +445,6 @@ a.ariel-btn {
   width: 100%;
 }
 
-/* A long tag wraps inside its chip instead of widening the card. */
-.tag-chip {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
 .tag-chip > span {
   min-width: 0;
 }
@@ -358,12 +465,12 @@ a.ariel-btn {
   flex: 1;
 }
 
-.screen-pc .fifo-actions {
-  gap: 10px;
-}
-
 .screen-pc .ariel-btn.submit {
   flex: 1.4;
+}
+
+.screen-pc .pc-actions > .ariel-btn.submit.save-edit {
+  flex: 1.35;
 }
 
 /* Below the design's narrowest PC canvas the columns share the width instead of overflowing. */
@@ -426,29 +533,37 @@ ul.file-rail {
 }
 
 .photo-scrim {
-  z-index: 2;
+  z-index: 3;
   pointer-events: none;
 }
 
+.file-block.marked-delete .photo-scrim {
+  z-index: auto;
+}
+
 .photo-scrim .remove-circle,
-.photo-scrim .dl-circle {
+.photo-scrim .dl-circle,
+.photo-scrim .restore-circle {
   pointer-events: auto;
 }
 
 .file-block.doc .remove-circle,
-.file-block.doc .dl-circle {
+.file-block.doc .dl-circle,
+.file-block.doc .restore-circle {
   position: relative;
-  z-index: 2;
+  z-index: 5;
 }
 
 /* Touch area of the small round buttons */
 .remove-circle,
-.dl-circle {
+.dl-circle,
+.restore-circle {
   position: relative;
 }
 
 .remove-circle::after,
-.dl-circle::after {
+.dl-circle::after,
+.restore-circle::after {
   content: '';
   position: absolute;
   inset: -7px;
@@ -769,6 +884,23 @@ ul.file-rail {
   user-select: none;
 }
 
+.lightbox-overlay:has(.video-inline-stage, .vid-player, .docv) {
+  background: rgba(16, 11, 15, 0.96);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* A video taller than wide gets a stage of its own proportions. The buttons need 280px. */
+.video-inline-stage.tall {
+  --tall-height: min(100cqh, calc(100cqw / var(--ratio)));
+  width: round(down, max(calc(var(--tall-height) * var(--ratio)), min(100cqw, 280px)), 2px);
+  height: round(down, var(--tall-height), 2px);
+}
+
+.video-inline-stage.tall .vid-menu {
+  max-height: calc(50cqh + var(--tall-height) / 2 - 48px);
+}
+
 .lightbox-overlay .lightbox-top {
   padding-top: calc(env(safe-area-inset-top) + 6px);
 }
@@ -812,6 +944,10 @@ ul.file-rail {
   font-size: 16px;
   font-weight: 700;
   margin-bottom: 16px;
+}
+
+.sheet-title.storage-sheet-title {
+  margin-bottom: 12px;
 }
 
 .sheet-tiles {

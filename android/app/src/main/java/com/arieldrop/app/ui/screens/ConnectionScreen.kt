@@ -36,6 +36,7 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.ui.components.StatusPill
 import com.arieldrop.app.ui.components.indicatorColor
 import com.arieldrop.app.ui.components.label
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.theme.ArielButton
@@ -58,10 +59,12 @@ fun ConnectionScreen(
 ) {
     val busy = state.isRegistering || state.isRenamingDevice || state.isRefreshing
     InnerScreen(title = "기기 연결", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
+        val scrollState = rememberScrollState()
         Column(
             modifier = bodyModifier
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                .verticalEdgeFade(scrollState)
+                .verticalScroll(scrollState)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(

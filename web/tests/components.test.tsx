@@ -10,10 +10,11 @@ import { DownloadPanel } from '../src/components/DownloadPanel';
 import { MobileTitleBar } from '../src/components/HeaderBar';
 import { PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
-import type { BundleDto, PublicDeviceDto, StorageStats } from '../src/types/api';
+import type { BundleDto, PublicDeviceDto, StorageDto, StorageStats } from '../src/types/api';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { makeStorage, storageList } from './storageFixtures';
 
-const sampleStorage: StorageStats = {
+const sampleStorage = makeStorage({
   usedBytes: 600,
   maxBytes: 1000,
   availableBytes: 400,
@@ -21,7 +22,7 @@ const sampleStorage: StorageStats = {
   fileCount: 5,
   bookmarkedBytes: 0,
   bookmarkedBundleCount: 0,
-};
+});
 
 const sampleBundle: BundleDto = {
   id: 'bundle-1',
@@ -144,9 +145,10 @@ function paste(
   return event.defaultPrevented;
 }
 
-function renderUploadPanel(storage: StorageStats = sampleStorage) {
+function renderUploadPanel(storage: StorageDto = sampleStorage) {
   return render(
     <UploadPanel
+      storages={[]}
       storage={storage}
       onBackHome={vi.fn()}
       onTriggerDialogue={vi.fn()}
@@ -231,6 +233,24 @@ const shownBundles = () =>
 const search = (text: string) =>
   fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: text } });
 
+/** Lets the browser's part of typing happen: letters land in the page, then an event tells of them. */
+const typeTag = (text: string) => {
+  const editor = screen.getByTestId('download-search-input');
+  editor.focus();
+  const selection = window.getSelection()!;
+  const range = selection.getRangeAt(0);
+  if (!(range.startContainer instanceof Text)) {
+    const node = document.createTextNode('');
+    range.insertNode(node);
+    range.setStart(node, 0);
+  }
+  const node = range.startContainer as Text;
+  const offset = range.startOffset;
+  node.insertData(offset, text);
+  selection.collapse(node, offset + text.length);
+  fireEvent.input(editor);
+};
+
 const chooseCategory = (key: string) => {
   fireEvent.click(screen.getByTestId('search-category-btn'));
   fireEvent.click(screen.getByTestId(`search-category-${key}`));
@@ -249,7 +269,7 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel bundleCount={4} pendingCount={0} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} pendingCount={0} onNavigate={vi.fn()} />
         <MobilePortraitDock
           dialogue={{ expr: 'smile', text: '잘 들어왔어요.' }}
           onTapCharacter={vi.fn()}
@@ -272,7 +292,7 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel bundleCount={4} pendingCount={2} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} pendingCount={2} onNavigate={vi.fn()} />
       </>,
     );
     expect(screen.getByTestId('pc-pending-badge')).toHaveTextContent(/^2$/);
@@ -293,6 +313,7 @@ describe('ArielDrop Web UI Components', () => {
 
     render(
       <UploadPanel
+        storages={[]}
         storage={sampleStorage}
         onBackHome={vi.fn()}
         onTriggerDialogue={onTriggerDialogue}
@@ -322,14 +343,24 @@ describe('ArielDrop Web UI Components', () => {
     expect(onTriggerDialogue).toHaveBeenCalledWith('uploadFail');
     expect(uploadSpy).not.toHaveBeenCalled();
 
-    // FIFO boundary (600 used + 500 = 1100 > 1000, but 500 <= 1000) -> inline confirm
+    // FIFO boundary (600 used + 500 = 1100 > 1000, but 500 <= 1000) -> asks in a dialog
     fireEvent.click(screen.getByTestId('upload-clear-btn'));
     const fifoFile = new File([new Uint8Array(500)], 'fifo.bin');
     fireEvent.change(input, { target: { files: [fifoFile] } });
+    const evictions = vi
+      .spyOn(apiClient, 'fetchEvictions')
+      .mockResolvedValue({ bundleCount: 2, totalBytes: 300 });
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    expect(await screen.findByTestId('alert-dialog')).toHaveTextContent(
+      '오래된 묶음을 삭제하고 업로드할까요?용량 상한을 넘어 묶음 2개, 300 B가 삭제됩니다.',
+    );
+    expect(evictions).toHaveBeenCalledWith('default', 500);
+    fireEvent.click(screen.getByTestId('alert-cancel-btn'));
+    expect(screen.queryByTestId('alert-dialog')).toBeNull();
     expect(uploadSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('upload-fifo-confirm-btn'));
+    fireEvent.click(screen.getByTestId('upload-submit-btn'));
+    fireEvent.click(await screen.findByTestId('alert-confirm-btn'));
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledTimes(1));
     expect(onTriggerDialogue).toHaveBeenCalledWith('uploadSuccess');
@@ -433,6 +464,7 @@ describe('ArielDrop Web UI Components', () => {
     try {
       render(
         <UploadPanel
+          storages={[]}
           storage={sampleStorage}
           onBackHome={vi.fn()}
           onTriggerDialogue={vi.fn()}
@@ -481,10 +513,10 @@ describe('ArielDrop Web UI Components', () => {
       expect(mediaClickSpy).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId('upload-picker-sheet')).toBeNull();
 
-      // Select image + PDF -> horizontal rail, image lightbox preview & remove from list
+      // Select image + ZIP -> horizontal rail, image lightbox preview & remove from list
       const photoFile = new File(['img-bytes'], 'holiday.jpg', { type: 'image/jpeg' });
-      const pdfFile = new File(['pdf-bytes'], 'memo.pdf', { type: 'application/pdf' });
-      fireEvent.change(mediaInput, { target: { files: [photoFile, pdfFile] } });
+      const zipFile = new File(['zip-bytes'], 'memo.zip', { type: 'application/zip' });
+      fireEvent.change(mediaInput, { target: { files: [photoFile, zipFile] } });
 
       expect(screen.queryByTestId('upload-empty-file-placeholder')).toBeNull();
       expect(screen.getByTestId('upload-file-rail').children).toHaveLength(2);
@@ -500,7 +532,7 @@ describe('ArielDrop Web UI Components', () => {
       expect(screen.queryByTestId('lightbox-modal')).toBeNull();
       expect(revokedUrls).toEqual(['blob:test-preview-1']);
       expect(screen.queryByText('holiday.jpg')).toBeNull();
-      expect(screen.getByText('memo.pdf')).toBeInTheDocument();
+      expect(screen.getByText('memo.zip')).toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
       URL.createObjectURL = originalCreateObjectUrl;
@@ -534,6 +566,7 @@ describe('ArielDrop Web UI Components', () => {
     try {
       render(
         <UploadPanel
+          storages={[]}
           storage={sampleStorage}
           onBackHome={vi.fn()}
           onTriggerDialogue={vi.fn()}
@@ -595,26 +628,26 @@ describe('ArielDrop Web UI Components', () => {
     });
     renderUploadPanel();
     const input = screen.getByLabelText('태그') as HTMLInputElement;
-    expect(input).toHaveAttribute('placeholder', '태그 입력 후 Enter');
+    expect(input).toHaveAttribute('placeholder', '태그 입력');
     const type = (value: string) => fireEvent.change(input, { target: { value } });
     const tags = () =>
       [...(screen.queryByTestId('upload-tag-list')?.children ?? [])].map((chip) => chip.textContent);
 
-    type('  #여름   휴가 ');
+    type('#여름휴가');
     // The Enter that ends a composed letter adds nothing.
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     expect(tags()).toEqual([]);
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(tags()).toEqual(['#여름 휴가']);
+    expect(tags()).toEqual(['#여름휴가']);
     expect(input.value).toBe('');
 
     type('Photo,바');
-    expect(tags()).toEqual(['#여름 휴가', '#Photo']);
+    expect(tags()).toEqual(['#여름휴가', '#Photo']);
     expect(input.value).toBe('바');
     type('photo');
     fireEvent.click(screen.getByTestId('upload-tag-add-btn'));
-    expect(tags()).toEqual(['#여름 휴가', '#Photo']);
+    expect(tags()).toEqual(['#여름휴가', '#Photo']);
 
     type('가'.repeat(51));
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -622,7 +655,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(tags()).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Photo 태그 제거' }));
-    expect(tags()).toEqual(['#여름 휴가']);
+    expect(tags()).toEqual(['#여름휴가']);
 
     // What is still in the field goes along with the upload.
     type('바다');
@@ -630,7 +663,7 @@ describe('ArielDrop Web UI Components', () => {
     pickUploadFile(10);
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
-    expect(uploadSpy.mock.calls[0]![0].tags).toEqual(['여름 휴가', '바다']);
+    expect(uploadSpy.mock.calls[0]![0].tags).toEqual(['여름휴가', '바다']);
     await waitFor(() => expect(tags()).toEqual([]));
     expect(input.value).toBe('');
   });
@@ -645,7 +678,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(input).toHaveValue('태그20');
   });
 
-  it('keeps refused tags apart by commas and takes each of them once there is room', async () => {
+  it('keeps refused tags apart by blanks and takes each of them once there is room', async () => {
     const uploadSpy = vi.spyOn(apiClient, 'uploadBundleWithProgress').mockResolvedValue({
       bundle: sampleBundle,
       evictedBundleIds: [],
@@ -657,22 +690,22 @@ describe('ArielDrop Web UI Components', () => {
     const typed = Array.from({ length: 24 }, (_, index) => `태그${index}`).join(',');
     const remove = (tag: string) =>
       fireEvent.click(screen.getByRole('button', { name: `${tag} 태그 제거` }));
-    fireEvent.change(input, { target: { value: `${typed},새 태그` } });
-    expect(input).toHaveValue('태그20, 태그21, 태그22, 태그23, 새 태그');
+    fireEvent.change(input, { target: { value: `${typed},새태그` } });
+    expect(input).toHaveValue('태그20 태그21 태그22 태그23 새태그');
 
     remove('태그0');
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(input).toHaveValue('태그21, 태그22, 태그23, 새 태그');
+    expect(input).toHaveValue('태그21 태그22 태그23 새태그');
     remove('태그1');
     remove('태그2');
     fireEvent.click(screen.getByTestId('upload-tag-add-btn'));
-    expect(input).toHaveValue('태그23, 새 태그');
+    expect(input).toHaveValue('태그23 새태그');
 
     // Tags that do not fit stop the upload.
     fireEvent.click(screen.getByTestId('upload-submit-btn'));
     expect(uploadSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId('upload-tag-error')).toHaveTextContent('최대 20개');
-    expect(input).toHaveValue('태그23, 새 태그');
+    expect(input).toHaveValue('태그23 새태그');
 
     remove('태그3');
     remove('태그4');
@@ -680,7 +713,7 @@ describe('ArielDrop Web UI Components', () => {
     await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
     const sent = uploadSpy.mock.calls[0]![0].tags;
     expect(sent).toHaveLength(20);
-    expect(sent!.slice(-5)).toEqual(['태그20', '태그21', '태그22', '태그23', '새 태그']);
+    expect(sent!.slice(-5)).toEqual(['태그20', '태그21', '태그22', '태그23', '새태그']);
     await waitFor(() => expect(input).toHaveValue(''));
   });
 
@@ -708,8 +741,7 @@ describe('ArielDrop Web UI Components', () => {
     fireEvent.click(screen.getByTestId('upload-clear-btn'));
     pickUploadFile(300);
     expect(screen.queryByTestId('upload-bookmark-banner')).toBeNull();
-    fireEvent.click(screen.getByTestId('upload-submit-btn'));
-    expect(screen.getByTestId('upload-fifo-confirm-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('upload-submit-btn')).toBeEnabled();
   });
 
   it('covers the form and the footer while files are dragged over the PC upload', () => {
@@ -735,7 +767,6 @@ describe('ArielDrop Web UI Components', () => {
     chooseCategory('file');
     expect(input).toHaveAttribute('placeholder', '파일명 검색');
     expect(screen.getByTestId('download-no-results')).toHaveTextContent('검색 결과가 없어요');
-    expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^3$/);
     search('FAMILY.PNG');
     expect(shownBundles()).toEqual(['family']);
 
@@ -766,7 +797,7 @@ describe('ArielDrop Web UI Components', () => {
     fireEvent.focus(screen.getByTestId('download-search-input'));
     expect(suggestions()).toHaveLength(3);
     expect(suggestions()[0]).toBe('사진2');
-    search('#업');
+    typeTag('#업');
     expect(suggestions()).toEqual(['업무1']);
     fireEvent.click(screen.getByTestId('search-suggest-업무'));
     expect(shownBundles()).toEqual(['work']);
@@ -862,7 +893,7 @@ describe('ArielDrop Web UI Components', () => {
 
     fireEvent.click(confirm);
     await waitFor(() => expect(screen.queryByTestId('delete-mode-head')).toBeNull());
-    expect(deleteSpy).toHaveBeenCalledWith(['trip', 'work']);
+    expect(deleteSpy).toHaveBeenCalledWith(['trip', 'work'], undefined);
     expect(onBundlesDeleted).toHaveBeenCalledWith(
       ['trip', 'work'],
       expect.objectContaining({ bundleCount: 1 }),
@@ -916,7 +947,7 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.queryByTestId('download-search')).toBeNull();
   });
 
-  it('has the server search and keeps counting every bundle in the header', async () => {
+  it('has the server search and ends the search with the screen', async () => {
     const listSpy = vi.spyOn(apiClient, 'fetchBundles').mockImplementation(async (options = {}) => {
       const items = searchBundles.filter(
         (bundle) =>
@@ -928,36 +959,34 @@ describe('ArielDrop Web UI Components', () => {
     const tagSpy = vi
       .spyOn(apiClient, 'fetchTags')
       .mockResolvedValue({ tags: [{ tag: '서버 태그', count: 7 }] });
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     window.history.replaceState({}, '', '/download');
     try {
       render(<App />);
       await waitFor(() => expect(shownBundles()).toHaveLength(3));
-      expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0 });
+      expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0 });
 
       listSpy.mockClear();
       search('제');
       search('제주');
       await waitFor(() => expect(shownBundles()).toEqual(['trip']));
       // Only the text after the pause was sent.
-      expect(listSpy.mock.calls).toEqual([[{ limit: 50, offset: 0, q: '제주', category: 'all' }]]);
-      expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^3$/);
+      expect(listSpy.mock.calls).toEqual([[{ storageId: 'default', limit: 50, offset: 0, q: '제주', category: 'all' }]]);
 
       fireEvent.click(screen.getByTestId('search-clear-btn'));
       await waitFor(() => expect(shownBundles()).toHaveLength(3));
       fireEvent.click(screen.getByTestId('bookmark-filter-btn'));
       await waitFor(() => expect(shownBundles()).toEqual(['trip']));
-      expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0, bookmarked: true });
-      expect(tagSpy).toHaveBeenLastCalledWith({ bookmarked: true });
+      expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0, bookmarked: true });
+      expect(tagSpy).toHaveBeenLastCalledWith({ storageId: 'default', bookmarked: true });
       chooseCategory('tag');
       fireEvent.focus(screen.getByTestId('download-search-input'));
       expect(await screen.findByTestId('search-suggest-서버 태그')).toHaveTextContent('7');
 
       // Leaving the screen ends the search.
       fireEvent.click(screen.getByTestId('panel-back-home-btn'));
-      await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ limit: 50, offset: 0 }));
-      expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
+      await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ storageId: 'default', limit: 50, offset: 0 }));
     } finally {
       window.history.replaceState({}, '', '/');
     }
@@ -970,8 +999,10 @@ describe('ArielDrop Web UI Components', () => {
       return { items, total: items.length, limit: 50, offset: 0 };
     });
     const storageSpy = vi
-      .spyOn(apiClient, 'fetchStorageStats')
-      .mockImplementation(async () => ({ ...sampleStorage, bundleCount: stored.length }));
+      .spyOn(apiClient, 'fetchStorages')
+      .mockImplementation(async () =>
+        storageList({ ...sampleStorage, bundleCount: stored.length }),
+      );
     vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({ tags: [] });
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
     window.history.replaceState({}, '', '/download');
@@ -993,8 +1024,7 @@ describe('ArielDrop Web UI Components', () => {
       stored = [makeBundle('new', { title: '부산 여행' }), ...searchBundles];
       fireEvent.focus(window);
       await waitFor(() => expect(shownBundles()).toEqual(['new', 'trip']));
-      expect(listSpy.mock.calls).toEqual([[{ limit: 50, offset: 0, q: '여행', category: 'all' }]]);
-      expect(screen.getByTestId('panel-count-badge')).toHaveTextContent(/^4$/);
+      expect(listSpy.mock.calls).toEqual([[{ storageId: 'default', limit: 50, offset: 0, q: '여행', category: 'all' }]]);
       expect(screen.getByTestId('download-search-input')).toHaveValue('여행');
 
       // Other screens load the list when it is opened.
@@ -1005,7 +1035,6 @@ describe('ArielDrop Web UI Components', () => {
       await act(async () => {
         fireEvent.focus(window);
       });
-      expect(screen.getByTestId('pc-download-badge')).toHaveTextContent(/^3$/);
       expect(listSpy).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, '', '/');
@@ -1198,7 +1227,7 @@ describe('ArielDrop Web UI Components', () => {
   });
 
   it('triggers storageHigh on initial lobby load when storage is at or above 85%', async () => {
-    const highStorage: StorageStats = {
+    const highStorage = makeStorage({
       usedBytes: 900,
       maxBytes: 1000,
       availableBytes: 100,
@@ -1206,9 +1235,9 @@ describe('ArielDrop Web UI Components', () => {
       fileCount: 2,
       bookmarkedBytes: 0,
       bookmarkedBundleCount: 0,
-    };
+    });
     const storageHighTexts = new Set(DIALOGUE_BOOK.actions.storageHigh.map((entry) => entry.text));
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(highStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(highStorage));
     vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
       items: [sampleBundle],
       total: 1,
@@ -1240,7 +1269,7 @@ describe('ArielDrop Web UI Components', () => {
       addEventListener: (_event: string, fn: () => void) => listeners.add(fn),
       removeEventListener: (_event: string, fn: () => void) => listeners.delete(fn),
     }));
-    vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
     vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
     vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
 
@@ -1270,7 +1299,7 @@ describe('ArielDrop Web UI Components', () => {
   it('auto-rotates lobby dialogue every 10 seconds and reverts temporary status dialogue after 4 seconds', async () => {
     vi.useFakeTimers();
     try {
-      vi.spyOn(apiClient, 'fetchStorageStats').mockResolvedValue(sampleStorage);
+      vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue(storageList(sampleStorage));
       vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
         items: [sampleBundle],
         total: 1,

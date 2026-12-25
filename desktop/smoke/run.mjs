@@ -151,7 +151,10 @@ async function main() {
     await until('the registration', async () => (await state()).status === 'PENDING');
     const [device] = (await api('/api/v1/admin/devices')).items;
     assert.equal(device.model, (await state()).osName);
-    await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
+    await api(`/api/v1/admin/devices/${device.id}/approve`, {
+      method: 'POST',
+      headers: { 'X-Ariel-Admin': '1' },
+    });
     await until('the approval', async () => (await state()).status === 'APPROVED');
   };
   const publishNewVersion = () => {

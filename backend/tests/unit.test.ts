@@ -20,6 +20,7 @@ import {
   sanitizeMimeType,
 } from '../src/storage/downloadUtils.js';
 import { AsyncMutex } from '../src/storage/mutex.js';
+import { StorageRegistry } from '../src/storage/storageRegistry.js';
 import { StorageService } from '../src/storage/storageService.js';
 import { generateP256KeyPair } from './helpers.js';
 
@@ -212,13 +213,18 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
     const dataDir = path.join(tempDir, 'data');
     const sqlitePath = path.join(dataDir, 'arieldrop.db');
 
+    const config = loadConfig({ DATA_DIR: dataDir, LOG_LEVEL: 'silent' }, tempDir);
     const db = new ArielDatabase(sqlitePath);
-    const rawCheck = new DatabaseSync(sqlitePath);
-    const journalMode = rawCheck.prepare('PRAGMA journal_mode;').get() as { journal_mode: string };
-    expect(journalMode.journal_mode.toLowerCase()).toBe('wal');
-    rawCheck.close();
+    const storages = new StorageRegistry(config, db);
+    const { bundles } = storages.first();
+    for (const file of [sqlitePath, path.join(dataDir, 'storages', 'default.db')]) {
+      const rawCheck = new DatabaseSync(file);
+      const journalMode = rawCheck.prepare('PRAGMA journal_mode;').get() as { journal_mode: string };
+      expect(journalMode.journal_mode.toLowerCase()).toBe('wal');
+      rawCheck.close();
+    }
 
-    // Verify foreign_keys = ON, ON DELETE SET NULL (devices -> bundles), and ON DELETE CASCADE (bundles -> files)
+    // Bundles forget a deleted device, and foreign_keys = ON cascades from bundles to files.
     const kp = generateP256KeyPair();
     const { publicKeyPem, fingerprint } = parseAndValidateEcdsaP256PublicKey(kp.publicKeyPem);
     const { device } = db.registerDevice({
@@ -229,7 +235,7 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
       fingerprint,
       createdAt: Date.now(),
     });
-    db.createBundleWithFiles(
+    bundles.createBundleWithFiles(
       {
         id: 'fk-bundle-1',
         title: 'fk',
@@ -258,17 +264,17 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
       ],
     );
     expect(db.deleteDevice(device.id)).toBe(true);
-    expect(db.getBundleById('fk-bundle-1')?.uploadedByDeviceId).toBeNull();
-    expect(db.deleteBundleById('fk-bundle-1')).not.toBeNull();
-    expect(db.getFileById('fk-file-1')).toBeNull();
+    storages.forgetDevice(device.id);
+    expect(bundles.getBundleById('fk-bundle-1')?.uploadedByDeviceId).toBeNull();
+    expect(bundles.deleteBundleById('fk-bundle-1')).not.toBeNull();
+    expect(bundles.getFileById('fk-file-1')).toBeNull();
 
-    const config = loadConfig({ DATA_DIR: dataDir, LOG_LEVEL: 'silent' }, tempDir);
-    const storage = new StorageService(config, db);
+    const storage = new StorageService(config, db, storages);
     await storage.ensureDirectories();
 
     // Seed an active bundle in DB + disk, plus orphan staging/files/thumbs entries.
     const activeId = 'active-bundle-1';
-    db.createBundleWithFiles(
+    bundles.createBundleWithFiles(
       {
         id: activeId,
         title: 'active',
@@ -315,6 +321,7 @@ describe('ArielDatabase WAL/FK and StorageService orphan cleanup', () => {
     expect(await fs.readFile(path.join(dataDir, 'files', activeId, 'file-1'), 'utf8')).toBe('abc');
     expect(await fs.readdir(path.join(dataDir, 'staging'))).toEqual([]);
 
+    storages.close();
     db.close();
   });
 });

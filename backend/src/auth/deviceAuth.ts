@@ -20,6 +20,9 @@ declare module 'fastify' {
     isMultipartRequest?: boolean;
     authenticatedDevice?: DeviceRecord;
   }
+  interface FastifyContextConfig {
+    allowUnsignedMultipart?: boolean;
+  }
 }
 
 /** Methods for which Fastify never runs a body parser. */

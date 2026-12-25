@@ -18,8 +18,9 @@ import {
   matchesBundleQuery,
   type BundleQuery,
 } from '../utils/bundleQuery';
-import { formatBytes, formatDateTime, isImageMimeType } from '../utils/format';
-import { DownloadSearchBar } from './DownloadSearchBar';
+import { isPreviewableFile } from '../document/documentTypes';
+import { formatBytes, formatDateTime } from '../utils/format';
+import { DownloadSearchBar, type DownloadSearchBarHandle } from './DownloadSearchBar';
 import { FileCard } from './FileCard';
 import { FileRail } from './FileRail';
 import { Icon } from './Icon';
@@ -27,6 +28,7 @@ import { LightboxModal } from './LightboxModal';
 import { ListCenter } from './ListCenter';
 import { PanelFrame } from './PanelFrame';
 import type { DownloadPanelProps } from './panelTypes';
+import { StorageTitle } from './StoragePicker';
 
 const SAVE_ALL_INTERVAL_MS = 200;
 
@@ -44,6 +46,8 @@ interface BundleCardProps {
   downloads: DesktopDownload[];
   /** Set while bundles are picked for deletion. The whole card then only toggles its pick. */
   picking: { selected: boolean; disabled: boolean; onToggle: () => void } | null;
+  onSearchTag: (tag: string) => void;
+  onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
   onAnnounceStatus?: (text: string, expr?: ArielExpression) => void;
@@ -53,6 +57,8 @@ function BundleCard({
   bundle,
   downloads,
   picking,
+  onSearchTag,
+  onEditBundle,
   onBundleUpdated,
   onTriggerDialogue,
   onAnnounceStatus,
@@ -74,8 +80,10 @@ function BundleCard({
   const closePreview = useCallback(() => setPreviewFileId(null), []);
 
   const heading = bundle.title ?? formatDateTime(bundle.createdAt);
-  const imageFiles = bundle.files.filter((file) => isImageMimeType(file.mimeType));
-  const previewIndex = imageFiles.findIndex((file) => file.id === previewFileId);
+  const mediaFiles = bundle.files.filter((file) =>
+    isPreviewableFile(file),
+  );
+  const previewIndex = mediaFiles.findIndex((file) => file.id === previewFileId);
 
   /** The desktop app asks for the place and downloads by itself. A browser follows the link. */
   const saveInApp = async (
@@ -187,18 +195,30 @@ function BundleCard({
               </span>
             )
           ) : (
-            <button
-              type="button"
-              className={`icon-btn-frameless bookmark-btn ${bundle.bookmarked ? 'on' : ''}`}
-              data-testid={`bundle-bookmark-btn-${bundle.id}`}
-              aria-label="북마크"
-              aria-pressed={bundle.bookmarked}
-              title={bundle.bookmarked ? '북마크 해제' : '북마크'}
-              disabled={bookmarking}
-              onClick={() => void toggleBookmark()}
-            >
-              <Icon name={bundle.bookmarked ? 'bookmarkFilled' : 'bookmark'} size={17} />
-            </button>
+            <span className="bundle-corner-actions">
+              <button
+                type="button"
+                className="icon-btn-frameless edit-btn"
+                data-testid={`bundle-edit-btn-${bundle.id}`}
+                aria-label="묶음 수정"
+                title="수정"
+                onClick={() => onEditBundle?.(bundle)}
+              >
+                <Icon name="pencil" size={16} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn-frameless bookmark-btn ${bundle.bookmarked ? 'on' : ''}`}
+                data-testid={`bundle-bookmark-btn-${bundle.id}`}
+                aria-label="북마크"
+                aria-pressed={bundle.bookmarked}
+                title={bundle.bookmarked ? '북마크 해제' : '북마크'}
+                disabled={bookmarking}
+                onClick={() => void toggleBookmark()}
+              >
+                <Icon name={bundle.bookmarked ? 'bookmarkFilled' : 'bookmark'} size={17} />
+              </button>
+            </span>
           )}
         </div>
 
@@ -210,11 +230,23 @@ function BundleCard({
         {bundle.memo && <p className="bundle-memo">{bundle.memo}</p>}
         {bundle.tags.length > 0 && (
           <div className="bundle-tags" data-testid={`bundle-tags-${bundle.id}`}>
-            {bundle.tags.map((tag) => (
-              <span key={tag} className="tag-chip">
-                #{tag}
-              </span>
-            ))}
+            {bundle.tags.map((tag) =>
+              picking ? (
+                <span key={tag} className="tag-chip">
+                  #{tag}
+                </span>
+              ) : (
+                <button
+                  key={tag}
+                  type="button"
+                  className="tag-chip tag-chip-btn"
+                  aria-label={`${tag} 태그로 검색`}
+                  onClick={() => onSearchTag(tag)}
+                >
+                  #{tag}
+                </button>
+              ),
+            )}
           </div>
         )}
 
@@ -227,7 +259,7 @@ function BundleCard({
         {bundle.files.length > 0 && (
           <FileRail testId={`bundle-file-rail-${bundle.id}`} itemCount={bundle.files.length}>
             {bundle.files.map((file) => {
-              const isImage = isImageMimeType(file.mimeType);
+              const isMedia = isPreviewableFile(file);
               return (
                 <FileCard
                   key={file.id}
@@ -236,8 +268,9 @@ function BundleCard({
                   size={file.size}
                   mimeType={file.mimeType}
                   thumbnailUrl={file.thumbnailUrl}
-                  onPreview={isImage && !picking ? () => setPreviewFileId(file.id) : undefined}
-                  previewLocked={isImage && picking !== null}
+                  durationSec={file.durationSec}
+                  onPreview={isMedia && !picking ? () => setPreviewFileId(file.id) : undefined}
+                  previewLocked={isMedia && picking !== null}
                   action={
                     picking ? undefined : (
                       <a
@@ -305,7 +338,7 @@ function BundleCard({
 
         {previewIndex >= 0 && (
           <LightboxModal
-            files={imageFiles}
+            files={mediaFiles}
             initialIndex={previewIndex}
             onClose={closePreview}
             onDownloadFile={startFileDownload}
@@ -327,6 +360,9 @@ function BundleCard({
 const NOTHING_SELECTED: ReadonlyMap<string, boolean> = new Map();
 
 export function DownloadPanel({
+  storages = [],
+  storage = null,
+  onPickStorage,
   bundles,
   totalBundles,
   totalBundleCount = totalBundles,
@@ -338,22 +374,26 @@ export function DownloadPanel({
   onAnnounceStatus,
   onRefresh,
   onLoadMore,
+  query: controlledQuery,
   onQueryChange,
   resultQuery,
   tagCounts,
+  onEditBundle,
   onBundleUpdated,
   onBundlesDeleted,
   notice,
   downloads = [],
 }: DownloadPanelProps) {
   const isMobile = useIsMobileViewport();
-  const [query, setQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const [localQuery, setLocalQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  const query = controlledQuery ?? localQuery;
   const [deleteMode, setDeleteMode] = useState(false);
   /** Picked bundles with their bookmark. They stay picked while another search hides them. */
   const [selectedMap, setSelectedMap] = useState(NOTHING_SELECTED);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
+  const searchBarRef = useRef<DownloadSearchBarHandle>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -375,7 +415,7 @@ export function DownloadPanel({
 
   const changeQuery = (changes: Partial<BundleQuery>) => {
     const next = { ...query, ...changes };
-    setQuery(next);
+    if (controlledQuery === undefined) setLocalQuery(next);
     onQueryChange?.(next);
   };
 
@@ -431,7 +471,7 @@ export function DownloadPanel({
     setDeleteError(null);
     const ids = [...selectedMap.keys()];
     try {
-      const res = await batchDeleteBundles(ids);
+      const res = await batchDeleteBundles(ids, storage?.id);
       // Picks the server did not know were already gone, so they leave the list as well.
       onBundlesDeleted(ids, res.storage);
       if (!mountedRef.current) return;
@@ -539,7 +579,9 @@ export function DownloadPanel({
             type="button"
             className="ariel-btn pearl"
             data-testid="search-reset-btn"
-            onClick={() => changeQuery({ q: '', category: 'all' })}
+            onClick={() => 
+              changeQuery({ q: '', category: 'all', searchTags: [], searchSlots: [''] })
+            }
           >
             검색 초기화
           </button>
@@ -569,7 +611,7 @@ export function DownloadPanel({
     <PanelFrame
       testId="download-panel"
       title="다운로드"
-      badge={totalBundleCount}
+      beside={<StorageTitle storages={storages} storage={storage} onPick={onPickStorage} />}
       onBackHome={onBackHome}
       onRefresh={() => void onRefresh()}
       refreshing={loading}
@@ -579,7 +621,12 @@ export function DownloadPanel({
         !notice &&
         !firstLoad &&
         totalBundleCount > 0 && (
-          <DownloadSearchBar query={query} tags={suggestedTags} onChange={changeQuery} />
+          <DownloadSearchBar
+            ref={searchBarRef}
+            query={query}
+            tags={suggestedTags}
+            onChange={changeQuery}
+          />
         )
       }
       mobileFooter={deleteMode && deleteBar}
@@ -611,6 +658,8 @@ export function DownloadPanel({
                 }
               : null
           }
+          onSearchTag={(tag) => searchBarRef.current?.searchTag(tag)}
+          onEditBundle={onEditBundle}
           onBundleUpdated={onBundleUpdated}
           onTriggerDialogue={onTriggerDialogue}
           onAnnounceStatus={onAnnounceStatus}

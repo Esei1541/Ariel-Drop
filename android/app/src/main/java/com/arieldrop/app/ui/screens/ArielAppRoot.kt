@@ -16,18 +16,30 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.core.contracts.DocumentLoader
+import com.arieldrop.app.core.contracts.VideoHttpClientFactory
+import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.FileDto
+import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.ui.components.ArielBackground
 import com.arieldrop.app.ui.components.ArielFramelessIconButton
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielPortraitDock
+import com.arieldrop.app.ui.components.LocalDocumentLoader
+import com.arieldrop.app.ui.components.LocalVideoPlaybackHost
+import com.arieldrop.app.ui.components.StoragePickerSheet
+import com.arieldrop.app.ui.components.StorageTitle
+import com.arieldrop.app.ui.components.VideoPlaybackHost
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
@@ -53,12 +65,19 @@ fun ArielAppRoot(
     loadPreview: suspend (FileDto) -> ByteArray? = { null },
     loadDirectThumbnail: suspend (String, String) -> ByteArray? = { _, _ -> null },
     loadDirectPreview: suspend (String, FileDto) -> ByteArray? = { _, _ -> null },
+    loadVideoManifest: suspend (path: String, preferQuality: String?) -> VideoManifestDto? = { _, _ -> null },
+    videoHttpClientFactory: VideoHttpClientFactory? = null,
+    documentLoader: DocumentLoader? = null,
     safeInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     ArielTheme {
         BackHandler(enabled = state.route != ScreenRoute.LOBBY && state.route != ScreenRoute.DIRECT_TRANSFER) {
             onIntent(
                 when {
+                    state.route == ScreenRoute.BUNDLE_EDIT -> when {
+                        state.bundleEdit.isSaving -> ArielIntent.CancelActiveBundleEditSave
+                        else -> ArielIntent.CancelBundleEdit
+                    }
                     state.searchDropdownOpen -> ArielIntent.SetSearchDropdownOpen(false)
                     state.searchSuggestOpen -> ArielIntent.SetSearchSuggestOpen(false)
                     state.isDeleteMode -> ArielIntent.ExitDeleteMode
@@ -66,7 +85,12 @@ fun ArielAppRoot(
                 },
             )
         }
-        CompositionLocalProvider(LocalSafeInsets provides safeInsets) {
+        val videoHost = rememberVideoHost(state, onIntent, loadVideoManifest, videoHttpClientFactory)
+        CompositionLocalProvider(
+            LocalSafeInsets provides safeInsets,
+            LocalVideoPlaybackHost provides videoHost,
+            LocalDocumentLoader provides documentLoader,
+        ) {
             ArielBackground(direct = state.route == ScreenRoute.DIRECT_TRANSFER) {
                 val screen = Modifier.fillMaxSize()
                 when (state.route) {
@@ -75,6 +99,7 @@ fun ArielAppRoot(
                     ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, screen)
                     ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen)
                     ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, screen, loadPreview)
+                    ScreenRoute.BUNDLE_EDIT -> BundleEditScreen(state, onIntent, loadThumbnail, screen, loadPreview)
                     ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen)
                     ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
                         state = state,
@@ -83,9 +108,63 @@ fun ArielAppRoot(
                         loadDirectPreview = loadDirectPreview,
                         modifier = screen,
                     )
+                    ScreenRoute.INBOX -> InboxScreen(
+                        state = state,
+                        onIntent = onIntent,
+                        loadDirectThumbnail = loadDirectThumbnail,
+                        loadDirectPreview = loadDirectPreview,
+                        modifier = screen,
+                    )
                 }
             }
+            if (state.storagePickerOpen && state.canPickStorage) {
+                StoragePickerSheet(
+                    storages = state.storages,
+                    selectedId = state.pickedStorage?.id,
+                    onPick = { onIntent(ArielIntent.PickStorage(it)) },
+                    onDismiss = { onIntent(ArielIntent.CloseStoragePicker) },
+                    bottomInset = safeInsets.asPaddingValues().calculateBottomPadding(),
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun rememberVideoHost(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    loadManifest: suspend (String, String?) -> VideoManifestDto?,
+    clientFactory: VideoHttpClientFactory?,
+): VideoPlaybackHost {
+    val currentOnIntent by rememberUpdatedState(onIntent)
+    val currentLoadManifest by rememberUpdatedState(loadManifest)
+    val signingDevice = state.deviceId.takeIf { state.deviceStatus == DeviceStatus.APPROVED }
+    val client = remember(state.serverUrl, signingDevice, clientFactory) {
+        signingDevice?.let { clientFactory?.create(state.serverUrl, it) }
+    }
+    val settings = state.settings
+    val canOpenQualitySettings = !state.directTransfer.isSending &&
+        state.route in setOf(ScreenRoute.DOWNLOAD, ScreenRoute.INBOX, ScreenRoute.DIRECT_RECEIVE) &&
+        !(state.route == ScreenRoute.DOWNLOAD && state.isDeleteMode)
+    return remember(
+        state.serverUrl,
+        client,
+        settings.wifiStreamQuality,
+        settings.cellularStreamQuality,
+        canOpenQualitySettings,
+    ) {
+        VideoPlaybackHost(
+            serverUrl = state.serverUrl,
+            signedClient = client,
+            loadManifest = { path, prefer -> currentLoadManifest(path, prefer) },
+            defaultQuality = settings::streamQuality,
+            openQualitySettings = if (canOpenQualitySettings) {
+                { currentOnIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) }
+            } else {
+                null
+            },
+        )
     }
 }
 
@@ -102,9 +181,27 @@ internal fun InnerTitle(text: String) {
     )
 }
 
+/** Name of the storage right of a screen title, once there are several. Where it can be changed it opens the list. */
+@Composable
+internal fun RowScope.StorageBesideTitle(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    if (!state.hasSeveralStorages) return
+    val storage = state.pickedStorage ?: return
+    StorageTitle(
+        name = storage.name,
+        isPickerOpen = state.storagePickerOpen,
+        onClick = if (state.canPickStorage) {
+            { onIntent(ArielIntent.OpenStoragePicker) }
+        } else {
+            null
+        },
+        modifier = Modifier.weight(1f, fill = false),
+    )
+}
+
 /**
  * Shared frame of the screens behind the lobby: header, body, optional bottom bar, portrait dock.
- * [header] takes the place of the back button, the title and the action.
+ * [header] takes the place of the back button, the title and the action. The back button sends
+ * [backIntent].
  */
 @Composable
 internal fun InnerScreen(
@@ -112,14 +209,18 @@ internal fun InnerScreen(
     state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
-    titleBadge: (@Composable () -> Unit)? = null,
+    besideTitle: (@Composable RowScope.() -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
     header: (@Composable RowScope.() -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
-    body: @Composable (Modifier) -> Unit,
+    backIntent: ArielIntent = ArielIntent.GoHome,
+    backDescription: String = "홈으로",
+    keepHeaderBottomGap: Boolean = false,
+    body:@Composable (Modifier) -> Unit,
 ) {
     val insets = LocalSafeInsets.current
     val sides = Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
+    val headerBottom = if (state.errorMessage != null || keepHeaderBottomGap) 10.dp else 4.dp
     Column(modifier = modifier) {
         Column(
             modifier = Modifier
@@ -130,7 +231,7 @@ internal fun InnerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = headerBottom),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -138,8 +239,8 @@ internal fun InnerScreen(
                     header()
                 } else {
                     ArielFramelessIconButton(
-                        contentDescription = "홈으로",
-                        onClick = { onIntent(ArielIntent.GoHome) },
+                        contentDescription = backDescription,
+                        onClick = { onIntent(backIntent) },
                         modifier = Modifier.testTag("back_home_button"),
                     ) {
                         ArielIconImage(ArielIcon.ARROW_LEFT, ArielColors.GoldDeep, 20.dp)
@@ -150,7 +251,7 @@ internal fun InnerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         InnerTitle(title)
-                        titleBadge?.invoke()
+                        besideTitle?.invoke(this)
                     }
                     headerAction?.invoke()
                 }
@@ -159,7 +260,7 @@ internal fun InnerScreen(
                 RoseNotice(
                     message = it,
                     modifier = Modifier
-                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 2.dp)
                         .testTag("error_message"),
                 )
             }

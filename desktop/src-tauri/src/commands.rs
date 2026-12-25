@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use tauri::{ipc::Invoke, AppHandle, Manager, State, WebviewWindow, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::{
@@ -23,6 +24,9 @@ use crate::{
 
 /// Left behind by an update so that the new version opens its window.
 pub const UPDATED_MARK: &str = "updated";
+
+/// Where the local media proxy listens, with its secret. Not managed when it could not start.
+pub struct MediaProxyBase(pub String);
 
 type App<'a> = State<'a, Arc<Engine>>;
 
@@ -76,6 +80,29 @@ impl PickedFiles {
     }
 }
 
+/// PDFs the server made for a page of this app, until the page closes them.
+pub struct OpenedDocuments {
+    folder: PathBuf,
+    files: Mutex<HashMap<String, PathBuf>>,
+}
+
+impl OpenedDocuments {
+    /// Starts with an empty folder: what a crash left there may have been behind a password.
+    pub fn new(folder: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&folder);
+        Self { folder, files: Mutex::default() }
+    }
+
+    pub fn get(&self, id: &str) -> Option<PathBuf> {
+        self.files.lock().unwrap().get(id).cloned()
+    }
+
+    pub fn close_all(&self) {
+        self.files.lock().unwrap().clear();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
 /// Lists regular files. Folders and whatever cannot be read are left out.
 pub fn register_files(app: &AppHandle, paths: Vec<PathBuf>) -> Vec<PickedFile> {
     let picked = app.state::<PickedFiles>();
@@ -100,6 +127,9 @@ fn register_ephemeral_file(app: &AppHandle, mut file: UploadFile) -> PickedFile 
 pub fn state(app: &AppHandle) -> Value {
     let mut state = app.try_state::<Arc<Engine>>().map_or(Value::Null, |engine| engine.snapshot());
     state["launchAtStartup"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    if let Some(proxy) = app.try_state::<MediaProxyBase>() {
+        state["mediaProxyUrl"] = json!(proxy.inner().0);
+    }
     state
 }
 
@@ -173,6 +203,56 @@ async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
     tauri::async_runtime::spawn_blocking(paste).await.map_err(failed)?
 }
 
+/// Has the server make a PDF of a locked document, or of a picked file, and returns its id.
+#[tauri::command]
+async fn open_document(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    opened: State<'_, OpenedDocuments>,
+    job: String,
+    path: Option<String>,
+    file: Option<String>,
+    password: Option<String>,
+) -> Result<String> {
+    std::fs::create_dir_all(&opened.folder).map_err(failed)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let target = opened.folder.join(format!("{id}.pdf"));
+    let made = match (path, file) {
+        (Some(path), None) => {
+            engine.unlock_document(&job, &path, password.as_deref().unwrap_or_default(), &target).await
+        }
+        (None, Some(file)) => {
+            let files = picked.take(&[file])?;
+            engine.convert_document(&job, &files[0], password.as_deref(), &target).await
+        }
+        _ => Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
+    };
+    if let Err(error) = made {
+        // Closing the viewer may have ended this halfway through the file.
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
+    opened.files.lock().unwrap().insert(id.clone(), target);
+    Ok(id)
+}
+
+#[tauri::command]
+fn close_document(opened: State<'_, OpenedDocuments>, id: String) {
+    if let Some(path) = opened.files.lock().unwrap().remove(&id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Opens a link of a document in the browser or mail program of the system.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<()> {
+    let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다"));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(failed)
+}
+
 #[tauri::command]
 fn forget_files(picked: State<'_, PickedFiles>, ids: Vec<String>) {
     let mut files = picked.files.lock().unwrap();
@@ -184,17 +264,39 @@ fn forget_files(picked: State<'_, PickedFiles>, ids: Vec<String>) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn upload_bundle(
     engine: App<'_>,
     picked: State<'_, PickedFiles>,
     job: String,
+    storage: Option<String>,
     title: String,
     memo: String,
     tags: Option<Vec<String>>,
     files: Vec<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.upload_bundle(&job, &title, &memo, &tags.unwrap_or_default(), files).await
+    engine.upload_bundle(&job, storage.as_deref(), &title, &memo, &tags.unwrap_or_default(), files).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn update_bundle(
+    engine: App<'_>,
+    picked: State<'_, PickedFiles>,
+    job: String,
+    bundle_id: String,
+    storage: Option<String>,
+    title: String,
+    memo: String,
+    tags: Vec<String>,
+    keep_file_ids: Vec<String>,
+    files: Vec<String>,
+) -> Result<Value> {
+    let files = picked.take(&files)?;
+    engine
+        .update_bundle(&job, &bundle_id, storage.as_deref(), &title, &memo, &tags, &keep_file_ids, files)
+        .await
 }
 
 #[tauri::command]
@@ -248,22 +350,6 @@ async fn download(
 #[tauri::command]
 fn cancel_download(engine: App<'_>, id: String) {
     engine.cancel_download(&id);
-}
-
-/// Opens the folder of a download with its file selected.
-#[tauri::command]
-async fn show_download(engine: App<'_>, id: String) -> Result<()> {
-    let missing = || ArielError::local("FILE_MISSING", "저장한 파일을 찾을 수 없습니다");
-    let file = engine.downloaded_file(&id).ok_or_else(missing)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        if file.exists() {
-            return system::show_in_folder(&file).map_err(failed);
-        }
-        let folder = file.parent().filter(|folder| folder.is_dir()).ok_or_else(missing)?;
-        system::open_folder(folder).map_err(failed)
-    })
-    .await
-    .map_err(failed)?
 }
 
 #[tauri::command]
@@ -351,12 +437,15 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         pick_files,
         paste_files,
         forget_files,
+        open_document,
+        close_document,
+        open_link,
         upload_bundle,
+        update_bundle,
         send_direct,
         cancel_job,
         download,
         cancel_download,
-        show_download,
         set_auto_receive,
         set_launch_at_startup,
         pick_save_folder,

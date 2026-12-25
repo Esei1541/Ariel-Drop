@@ -54,7 +54,6 @@ import com.arieldrop.app.ui.components.ArielSpinner
 import com.arieldrop.app.ui.components.BundleSearchBar
 import com.arieldrop.app.ui.components.CenteredStatus
 import com.arieldrop.app.ui.components.FileRail
-import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailAction
 import com.arieldrop.app.ui.components.RailFile
@@ -64,7 +63,10 @@ import com.arieldrop.app.ui.components.TagChips
 import com.arieldrop.app.ui.components.TagSuggestionMenu
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isDocumentFile
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.theme.ArielButton
@@ -81,7 +83,7 @@ import java.util.Locale
 
 private val BundleDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
-private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
+private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
 
 internal fun formatBundleDate(epochMillis: Long): String =
     BundleDateFormat.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
@@ -89,8 +91,11 @@ internal fun formatBundleDate(epochMillis: Long): String =
 private fun BundleDto.displayTitle(): String =
     title?.takeIf { it.isNotBlank() } ?: formatBundleDate(createdAt)
 
-private fun FileDto.isImageFile(): Boolean =
+internal fun FileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
+
+/** Files the lightbox can show. */
+internal fun FileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile() || isDocumentFile()
 
 private fun FileDto.toRailFile() = RailFile(
     key = id,
@@ -98,6 +103,9 @@ private fun FileDto.toRailFile() = RailFile(
     sizeBytes = size,
     mimeType = mimeType,
     isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
+    durationSec = durationSec,
     blockTag = "file_block_$id",
     previewTag = "file_preview_$id",
     actionTag = "file_save_$id",
@@ -115,7 +123,10 @@ fun DownloadScreen(
     var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     // Kept out here, so that a refresh does not lose the scroll position.
     val listState = rememberLazyListState()
-    val visible = remember(state.bundles, state.searchQuery, state.searchCategory, state.bookmarkOnly) {
+    val visible = remember(
+        state.bundles, state.searchQuery, state.searchTags, state.searchSlots, state.searchActiveSlot,
+        state.searchCategory, state.bookmarkOnly,
+    ) {
         state.visibleBundles()
     }
     val header: (@Composable RowScope.() -> Unit)? = if (state.isDeleteMode) {
@@ -134,17 +145,11 @@ fun DownloadScreen(
         state = state,
         onIntent = onIntent,
         modifier = modifier,
-        titleBadge = {
-            FloatingCountBadge(
-                count = state.totalBundleCount,
-                tag = "download_header_count_badge",
-                size = 24.dp,
-                floating = false,
-            )
-        },
+        besideTitle = { StorageBesideTitle(state, onIntent) },
         headerAction = { DownloadActions(state, onIntent) },
         header = header,
         bottomBar = bottomBar,
+        keepHeaderBottomGap = state.bundles.isNotEmpty(),
     ) { bodyModifier ->
         when {
             state.bundles.isEmpty() && state.deviceStatus != DeviceStatus.APPROVED ->
@@ -177,7 +182,7 @@ fun DownloadScreen(
 
     previewTarget?.let { (bundleId, fileId) ->
         val images = state.bundles.find { it.id == bundleId }
-            ?.files?.sortedBy { it.sortOrder }?.filter { it.isImageFile() }.orEmpty()
+            ?.files?.sortedBy { it.sortOrder }?.filter { it.isPreviewable() }.orEmpty()
         val initialIndex = images.indexOfFirst { it.id == fileId }
         if (initialIndex >= 0) {
             ImageLightboxDialog(
@@ -340,14 +345,16 @@ private fun BundleBrowser(
                     }
                 },
         ) {
-            Spacer(Modifier.height(SearchBarHeight + 8.dp))
+            Spacer(Modifier.height(SearchBarHeight + 2.dp))
             val rest = Modifier
                 .weight(1f)
                 .fillMaxWidth()
             when {
                 visible.isNotEmpty() -> LazyColumn(
                     state = listState,
-                    modifier = rest.testTag("bundle_list"),
+                    modifier = rest
+                        .verticalEdgeFade(listState, fadeBottom = if (state.isDeleteMode) 14.dp else 0.dp)
+                        .testTag("bundle_list"),
                     contentPadding = ListPadding,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -361,7 +368,8 @@ private fun BundleBrowser(
                         )
                     }
                 }
-                state.searchQuery.isBlank() && state.bookmarkOnly -> StatusCard(
+                state.searchQuery.isBlank() && state.searchTags.isEmpty() &&
+                    state.searchSlots.all { it.isBlank() } && state.bookmarkOnly -> StatusCard(
                     text = "북마크된 파일 묶음이 없어요",
                     tag = "download_bookmark_empty",
                     modifier = rest,
@@ -396,15 +404,15 @@ private fun BundleBrowser(
                 modifier = menuPlace,
             )
         } else if (state.searchSuggestOpen) {
-            val suggestions = remember(state.bundles, state.searchQuery, state.bookmarkOnly) { state.tagSuggestions() }
+            val suggestions = remember(
+                state.bundles, state.searchTags, state.searchSlots, state.searchActiveSlot, state.bookmarkOnly,
+            ) { state.tagSuggestions() }
             if (suggestions.isNotEmpty()) {
                 TagSuggestionMenu(
                     suggestions = suggestions,
-                    onPick = {
-                        onIntent(ArielIntent.PickTagSuggestion(it))
-                        focusManager.clearFocus()
-                    },
-                    modifier = menuPlace,
+                    onPick = { onIntent(ArielIntent.PickTagSuggestion(it)) },
+                    // Begins behind the category button.
+                    modifier = menuPlace.padding(start = 84.dp),
                 )
             }
         }
@@ -482,7 +490,7 @@ private fun BundleCard(
     }
 }
 
-/** Title with its bookmark, date and size, memo and tags. */
+/** Title with its edit button and bookmark, date and size, memo and tags. */
 @Composable
 private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
     Row(
@@ -501,15 +509,25 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
                 .testTag("bundle_title_${bundle.id}"),
         )
         if (!state.isDeleteMode) {
-            ArielFramelessIconButton(
-                contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
-                onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
-                enabled = bundle.id !in state.bookmarkingBundleIds,
-                disabledAlpha = 1f,
-                touchSize = 30.dp,
-                modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
-            ) {
-                BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                ArielFramelessIconButton(
+                    contentDescription = "묶음 수정",
+                    onClick = { onIntent(ArielIntent.OpenBundleEdit(bundle)) },
+                    touchSize = 30.dp,
+                    modifier = Modifier.testTag("bundle_edit_btn_${bundle.id}"),
+                ) {
+                    ArielIconImage(ArielIcon.PENCIL, ArielColors.InkMuted, 16.dp)
+                }
+                ArielFramelessIconButton(
+                    contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
+                    onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
+                    enabled = bundle.id !in state.bookmarkingBundleIds,
+                    disabledAlpha = 1f,
+                    touchSize = 30.dp,
+                    modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
+                ) {
+                    BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+                }
             }
         } else if (bundle.bookmarked) {
             Box(Modifier.testTag("bundle_bookmark_mark_${bundle.id}")) {
@@ -544,6 +562,8 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
     if (bundle.tags.isNotEmpty()) {
         TagChips(
             tags = bundle.tags,
+            // In delete mode a tap on a tag selects the card like any other part of it.
+            onTagClick = if (state.isDeleteMode) null else { tag -> onIntent(ArielIntent.ClickBundleTag(tag)) },
             modifier = Modifier
                 .padding(bottom = 10.dp)
                 .testTag("bundle_tags_${bundle.id}"),
@@ -612,7 +632,7 @@ private fun DeleteConfirmBar(state: ArielUiState, onIntent: (ArielIntent) -> Uni
         modifier = Modifier
             .testTag("delete_confirm_bar")
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
             .frostedPanel()
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

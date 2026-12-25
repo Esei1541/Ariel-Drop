@@ -1,7 +1,7 @@
 // Drives the real app on Linux against the real backend. Started by scripts/test-desktop.sh.
 // usage: node desktop/smoke/local.mjs <app built with `smoke`> <out dir>
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -15,7 +15,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ariel-local-'));
 const HOME = path.join(WORK, 'home');
 const SCRIPTS = path.join(WORK, 'tmp', 'ariel-smoke');
-const OPENED = path.join(WORK, 'opened');
 const OTHER = path.join(WORK, '다른 폴더');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -68,6 +67,19 @@ const typeInto = (selector, value) =>
     if (!el) throw new Error('nothing to type into: ' + ${JSON.stringify(selector)});
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));`);
+/** Types into the tag search letter by letter, as its pills and texts share one editable line. */
+const typeTagSearch = (value) =>
+  inPage(`const el = document.querySelector('[data-testid=download-search-input]');
+    if (!el?.isContentEditable) throw new Error('no tag search to type into');
+    el.focus();
+    for (const letter of ${JSON.stringify(value)}) document.execCommand('insertText', false, letter);`);
+/** Tags of the pills in the tag search. */
+const searchPills = () =>
+  inPage(`return [...document.querySelectorAll('[data-testid=download-search-input] .search-tag-pill')].map((el) => el.dataset.tag)`);
+const chooseSearchCategory = async (category) => {
+  await click('[data-testid=search-category-btn]');
+  await click(`[data-testid=search-category-${category}]`);
+};
 /** Titles of the bundles the download screen shows. */
 const shownTitles = () =>
   inPage(`return [...document.querySelectorAll('[data-testid^=bundle-card-] .bundle-title')].map((el) => el.textContent)`);
@@ -101,20 +113,17 @@ async function startBackend() {
   return { child, ...JSON.parse(line) };
 }
 
-/** Starts the app with a home of its own. Folders it opens are written down instead. */
+/** Starts the app with a home of its own. */
 function startApp() {
-  const bin = path.join(WORK, 'bin');
-  for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, bin, OTHER]) {
+  for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, OTHER]) {
     fs.mkdirSync(folder, { recursive: true });
   }
   fs.writeFileSync(path.join(HOME, '.config/user-dirs.dirs'), 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n');
-  fs.writeFileSync(path.join(bin, 'xdg-open'), `#!/bin/sh\necho "$1" >> "${OPENED}"\n`, { mode: 0o755 });
   const log = fs.openSync(path.join(OUT, 'app.log'), 'w');
   const env = {
     ...process.env,
     HOME,
     TMPDIR: path.join(WORK, 'tmp'),
-    PATH: `${bin}:${process.env.PATH}`,
     XDG_CONFIG_HOME: path.join(HOME, '.config'),
     XDG_DATA_HOME: path.join(HOME, '.local/share'),
     WEBKIT_DISABLE_COMPOSITING_MODE: '1',
@@ -125,6 +134,8 @@ function startApp() {
 async function startProxy(upstreamUrl) {
   const { hostname, port } = new URL(upstreamUrl);
   const sockets = new Set();
+  /** Path and range of every request that reached the backend through here. */
+  const requests = [];
   let blocked = false;
   const server = net.createServer((client) => {
     if (blocked) {
@@ -140,6 +151,13 @@ async function startProxy(upstreamUrl) {
       client.destroy();
       upstream.destroy();
     };
+    // The app writes the head of a request in one go.
+    client.on('data', (data) => {
+      const [, target] = /^[A-Z]+ (\S+) HTTP\/1\.1\r\n/.exec(data.subarray(0, 2048).toString('latin1')) ?? [];
+      if (!target) return;
+      const [head] = data.toString('latin1').split('\r\n\r\n', 1);
+      requests.push({ path: target, range: /^range: (.+)$/im.exec(head)?.[1].trim() ?? null });
+    });
     client.on('error', drop);
     upstream.on('error', drop);
     client.on('close', drop);
@@ -151,6 +169,8 @@ async function startProxy(upstreamUrl) {
   const addr = server.address();
   return {
     url: `http://127.0.0.1:${addr.port}`,
+    /** Ranges the backend was asked for of one path. */
+    rangesOf: (path) => requests.filter((request) => request.path === path).map(({ range }) => range),
     cut() {
       blocked = true;
       for (const s of [...sockets]) s.destroy();
@@ -207,32 +227,69 @@ await step('register and get approved', async () => {
   await clickText('기기 등록');
   await until('the registration', async () => (await state()).status === 'PENDING');
   const [device] = (await api('/api/v1/admin/devices')).items;
-  await api(`/api/v1/admin/devices/${device.id}/approve`, { method: 'POST' });
+  await api(`/api/v1/admin/devices/${device.id}/approve`, {
+    method: 'POST',
+    headers: { 'X-Ariel-Admin': '1' },
+  });
   await until('the approval', async () => (await state()).status === 'APPROVED');
 });
 
 await step('upload files from disk', async () => {
+  const win = await command('smoke_window');
+  assert.equal(Math.round(win.width), 1440, `unexpected default width: ${win.width}`);
+  assert.equal(Math.round(win.height), 940, `unexpected default height: ${win.height}`);
   const files = { '여행 사진.png': picture, '큰 파일.bin': big };
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(WORK, name), content);
   await home();
   await click('[data-testid=pc-nav-upload]');
+  const emptyMetrics = await inPage(`const form = document.querySelector('.pc-upload-form');
+    const last = form.lastElementChild.getBoundingClientRect();
+    const box = form.getBoundingClientRect();
+    return {
+      scrollHeight: form.scrollHeight,
+      clientHeight: form.clientHeight,
+      slack: Math.round(box.bottom - last.bottom),
+    };`);
+  assert.ok(
+    emptyMetrics.scrollHeight <= emptyMetrics.clientHeight,
+    `empty upload form overflows: ${JSON.stringify(emptyMetrics)}`,
+  );
   await command('smoke_drop', { paths: Object.keys(files).map((name) => path.join(WORK, name)) });
   await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
+  const filledMetrics = await inPage(`const form = document.querySelector('.pc-upload-form');
+    const last = form.lastElementChild.getBoundingClientRect();
+    const box = form.getBoundingClientRect();
+    const title = document.querySelector('[data-testid=upload-title-input]').getBoundingClientRect();
+    const footer = document.querySelector('.pc-upload-footer').getBoundingClientRect();
+    return {
+      scrollHeight: form.scrollHeight,
+      clientHeight: form.clientHeight,
+      slack: Math.round(box.bottom - last.bottom),
+      leftDiff: Math.abs(title.left - footer.left),
+      rightDiff: Math.abs(title.right - footer.right),
+    };`);
+  console.log(`  upload metrics: empty=${JSON.stringify(emptyMetrics)} filled=${JSON.stringify(filledMetrics)}`);
+  screenshot('upload-filled');
+  assert.ok(
+    filledMetrics.scrollHeight <= filledMetrics.clientHeight,
+    `filled upload form overflows: ${JSON.stringify(filledMetrics)}`,
+  );
+  assert.ok(filledMetrics.leftDiff <= 1.5, `upload left misaligned: ${JSON.stringify(filledMetrics)}`);
+  assert.ok(filledMetrics.rightDiff <= 1.5, `upload right misaligned: ${JSON.stringify(filledMetrics)}`);
   await click('[data-testid=upload-submit-btn]');
   const bundle = await until('the upload', async () => (await api('/api/v1/bundles')).items[0]);
   const hashes = Object.fromEntries(bundle.files.map((file) => [file.originalName, file.sha256]));
   assert.deepEqual(hashes, { '여행 사진.png': sha256(picture), '큰 파일.bin': sha256(big) });
 });
 
-await step('save a file into another folder and tell where it is', async () => {
+await step('save a file into another folder', async () => {
   await home();
   await click('[data-testid=pc-nav-download]');
   await until('the bundle', async () => (await text()).includes('ZIP으로 다운로드'));
   await choose(OTHER);
   await click('[aria-label="여행 사진.png 다운로드"]');
-  const { location } = await finished('file');
+  await finished('file');
   assert.equal(sha256(fs.readFileSync(path.join(OTHER, '여행 사진.png'))), sha256(picture));
-  await until('the place on the screen', async () => (await text()).includes(location));
   screenshot('saved');
 });
 
@@ -244,14 +301,12 @@ await step('download nothing when the dialog is closed', async () => {
   assert.equal(JSON.stringify((await state()).downloads), before);
 });
 
-await step('save all files into one folder and open it', async () => {
+await step('save all files into one folder', async () => {
   await choose(OTHER);
   await clickText('한 번에 다운로드');
   assert.equal((await finished('all')).savedCount, 2);
   assert.equal(sha256(fs.readFileSync(path.join(OTHER, '큰 파일.bin'))), sha256(big));
   assert.ok(!fs.readdirSync(OTHER).some((name) => name.endsWith('.part')));
-  await clickText('폴더 열기');
-  await until('the opened folder', () => fs.readFileSync(OPENED, 'utf8').trim() === OTHER);
 });
 
 await step('save a bundle as ZIP', async () => {
@@ -305,19 +360,45 @@ await step('paste copied files and upload them', async () => {
 await step('upload with tags, search, bookmark and delete several bundles', async () => {
   const bundles = async () => (await api('/api/v1/bundles')).items;
   const before = (await bundles()).map(({ id }) => id).sort();
-  for (const [title, tags] of [['스모크 하나', '스모크,바다,'], ['스모크 둘', '스모크,']]) {
+  const uploadTags = () =>
+    inPage(`return [...document.querySelectorAll('[data-testid=upload-tag-list] .tag-chip')].map((el) => el.textContent)`);
+  for (const [title, tags] of [['스모크 하나', ['스모크', '바다']], ['스모크 둘', ['스모크']]]) {
     const file = path.join(WORK, `${title}.txt`);
     fs.writeFileSync(file, title);
     await openUpload();
     await command('smoke_drop', { paths: [file] });
     await until('the file', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
     await typeInto('[data-testid=upload-title-input]', title);
-    await typeInto('[data-testid=upload-tag-input]', tags);
+    if (title === '스모크 하나') {
+      // A blank ends each tag at once.
+      for (const [index, tag] of tags.entries()) {
+        await typeInto('[data-testid=upload-tag-input]', `${tag} `);
+        await until('the tag', async () => (await uploadTags()).length === index + 1);
+      }
+    } else {
+      // The tag of the first bundle is suggested above the field.
+      await typeInto('[data-testid=upload-tag-input]', '스모');
+      const suggestion = '[data-testid="upload-tag-suggest-스모크"]';
+      await until('the suggested tag', () =>
+        inPage(`return document.querySelector(${JSON.stringify(suggestion)}) !== null`),
+      );
+      const menu = await inPage(`const box = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect();
+        const form = document.querySelector('.pc-upload-form');
+        return {
+          gap: box('upload-tag-input').top - box('upload-tag-suggest-menu').bottom,
+          overflows: form.scrollHeight > form.clientHeight,
+        };`);
+      screenshot('upload-tag-suggest');
+      assert.ok(menu.gap >= 0 && !menu.overflows, `tag suggestions misplaced: ${JSON.stringify(menu)}`);
+      await click(suggestion);
+    }
+    assert.deepEqual(await uploadTags(), tags.map((tag) => `#${tag}`));
+    assert.equal(await inPage(`return document.querySelector('[data-testid=upload-tag-input]').value`), '');
     await click('[data-testid=upload-submit-btn]');
     const bundle = await until('the tagged upload', async () =>
       (await bundles()).find((item) => item.title === title),
     );
-    assert.deepEqual(bundle.tags, tags.split(',').filter(Boolean));
+    assert.deepEqual(bundle.tags, tags);
     await until('the empty screen', () =>
       inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
     );
@@ -326,6 +407,40 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await home();
   await click('[data-testid=pc-nav-download]');
   await until('the new bundles', async () => (await shownTitles()).includes('스모크 둘'));
+  const align = await inPage(`const list = document.querySelector('.pc-panel-scroll');
+    const bar = document.querySelector('.download-search-bar').getBoundingClientRect();
+    const card = document.querySelector('[data-testid^=bundle-card-]').getBoundingClientRect();
+    return {
+      overflows: list.scrollHeight > list.clientHeight,
+      leftDiff: Math.abs(card.left - bar.left),
+      rightDiff: Math.abs(card.right - bar.right),
+    };`);
+  screenshot('download-scroll');
+  assert.ok(align.overflows, `download list should scroll to test scrollbar: ${JSON.stringify(align)}`);
+  assert.ok(align.leftDiff <= 1.5, `download card left misaligned: ${JSON.stringify(align)}`);
+  assert.ok(align.rightDiff <= 1.5, `download card right misaligned: ${JSON.stringify(align)}`);
+
+  // Every pill of the tag search has to match.
+  await chooseSearchCategory('tag');
+  await typeTagSearch('#스모크 ');
+  await until('both tagged bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await typeTagSearch('바다 ');
+  await until('the bundle with both tags', async () => (await shownTitles()).join() === '스모크 하나');
+  assert.deepEqual(await searchPills(), ['스모크', '바다']);
+  screenshot('tag-search');
+
+  // The tags of a card add up in the same way.
+  await click('[data-testid=search-clear-btn]');
+  await until('the whole list', async () => (await shownTitles()).length > 2);
+  await click('[aria-label="스모크 태그로 검색"]');
+  await until('the tag of the card', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await click('[aria-label="바다 태그로 검색"]');
+  await until('both tags of the card', async () => (await shownTitles()).join() === '스모크 하나');
+  assert.deepEqual(await searchPills(), ['스모크', '바다']);
+  await click('[data-testid=search-clear-btn]');
+  await chooseSearchCategory('all');
+  await until('the whole list again', async () => (await shownTitles()).length > 2);
+
   await typeInto('[data-testid=download-search-input]', '#바다');
   await until('the search result', async () => (await shownTitles()).join() === '스모크 하나');
 
@@ -337,9 +452,28 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await until('the whole list', async () => (await shownTitles()).includes('스모크 둘'));
   await click('[data-testid=bookmark-filter-btn]');
   await until('the bookmarks', async () => (await shownTitles()).join() === '스모크 하나');
+
+  // Edit the bookmarked bundle while bookmarkOnly filter is active: mark old file, add new file, update metadata
+  await click('[data-testid^=bundle-edit-btn-]');
+  await until('the edit screen', async () => (await text()).includes('수정하기'));
+  await click('[data-testid^=edit-remove-existing-btn-]');
+  await until('marked for delete', async () => (await text()).includes('1개 삭제 예정'));
+  const extraFile = path.join(WORK, '추가된 파일.txt');
+  fs.writeFileSync(extraFile, 'edited content');
+  await command('smoke_drop', { paths: [extraFile] });
+  await until('the new badge', () => inPage(`return document.querySelectorAll('.file-badge-new').length === 1`));
+  await typeInto('[data-testid=edit-title-input]', '스모크 수정본');
+  await typeInto('[data-testid=edit-tag-input]', '수정태그');
+  await click('[data-testid=edit-submit-btn]');
+  await until('the edited bundle in filtered list', async () => (await shownTitles()).join() === '스모크 수정본');
+  const editedOnServer = (await bundles()).find((item) => item.title === '스모크 수정본');
+  assert.ok(editedOnServer);
+  assert.ok(editedOnServer.tags.includes('수정태그'));
+  assert.deepEqual(editedOnServer.files.map((f) => f.originalName), ['추가된 파일.txt']);
+
   await click('[data-testid=bookmark-filter-btn]');
   await typeInto('[data-testid=download-search-input]', '#스모크');
-  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 하나');
+  await until('both bundles', async () => (await shownTitles()).join() === '스모크 둘,스모크 수정본');
 
   await click('[data-testid=bulk-delete-mode-btn]');
   await click('[data-testid=select-all-btn]');
@@ -357,7 +491,61 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await openUpload();
 });
 
-await step('receive a direct transfer', async () => {
+await step('add a storage, use it, move a bundle there and delete it', async () => {
+  const card = () => inPage(`return document.querySelector('[data-testid=pc-storage-gauge]').textContent`);
+  const pickStorage = async (button, id) => {
+    await click(`[data-testid=${button}]`);
+    await click(`[data-testid="storage-option-${id}"]`);
+  };
+  const inStorage = async (id) =>
+    (await api(`/api/v1/bundles?storageId=${id}`)).items.map(({ title }) => title);
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the storages', () => inPage(`return document.querySelector('[data-testid=storage-server]') !== null`));
+  await click('[data-testid=storage-add-btn]');
+  await typeInto('[data-testid=storage-name-input]', '업무');
+  await typeInto('[data-testid=storage-gb-input]', '1');
+  screenshot('storage-form');
+  await click('[data-testid=storage-save-btn]');
+  const work = await until('the new storage', async () => (await api('/api/v1/storages')).items[1]?.id);
+  await until('its row', () => inPage(`return document.querySelector('[data-testid="storage-delete-${work}"]') !== null`));
+
+  await home();
+  await pickStorage('pc-storage-gauge', work);
+  assert.match(await card(), /^업무/);
+  screenshot('storage-lobby');
+  await click('[data-testid=pc-nav-upload]');
+  const file = path.join(WORK, '업무 자료.txt');
+  fs.writeFileSync(file, 'work');
+  await command('smoke_drop', { paths: [file] });
+  await until('the picked file', async () => (await text()).includes('업무 자료.txt'));
+  await typeInto('[data-testid=upload-title-input]', '업무 묶음');
+  await click('[data-testid=upload-submit-btn]');
+  await until('the upload', async () => (await inStorage(work)).join() === '업무 묶음');
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle', async () => (await shownTitles()).join() === '업무 묶음');
+  await click('[data-testid^=bundle-edit-btn-]');
+  await pickStorage('storage-title-btn', 'default');
+  await click('[data-testid=edit-submit-btn]');
+  await until('the move', async () => (await inStorage('default')).includes('업무 묶음'));
+  assert.deepEqual(await inStorage(work), []);
+  await until('the empty list', async () => (await text()).includes('저장된 파일 묶음이 없어요'));
+
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await click(`[data-testid="storage-delete-${work}"]`);
+  await until('the question', async () => (await text()).includes("'업무' 스토리지를 삭제할까요?"));
+  await click('[data-testid=alert-confirm-btn]');
+  await until('the deletion', async () => (await api('/api/v1/storages')).items.length === 1);
+  await until('the first storage', async () => /^STORAGE/.test(await card()));
+  const [moved] = (await api('/api/v1/bundles')).items.filter(({ title }) => title === '업무 묶음');
+  await api(`/api/v1/bundles/${moved.id}`, { method: 'DELETE' });
+  await openUpload();
+});
+
+await step('receive a direct transfer via inbox and check read-only history', async () => {
   const [device] = (await api('/api/v1/admin/devices')).items;
   const form = new FormData();
   form.append('targetDeviceId', device.id);
@@ -367,8 +555,25 @@ await step('receive a direct transfer', async () => {
     const { pending } = await state();
     return pending.length === 1 && pending;
   });
-  await command('accept_transfer', { id: transfer.id });
+  await home();
+  await until('the inbox button and badge on lobby', async () =>
+    inPage(`return document.querySelector('[data-testid=pc-nav-inbox]') !== null && document.querySelector('[data-testid=pc-inbox-badge]')?.textContent === '1'`),
+  );
+  await click('[data-testid=pc-nav-inbox]');
+  await until('the pending inbox card', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-pending-card-${transfer.id}"]') !== null`),
+  );
+  screenshot('inbox-pending');
+  await click(`[data-testid="inbox-accept-btn-${transfer.id}"]`);
+  await until('the received history card', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-history-card-${transfer.id}"]') !== null && (document.body.innerText || '').includes('수신 완료')`),
+  );
   assert.equal(fs.readFileSync(path.join(HOME, 'Downloads/ArielDrop/직접.txt'), 'utf8'), 'hello');
+  await click(`[data-testid="inbox-history-card-${transfer.id}"]`);
+  await until('the expanded history file row', async () =>
+    inPage(`return document.querySelector('[data-testid="inbox-history-card-${transfer.id}"].open .inbox-file-row')?.textContent?.includes('직접.txt')`),
+  );
+  screenshot('inbox-history');
 });
 
 await step('recover connection automatically after network outage', async () => {
@@ -391,6 +596,252 @@ await step('recover connection automatically after network outage', async () => 
     return current.online === true && (await text()).includes('연결됨') && (await text()).includes('회복 확인 묶음');
   }, 15);
   screenshot('recovered');
+});
+
+// No `<video>` here: whether it plays depends on the GStreamer codecs of this computer.
+await step('stream a video through the app', async () => {
+  const chunk = 4 * 1024 * 1024;
+  const clip = path.join(WORK, '영상.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25:duration=4',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clip]);
+  // A box that players skip, so that the file is larger than one piece.
+  const padding = Buffer.alloc(6 * 1024 * 1024);
+  padding.writeUInt32BE(padding.length, 0);
+  padding.write('free', 4, 'ascii');
+  fs.appendFileSync(clip, padding);
+  const content = fs.readFileSync(clip);
+  const size = content.length;
+
+  await openUpload();
+  await command('smoke_drop', { paths: [clip] });
+  const [file] = await uploadPasted('영상');
+
+  /** Asks as a player does, from the page. */
+  const fetchIn = (address, range, method = 'GET') =>
+    inPage(`const response = await fetch(${address}, ${JSON.stringify({ method, cache: 'no-store', headers: range ? { Range: range } : {} })});
+      const bytes = await response.arrayBuffer();
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      return {
+        status: response.status,
+        type: response.headers.get('content-type'),
+        range: response.headers.get('content-range'),
+        length: response.headers.get('content-length'),
+        size: bytes.byteLength,
+        first: new Uint8Array(bytes)[0],
+        sha256: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join(''),
+        text: (response.headers.get('content-type') ?? '').includes('mpegurl') ? new TextDecoder().decode(bytes) : null,
+      };`);
+  const src = (url) => `window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(url.slice(1))}, 'ariel')`;
+  /** The form that keeps its slashes, which HLS playlists need. */
+  const playlistSrc = (url) => `window.__TAURI_INTERNALS__.convertFileSrc('', 'ariel') + ${JSON.stringify(url.slice(1))}`;
+  const assertPiece = (answer, first, last) => {
+    assert.equal(answer.status, 206);
+    assert.equal(answer.type, 'video/mp4');
+    assert.equal(answer.range, `bytes ${first}-${last}/${size}`);
+    assert.equal(answer.sha256, sha256(content.subarray(first, last + 1)));
+  };
+
+  const manifest = await command('request', { method: 'GET', path: `${file.videoManifestUrl}?prefer=360p` });
+  assert.deepEqual(manifest.qualities.map(({ id }) => id), ['original', '360p']);
+  const playlistUrl = manifest.qualities[1].url;
+
+  // The local proxy, which the page knows from its first moment on.
+  const base = await inPage('return window.__ARIEL_MEDIA_BASE__');
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+\/m\/[0-9a-f]{64}$/);
+  assert.equal((await state()).mediaProxyUrl, base);
+  const proxied = (url) => JSON.stringify(`${base}${url}`);
+  const http = proxied(file.videoStreamUrl);
+  const asked = () => proxy.rangesOf(file.videoStreamUrl);
+  assert.deepEqual(asked(), []);
+  // Many at once share a request, and later ones need none.
+  const together = await inPage(`const answers = await Promise.all(Array.from({ length: 6 }, () =>
+      fetch(${http}, { cache: 'no-store', headers: { Range: 'bytes=0-1' } })));
+    return answers.map((answer) => answer.status);`);
+  assert.deepEqual(together, Array(6).fill(206));
+  for (let again = 0; again < 5; again += 1) assertPiece(await fetchIn(http, 'bytes=0-1'), 0, 1);
+  assertPiece(await fetchIn(http), 0, chunk - 1);
+  assertPiece(await fetchIn(http, 'bytes=0-'), 0, chunk - 1);
+  assertPiece(await fetchIn(http, `bytes=${chunk}-`), chunk, size - 1);
+  assertPiece(await fetchIn(http, `bytes=${chunk - 10}-${chunk + 9}`), chunk - 10, chunk + 9);
+  assertPiece(await fetchIn(http, 'bytes=-100'), size - 100, size - 1);
+  const past = await fetchIn(http, `bytes=${size}-`);
+  assert.deepEqual([past.status, past.range, past.size], [416, `bytes */${size}`, 0]);
+  const head = await fetchIn(http, null, 'HEAD');
+  assert.deepEqual([head.status, head.type, head.length, head.size], [200, 'video/mp4', String(size), 0]);
+  const blocks = [`bytes=0-${chunk - 1}`, `bytes=${chunk}-${2 * chunk - 1}`];
+  assert.deepEqual(asked(), blocks);
+
+  // A playlist grows while the server encodes, so each look at it has to reach the server.
+  for (let look = 1; look <= 2; look += 1) {
+    const list = await fetchIn(proxied(playlistUrl));
+    assert.equal(list.status, 200);
+    assert.match(list.text, /^#EXTM3U[\s\S]*seg_0000\.ts/);
+    assert.equal(proxy.rangesOf(playlistUrl).length, look);
+  }
+  const relative = JSON.stringify(new URL('seg_0000.ts', `${base}${playlistUrl}`).href);
+  const part = await fetchIn(relative);
+  assert.deepEqual([part.status, part.type, part.first], [200, 'video/mp2t', 0x47]);
+
+  const wrong = base.replace(/[0-9a-f]{64}$/, '0'.repeat(64));
+  assert.equal((await fetch(`${wrong}${file.videoStreamUrl}`)).status, 404);
+  assert.equal((await fetch(`${new URL(base).origin}${file.videoStreamUrl}`)).status, 404);
+  assert.equal((await fetchIn(proxied('/api/v1/devices/me'))).status, 404);
+  assert.equal((await fetch(`${base}${file.videoStreamUrl}`, { method: 'POST' })).status, 405);
+
+  // `ariel://` still answers, from the same blocks.
+  const stream = src(file.videoStreamUrl);
+  assertPiece(await fetchIn(stream), 0, chunk - 1);
+  assertPiece(await fetchIn(stream, 'bytes=0-'), 0, chunk - 1);
+  assertPiece(await fetchIn(stream, `bytes=${chunk}-`), chunk, size - 1);
+  const beyond = await fetchIn(stream, `bytes=${size}-`);
+  assert.deepEqual([beyond.status, beyond.range, beyond.size], [416, `bytes */${size}`, 0]);
+  assert.deepEqual(asked(), blocks);
+
+  const playlist = await fetchIn(playlistSrc(playlistUrl));
+  assert.equal(playlist.status, 200);
+  assert.match(playlist.text, /^#EXTM3U[\s\S]*seg_0000\.ts/);
+  const segment = await fetchIn(src(playlistUrl.replace('index.m3u8', 'seg_0000.ts')));
+  assert.deepEqual([segment.status, segment.type, segment.first], [200, 'video/mp2t', 0x47]);
+  assert.equal((await fetchIn(src('/api/v1/devices/me'))).status, 404);
+
+  // A picked video that was not sent yet comes from the disk, in the same pieces.
+  await command('smoke_clipboard', { paths: [clip] });
+  const [picked] = await command('paste_files');
+  const local = `window.__TAURI_INTERNALS__.convertFileSrc('local/${picked.id}', 'ariel')`;
+  assertPiece(await fetchIn(local), 0, chunk - 1);
+  assertPiece(await fetchIn(local, 'bytes=100-199'), 100, 199);
+  const localHttp = proxied(`/local/${picked.id}`);
+  assertPiece(await fetchIn(localHttp), 0, chunk - 1);
+  assertPiece(await fetchIn(localHttp, 'bytes=100-199'), 100, 199);
+  assertPiece(await fetchIn(localHttp, `bytes=${chunk}-`), chunk, size - 1);
+  await command('forget_files', { ids: [picked.id] });
+  assert.equal((await fetchIn(localHttp)).status, 404);
+
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the video settings', () =>
+    inPage(`return document.querySelector('[data-testid=desk-video-card]')?.textContent.includes('VIDEO STREAMING')`),
+  );
+  screenshot('video-settings');
+});
+
+await step('open documents in the viewer', async () => {
+  const samples = path.join(HERE, '../../backend/tests/fixtures/documents');
+  const canConvert = (() => {
+    try {
+      execFileSync('python3', ['-c', 'import shutil, sys, uno; sys.exit(shutil.which("soffice") is None)'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (!canConvert) console.log('  skipped: office files, as LibreOffice is not installed here');
+  const names = ['plan.pdf', 'locked.pdf', ...(canConvert ? ['plan.docx', 'locked.docx', 'table.hwp'] : [])];
+  const notes = path.join(WORK, '메모.md');
+  fs.writeFileSync(notes, '# 메모\n\n본문 <script>window.hacked = 1</script> [링크](https://example.com)\n');
+  const page = path.join(WORK, 'page.html');
+  fs.writeFileSync(page, '<!doctype html>\n<p class="a">가</p>\n');
+
+  const has = (selector) => inPage(`return document.querySelector(${JSON.stringify(selector)}) !== null`);
+  const pageNumber = () => inPage(`return document.querySelector('[data-testid=document-page-number]')?.textContent`);
+  const open = (name) =>
+    inPage(`const cards = [...document.querySelectorAll('.file-block')];
+      const button = cards.find((card) => card.textContent.includes(${JSON.stringify(name)}))?.querySelector('.file-preview-btn');
+      if (!button) throw new Error('cannot open ' + ${JSON.stringify(name)});
+      button.click();`);
+  const close = () => click('[data-testid=lightbox-close-btn]');
+  const drawn = (what) =>
+    until(what, () => inPage(`return [...document.querySelectorAll('.docv-pages canvas')].some((canvas) => {
+      if (canvas.width < 10) return false;
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < data.length; i += 4) if (data[i] < 100) return true;
+      return false;
+    })`), 60);
+  const unlock = async (password) => {
+    await typeInto('[data-testid=document-password]', password);
+    await inPage(`document.querySelector('.docv-pass').requestSubmit()`);
+  };
+  /** PDFs the app keeps for the page. */
+  const kept = () => {
+    const folder = path.join(HOME, '.local/share', identifier, 'documents');
+    return fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+  };
+  const look = async () => {
+    await open('plan.pdf');
+    await drawn('the PDF');
+    assert.equal(await pageNumber(), '1 / 2');
+    await click('[aria-label="다음 쪽"]');
+    await until('the second page', async () => (await pageNumber()) === '2 / 2');
+    await click('[data-testid=document-fullscreen]');
+    await until('the full screen', () => has('.docv.full .docv-thumbs'));
+    await drawn('the page in the full screen');
+    await until('the small pages', () => inPage(`return [...document.querySelectorAll('.docv-thumb canvas')].every((canvas) => canvas.width > 10)`));
+    const overflow = await inPage(`const el = document.querySelector('.docv-scroll'); return el.scrollWidth - el.clientWidth`);
+    assert.equal(overflow, 0, 'a fitting page scrolls sideways');
+    screenshot('document-full');
+    await click('[aria-label="전체화면 종료"]');
+    await close();
+
+    await open('locked.pdf');
+    await until('the question for a password', () => has('[data-testid=document-password]'));
+    await unlock('wrong');
+    await until('the refusal', async () => (await text()).includes('암호가 맞지 않습니다.'));
+    await unlock('ariel');
+    await drawn('the unlocked PDF');
+    await close();
+    if (!canConvert) return;
+
+    await open('table.hwp');
+    await drawn('the Hangul document');
+    screenshot('document-hangul');
+    await close();
+    await open('locked.docx');
+    await until('the question for a password', () => has('[data-testid=document-password]'), 60);
+    await unlock('ariel');
+    await drawn('the unlocked document');
+    assert.equal(kept().length, 1);
+    await close();
+    await until('the PDF to be gone', () => kept().length === 0);
+    assert.equal((await state()).online, true);
+  };
+
+  // Picked, but not sent yet.
+  await openUpload();
+  await command('smoke_drop', { paths: [...names.map((name) => path.join(samples, name)), notes, page] });
+  await until('the files', () => has('.file-block .file-preview-btn'));
+  await look();
+  if (canConvert) {
+    // Converting takes longer than the two seconds in which it has to be over.
+    const isConverting = () => spawnSync('pgrep', ['-f', `soffice.bin.*${WORK}`]).status === 0;
+    await open('table.hwp');
+    await until('the conversion', isConverting);
+    await close();
+    await until('the end of a conversion that nobody waits for', () => !isConverting(), 2);
+    assert.equal(kept().length, 0);
+  }
+  await open('page.html');
+  await until('the code', () => has('.tk-tag'));
+  await close();
+  await uploadPasted('plan.pdf');
+
+  // Stored on the server.
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle', async () => (await text()).includes('메모.md'));
+  await look();
+  await open('메모.md');
+  await until('the formatted text', () => has('.docv-md h1'));
+  assert.equal(await inPage('return window.hacked ?? null'), null);
+  await close();
+
+  const [bundle] = (await api('/api/v1/bundles')).items;
+  const pdf = bundle.files.find((file) => file.originalName === 'plan.pdf');
+  const status = (url) =>
+    inPage(`return (await fetch(window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(url)}, 'ariel'))).status`);
+  assert.equal(await status(pdf.documentUrl.slice(1)), 206);
+  assert.equal(await status(`${pdf.documentUrl.slice(1)}/unlock`), 404);
+  assert.equal(await status('opened/none'), 404);
+  await assert.rejects(command('open_link', { url: 'file:///etc/passwd' }));
 });
 
 const seconds = ((Date.now() - start) / 1000).toFixed(1);

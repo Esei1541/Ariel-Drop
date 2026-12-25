@@ -3,9 +3,10 @@ import { FileCard } from '../components/FileCard';
 import { FileRail } from '../components/FileRail';
 import { deviceIconName, Icon } from '../components/Icon';
 import { LightboxModal } from '../components/LightboxModal';
+import { isPreviewableFile } from '../document/documentTypes';
 import type { PanelCommonProps } from '../components/panelTypes';
 import type { DirectTransferDto } from '../types/api';
-import { formatBytes, getStoragePercent, isImageMimeType } from '../utils/format';
+import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
 
@@ -58,8 +59,8 @@ export function ReceivePanel({
     });
 
   const files = [...(transfer?.files ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
-  const images = files.filter((file) => isImageMimeType(file.mimeType));
-  const previewIndex = images.findIndex((file) => file.id === previewId);
+  const media = files.filter((file) => isPreviewableFile(file));
+  const previewIndex = media.findIndex((file) => file.id === previewId);
   const progress = state.receiving?.transferId === transferId ? state.receiving : null;
 
   return (
@@ -102,8 +103,11 @@ export function ReceivePanel({
                 size={file.size}
                 mimeType={file.mimeType}
                 thumbnailUrl={file.thumbnailUrl}
+                durationSec={file.durationSec}
                 onPreview={
-                  isImageMimeType(file.mimeType) ? () => setPreviewId(file.id) : undefined
+                  isPreviewableFile(file)
+                    ? () => setPreviewId(file.id)
+                    : undefined
                 }
               />
             ))}
@@ -156,7 +160,7 @@ export function ReceivePanel({
       )}
       {previewIndex >= 0 && (
         <LightboxModal
-          files={images.map((file) => ({ ...file, bundleId: file.transferId }))}
+          files={media.map((file) => ({ ...file, bundleId: file.transferId }))}
           initialIndex={previewIndex}
           onClose={() => setPreviewId(null)}
           readOnly

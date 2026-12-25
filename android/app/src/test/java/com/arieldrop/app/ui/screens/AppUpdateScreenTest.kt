@@ -10,7 +10,7 @@ import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueLine
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
@@ -51,8 +51,7 @@ class AppUpdateScreenTest {
         deviceStatus = DeviceStatus.APPROVED,
         deviceId = "dev-1",
         fingerprint = "0123456789abcdef0123456789abcdef",
-        storage = StorageStatsDto(100L, 1000L, 900L, 1, 1),
-        bundleTotal = 1,
+        storages = listOf(StorageDto("s1", "기본", 100L, 1000L, 900L, 1, 1, unseenCount = 1, limitBytes = 1000L)),
         appUpdate = appUpdate,
     )
 

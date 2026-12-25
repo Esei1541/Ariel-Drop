@@ -12,7 +12,7 @@ mod window;
 
 use std::sync::Arc;
 
-use ariel_core::{Engine, EngineConfig};
+use ariel_core::{start_media_proxy, Engine, EngineConfig};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_notification::NotificationExt;
 
@@ -25,6 +25,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN_ARG).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::PickedFiles::default())
         .manage(host::Announced::default())
@@ -52,11 +53,20 @@ fn main() {
                 fallback_ports: vec![10000, 8443, 443],
                 allow_local_http: cfg!(feature = "smoke"),
             };
+            app.manage(commands::OpenedDocuments::new(config.data_dir.join("documents")));
             clipboard::cleanup_dir(&config.data_dir.join(clipboard::FOLDER));
             // An update started by hand comes back with its window, however the app was launched.
             let updated = std::fs::remove_file(config.data_dir.join(commands::UPDATED_MARK)).is_ok();
             let engine = Engine::new(config, Box::new(host::Host(app.handle().clone())))?;
             app.manage(Arc::clone(&engine));
+            let files = app.handle().clone();
+            let picked = Box::new(move |id: &str| files.state::<commands::PickedFiles>().get(id));
+            let proxy = tauri::async_runtime::block_on(start_media_proxy(Arc::clone(&engine), picked));
+            // Without it videos still play through `ariel://`.
+            match proxy {
+                Ok(base) => _ = app.manage(commands::MediaProxyBase(base)),
+                Err(error) => eprintln!("could not start the media proxy: {error}"),
+            }
             tray::create(app.handle())?;
             window::create(app.handle())?;
             if updated || !std::env::args().any(|arg| arg == HIDDEN_ARG) {
@@ -73,6 +83,9 @@ fn main() {
         .expect("the app starts");
 
     app.run(|_app, event| {
+        if let RunEvent::Exit = &event {
+            _app.state::<commands::OpenedDocuments>().close_all();
+        }
         // A click on the Dock icon or on the app in Finder while it already runs.
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = &event {

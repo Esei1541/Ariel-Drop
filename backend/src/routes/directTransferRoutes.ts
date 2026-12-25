@@ -20,17 +20,29 @@ import {
   sanitizeMimeType,
 } from '../storage/downloadUtils.js';
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
+import type { DocumentService } from '../storage/documentService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
+import type { VideoService } from '../storage/videoService.js';
 import {
+  type DirectTransferInboxResponse,
   type PushDispatchStatus,
   type StagingSession,
   toDirectTransferDto,
   toDirectTransferTargetDto,
 } from '../types.js';
+import { sendDocument, sendUnlockedDocument } from './documentHttp.js';
+import {
+  sendVideoManifest,
+  sendVideoPlaylist,
+  sendVideoSegment,
+  sendVideoStream,
+} from './videoHttp.js';
 
 export interface DirectTransferRoutesDeps {
   db: ArielDatabase;
   directStorage: DirectTransferStorageService;
+  video: VideoService;
+  documents: DocumentService;
   fcmSender: FcmSender;
   eventHub: DirectEventHub;
   config: AppConfig;
@@ -80,7 +92,7 @@ export async function registerDirectTransferRoutes(
   app: FastifyInstance,
   deps: DirectTransferRoutesDeps,
 ): Promise<void> {
-  const { db, directStorage, fcmSender, eventHub, config } = deps;
+  const { db, directStorage, video, documents, fcmSender, eventHub, config } = deps;
   const now = deps.nowProvider ?? Date.now;
 
   app.get('/api/v1/direct-transfers/targets', async (request) => {
@@ -99,6 +111,20 @@ export async function registerDirectTransferRoutes(
     const items = db.listPendingDirectTransfersForDevice(device.id, now());
     return { items: items.map(toDirectTransferDto) };
   });
+
+  app.get(
+    '/api/v1/direct-transfers/inbox',
+    async (request): Promise<DirectTransferInboxResponse> => {
+      const device = requireAuthenticatedDevice(request);
+      await directStorage.purgeExpired();
+      const historyLimit = config.directTransferHistoryLimit;
+      return {
+        pending: db.listInboxPendingDirectTransfers(device.id, now()).map(toDirectTransferDto),
+        history: db.listDirectTransferHistory(device.id, historyLimit).map(toDirectTransferDto),
+        historyLimit,
+      };
+    },
+  );
 
   app.get(
     '/api/v1/direct-transfers/events',
@@ -360,11 +386,12 @@ export async function registerDirectTransferRoutes(
     }
 
     const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
-    if (!file || !file.thumbKey) {
+    const thumbKey = file ? await directStorage.resolveOrCreateThumbKey(file) : null;
+    if (!file || !thumbKey) {
       throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
     }
 
-    const thumbPath = directStorage.resolveThumbPath(file.thumbKey);
+    const thumbPath = directStorage.resolveThumbPath(thumbKey);
     const thumbStat = await statRegularFile(thumbPath);
     if (!thumbStat) {
       throw new NotFoundError('THUMBNAIL_NOT_FOUND', 'Thumbnail not found');
@@ -432,6 +459,95 @@ export async function registerDirectTransferRoutes(
     if (resolved.size === 0) return reply.send(Buffer.alloc(0));
     return reply.send(fs.createReadStream(resolved.filePath));
   });
+
+  /** Only the receiving device may open a file, and only until the transfer is finished. */
+  const findPendingFile = async (request: FastifyRequest<FileParams>) => {
+    const device = requireAuthenticatedDevice(request);
+    await directStorage.purgeExpired();
+
+    const transfer = db.getDirectTransferById(request.params.id);
+    if (!transfer || transfer.targetDeviceId !== device.id) {
+      throw new NotFoundError('DIRECT_TRANSFER_NOT_FOUND', 'Direct transfer not found');
+    }
+    if (transfer.status !== 'PENDING') {
+      throw new AppError(
+        410,
+        'DIRECT_TRANSFER_UNAVAILABLE',
+        `Direct transfer is no longer pending (${transfer.status})`,
+      );
+    }
+    const file = db.getDirectTransferFile(transfer.id, request.params.fileId);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    return file;
+  };
+
+  const findVideo = async (request: FastifyRequest<FileParams>) => {
+    const file = await findPendingFile(request);
+    return { file, source: directStorage.videoSourceOf(file) };
+  };
+
+  // A HEAD request would convert a document only to discard it.
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/document',
+    { exposeHeadRoute: false },
+    async (request, reply) => {
+      const file = await findPendingFile(request);
+      return sendDocument(request, reply, documents, directStorage.documentSourceOf(file), {
+        etag: `"ddocument-${file.sha256}"`,
+        cacheControl: 'private, max-age=3600',
+      });
+    },
+  );
+
+  app.post<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/document/unlock',
+    async (request, reply) => {
+      const file = await findPendingFile(request);
+      return sendUnlockedDocument(request, reply, documents, directStorage.documentSourceOf(file));
+    },
+  );
+
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/video/manifest',
+    async (request, reply) => {
+      const { file, source } = await findVideo(request);
+      const baseUrl = `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/video`;
+      return sendVideoManifest(request, reply, video, source, baseUrl);
+    },
+  );
+
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/video/stream',
+    async (request, reply) => {
+      const { file, source } = await findVideo(request);
+      return sendVideoStream(request, reply, source, {
+        etag: `"dvideo-${file.sha256}"`,
+        cacheControl: 'private, max-age=3600',
+        chunkBytes: config.videoStreamChunkBytes,
+      });
+    },
+  );
+
+  // A HEAD request would start an encoder only to discard its output.
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/video/hls/:quality/index.m3u8',
+    { exposeHeadRoute: false },
+    async (request, reply) =>
+      sendVideoPlaylist(request, reply, video, (await findVideo(request)).source),
+  );
+
+  app.get<FileParams>(
+    '/api/v1/direct-transfers/:id/files/:fileId/video/hls/:quality/:segment',
+    { exposeHeadRoute: false },
+    async (request, reply) =>
+      sendVideoSegment(
+        request,
+        reply,
+        video,
+        (await findVideo(request)).source,
+        'private, max-age=3600',
+      ),
+  );
 
   app.post<IdParams>('/api/v1/direct-transfers/:id/ack', async (request) => {
     const device = requireAuthenticatedDevice(request);

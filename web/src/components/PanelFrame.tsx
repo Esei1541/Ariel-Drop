@@ -6,6 +6,8 @@ interface PanelFrameProps
   extends Pick<HTMLAttributes<HTMLElement>, 'onDragOver' | 'onDragLeave' | 'onDrop'> {
   testId: string;
   title: string;
+  /** After the title. */
+  beside?: ReactNode;
   badge?: number;
   onBackHome: () => void;
   onRefresh?: () => void;
@@ -30,6 +32,7 @@ interface PanelFrameProps
 export function PanelFrame({
   testId,
   title,
+  beside,
   badge,
   onBackHome,
   onRefresh,
@@ -92,8 +95,9 @@ export function PanelFrame({
           {headerReplacement ?? (
             <>
               {backButton}
-              <div className="flex flex-1 items-center gap-2">
-                <h1 className="inner-title">{title}</h1>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <h1 className="inner-title shrink-0">{title}</h1>
+                {beside}
                 {badgeView}
               </div>
               {actions}
@@ -101,7 +105,10 @@ export function PanelFrame({
           )}
         </header>
         {beforeScroll}
-        <div className="inner-scroll">{children}</div>
+        {/* The same depth as on PC, so that turning a phone keeps an open preview playing. */}
+        <div className="mobile-panel-body">
+          <div className="inner-scroll">{children}</div>
+        </div>
         {mobileFooter}
       </section>
     );
@@ -115,6 +122,7 @@ export function PanelFrame({
             <div className="pc-panel-title-row">
               {backButton}
               <h1 className="pc-panel-title">{title}</h1>
+              {beside}
               {badgeView}
             </div>
             {actions}

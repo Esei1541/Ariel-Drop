@@ -4,13 +4,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.BundleSearchCategory
 import com.arieldrop.app.core.model.TagSuggestion
@@ -59,12 +62,12 @@ internal fun BundleSearchBar(
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val focusManager = LocalFocusManager.current
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
+    val focusRequests = remember { SearchFocusRequests(state.searchFocusTick) }
     val chevronAngle by animateFloatAsState(if (state.searchDropdownOpen) 180f else 0f, label = "search_chevron")
 
-    LaunchedEffect(focused, state.searchCategory) {
+    // Only a change of the focus opens or closes the suggestions: a picked tag closes them while typing goes on.
+    LaunchedEffect(focused) {
         val open = focused && state.searchCategory == BundleSearchCategory.TAG
         if (open != state.searchSuggestOpen) onIntent(ArielIntent.SetSearchSuggestOpen(open))
     }
@@ -120,40 +123,27 @@ internal fun BundleSearchBar(
             size = 16.dp,
             modifier = Modifier.padding(start = 10.dp),
         )
-        BasicTextField(
-            value = state.searchQuery,
-            onValueChange = { onIntent(ArielIntent.SearchQueryChanged(it)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-            interactionSource = interaction,
-            cursorBrush = SolidColor(ArielColors.GoldDeep),
-            textStyle = cssTextStyle(13.5f),
-            modifier = Modifier
-                .testTag("bundle_search_input")
+        Box(
+            Modifier
                 .weight(1f)
-                .fillMaxHeight(),
-            decorationBox = { field ->
-                Box(
+                .fillMaxHeight()
+                .onFocusChanged { focused = it.hasFocus },
+        ) {
+            if (state.searchCategory == BundleSearchCategory.TAG) {
+                TagSearchEditor(
+                    state = state,
+                    onIntent = onIntent,
+                    focused = focused,
+                    focusRequests = focusRequests,
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (state.searchQuery.isEmpty()) {
-                        ArielText(
-                            text = state.searchCategory.placeholder,
-                            size = 13.5f,
-                            color = Color(0xFF757575),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    field()
-                }
-            },
-        )
-        if (state.searchQuery.isNotEmpty()) {
+                        .fillMaxSize()
+                        .padding(start = 8.dp),
+                )
+            } else {
+                QueryField(state, onIntent)
+            }
+        }
+        if (state.hasSearchInput) {
             ArielFramelessIconButton(
                 contentDescription = "검색어 지우기",
                 onClick = { onIntent(ArielIntent.ClearSearchQuery) },
@@ -166,6 +156,43 @@ internal fun BundleSearchBar(
             }
         }
     }
+}
+
+/** The field of every category except the tags. */
+@Composable
+private fun QueryField(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val focusManager = LocalFocusManager.current
+    BasicTextField(
+        value = state.searchQuery,
+        onValueChange = { onIntent(ArielIntent.SearchQueryChanged(it)) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        cursorBrush = SolidColor(ArielColors.GoldDeep),
+        textStyle = cssTextStyle(13.5f),
+        modifier = Modifier
+            .testTag("bundle_search_input")
+            .fillMaxSize(),
+        decorationBox = { field ->
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (state.searchQuery.isEmpty()) {
+                    ArielText(
+                        text = state.searchCategory.placeholder,
+                        size = 13.5f,
+                        color = Color(0xFF757575),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                field()
+            }
+        },
+    )
 }
 
 private fun Modifier.menuSurface(): Modifier = this
@@ -224,12 +251,13 @@ internal fun TagSuggestionMenu(
     suggestions: List<TagSuggestion>,
     onPick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    maxHeight: Dp = 246.dp,
 ) {
     LazyColumn(
         modifier
             .testTag("tag_suggestion_menu")
             .fillMaxWidth()
-            .heightIn(max = 246.dp)
+            .heightIn(max = maxHeight)
             .menuSurface()
             .padding(6.dp),
     ) {

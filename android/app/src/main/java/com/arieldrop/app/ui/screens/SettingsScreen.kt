@@ -11,24 +11,35 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.TransferProgressView
+import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.SettingsUiState
+import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
@@ -51,13 +62,17 @@ fun SettingsScreen(
 ) {
     val busy = state.isRegistering || state.isRenamingDevice || state.isRefreshing
     InnerScreen(title = "설정", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
+        val scrollState = rememberScrollState()
         Column(
             modifier = bodyModifier
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                .verticalEdgeFade(scrollState)
+                .verticalScroll(scrollState)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DirectReceiveCard(state.settings, onIntent)
+            VideoStreamingCard(state.settings, onIntent)
+            if (state.deviceStatus == DeviceStatus.APPROVED) StorageSettingsCard(state, onIntent)
             AppUpdateCard(
                 update = state.appUpdate,
                 canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
@@ -65,6 +80,7 @@ fun SettingsScreen(
             )
         }
     }
+    StorageAlertDialog(state, onIntent)
 }
 
 @Composable
@@ -96,13 +112,7 @@ private fun DirectReceiveCard(settings: SettingsUiState, onIntent: (ArielIntent)
                 modifier = Modifier.testTag("settings_auto_receive_switch"),
             )
         }
-        Box(
-            Modifier
-                .padding(vertical = 14.dp)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(ArielColors.GoldLine.copy(alpha = 0.22f)),
-        )
+        CardDivider()
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -146,6 +156,86 @@ private fun DirectReceiveCard(settings: SettingsUiState, onIntent: (ArielIntent)
                     .padding(top = 12.dp)
                     .testTag("settings_direct_error"),
             )
+        }
+    }
+}
+
+@Composable
+private fun CardDivider() {
+    Box(
+        Modifier
+            .padding(vertical = 14.dp)
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(ArielColors.GoldLine.copy(alpha = 0.22f)),
+    )
+}
+
+@Composable
+private fun VideoStreamingCard(settings: SettingsUiState, onIntent: (ArielIntent) -> Unit) {
+    Column(
+        modifier = Modifier
+            .testTag("settings_video_card")
+            .fillMaxWidth()
+            .innerCard()
+            .padding(16.dp),
+    ) {
+        SectionKicker("VIDEO STREAMING", Modifier.padding(bottom = 10.dp))
+        VideoNetworkType.entries.forEachIndexed { index, network ->
+            if (index > 0) CardDivider()
+            val label = "${network.label} 기본 화질"
+            ArielText(label, size = 15.5f, weight = FontWeight.Bold, modifier = Modifier.padding(bottom = 9.dp))
+            QualityTabs(
+                label = label,
+                tagPrefix = "settings_quality_${network.name.lowercase()}",
+                selected = settings.streamQuality(network),
+                onSelect = { onIntent(ArielIntent.SetStreamQuality(network, it)) },
+            )
+        }
+    }
+}
+
+/** Design `.quality-tabs`: five equal chips that stay on one line. */
+@Composable
+private fun QualityTabs(
+    label: String,
+    tagPrefix: String,
+    selected: StreamQualityPreference,
+    onSelect: (StreamQualityPreference) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = label }
+            .selectableGroup()
+            .testTag(tagPrefix),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        StreamQualityPreference.entries.forEach { quality ->
+            val active = quality == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(PillShape)
+                    .background(if (active) ArielBrushes.SelectedCard else SolidColor(ArielColors.FieldSurface))
+                    .border(
+                        width = if (active) 1.5.dp else 1.1.dp,
+                        color = if (active) ArielColors.GoldRoyal else ArielColors.GoldLine.copy(alpha = 0.36f),
+                        shape = PillShape,
+                    )
+                    .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(quality) })
+                    .testTag("${tagPrefix}_${quality.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                ArielText(
+                    text = quality.label,
+                    size = 12.5f,
+                    weight = FontWeight.Bold,
+                    color = if (active) ArielColors.Ink else ArielColors.InkSub,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

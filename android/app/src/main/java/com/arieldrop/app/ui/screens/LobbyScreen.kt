@@ -70,6 +70,7 @@ import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
 import com.arieldrop.app.ui.theme.ArielColors
+import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.RoseNotice
 import com.arieldrop.app.ui.theme.cssLineBox
 import com.arieldrop.app.ui.theme.cssShadow
@@ -126,6 +127,7 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
         )
         LobbyStorageBar(
             state = state,
+            onIntent = onIntent,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth(),
@@ -166,13 +168,16 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
                 bubbleMaxWidth = minOf(348.dp, maxWidth - bubbleStart - 15.dp),
                 bubbleMaxHeight = maxHeight - standingHeight - 20.dp,
             )
-            LobbySettingsButton(
-                state = state,
-                onIntent = onIntent,
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = maxOf(34.dp, bottomInset + 14.dp)),
-            )
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                LobbyInboxButton(state = state, onIntent = onIntent)
+                LobbySettingsButton(state = state, onIntent = onIntent)
+            }
         }
     }
 }
@@ -235,6 +240,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
             )
             LobbyStorageBar(
                 state = state,
+                onIntent = onIntent,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 4.dp, end = side)
@@ -254,7 +260,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.End,
             ) {
-                LobbyTilePair(state.bundleTotal, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
+                LobbyTilePair(state.unseenBundleCount, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
                     LobbyWideTile(
                         title = if (download) "다운로드" else "업로드",
                         caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -289,6 +295,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                             .weight(1f)
                             .padding(top = 8.dp),
                     )
+                    LobbyInboxButton(state, onIntent, Modifier.align(Alignment.Bottom))
                     LobbySettingsButton(state, onIntent, Modifier.align(Alignment.Bottom))
                 }
             }
@@ -307,6 +314,7 @@ private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Uni
         )
         LobbyStorageBar(
             state = state,
+            onIntent = onIntent,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth(),
@@ -352,10 +360,16 @@ private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Uni
                 ) {
                     LobbyTiles(state, onIntent, spacing = 8.dp)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LobbyDirectButton(onIntent)
+                        LobbyDirectButton(
+                            onIntent = onIntent,
+                            modifier = Modifier.weight(1f),
+                            scale = 0.85f,
+                        )
+                        LobbyInboxButton(state, onIntent)
                         LobbySettingsButton(state, onIntent)
                     }
                 }
@@ -400,11 +414,18 @@ private fun BoxScope.LobbyCharacter(
 }
 
 @Composable
-private fun LobbyStorageBar(state: ArielUiState, modifier: Modifier = Modifier) {
+private fun LobbyStorageBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit, modifier: Modifier = Modifier) {
     StorageBar(
         storage = state.storage,
         isLoading = state.isLoadingData ||
             (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
+        name = state.storage?.name?.takeIf { state.hasSeveralStorages },
+        isPickerOpen = state.storagePickerOpen,
+        onClick = if (state.canPickStorage) {
+            { onIntent(ArielIntent.OpenStoragePicker) }
+        } else {
+            null
+        },
         modifier = modifier,
     )
 }
@@ -416,7 +437,7 @@ private fun LobbyTiles(
     modifier: Modifier = Modifier,
     spacing: Dp = 12.dp,
 ) {
-    LobbyTilePair(state.bundleTotal, spacing, modifier) { download, tileModifier ->
+    LobbyTilePair(state.unseenBundleCount, spacing, modifier) { download, tileModifier ->
         LobbyMenuTile(
             title = if (download) "다운로드" else "업로드",
             caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -429,10 +450,10 @@ private fun LobbyTiles(
     }
 }
 
-/** Upload and download tiles of equal width, with the bundle count on the download tile. */
+/** Upload and download tiles of equal width, with the number of unseen bundles on the download tile. */
 @Composable
 private fun LobbyTilePair(
-    bundleTotal: Int,
+    unseenCount: Int,
     spacing: Dp,
     modifier: Modifier = Modifier,
     tile: @Composable (download: Boolean, modifier: Modifier) -> Unit,
@@ -449,12 +470,15 @@ private fun LobbyTilePair(
         // The badge is a sibling of the clipped tile so its overhang is not cut off.
         Box(modifier = Modifier.weight(1f)) {
             tile(true, Modifier.fillMaxWidth().testTag("download_tile"))
-            FloatingCountBadge(
-                count = bundleTotal,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 6.dp, y = (-8).dp),
-            )
+            if (unseenCount > 0) {
+                FloatingCountBadge(
+                    count = unseenCount,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-8).dp)
+                        .semantics { contentDescription = "미확인 다운로드 ${unseenCount}건" },
+                )
+            }
         }
     }
 }
@@ -474,6 +498,27 @@ private fun LobbyDirectButton(
         modifier = modifier.testTag("lobby_direct_button"),
         scale = scale,
         minHeight = minHeight,
+    )
+}
+
+@Composable
+private fun LobbyInboxButton(
+    state: ArielUiState,
+    onIntent: (ArielIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = if (state.deviceStatus == com.arieldrop.app.core.model.DeviceStatus.APPROVED) {
+        state.pendingIncomingTransfers.size
+    } else {
+        0
+    }
+    LobbySideButton(
+        label = "수신함",
+        icon = ArielIcon.INBOX,
+        onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.INBOX)) },
+        countBadge = count,
+        countBadgeTag = "lobby_inbox_badge",
+        modifier = modifier.testTag("lobby_inbox_button"),
     )
 }
 
@@ -513,6 +558,8 @@ private fun LobbySideButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showUpdateBadge: Boolean = false,
+    countBadge: Int = 0,
+    countBadgeTag: String? = null,
 ) {
     Column(
         modifier = modifier.clickable(
@@ -558,6 +605,33 @@ private fun LobbySideButton(
                         .background(ArielColors.Rose, CircleShape)
                         .border(1.33f.dp, ArielColors.OnRoyal, CircleShape),
                 )
+            }
+            if (countBadge > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-5).dp)
+                        .height(18.dp)
+                        .widthIn(min = 18.dp)
+                        .then(if (countBadgeTag != null) Modifier.testTag(countBadgeTag) else Modifier)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "아직 안 받은 전송 ${countBadge}건"
+                        }
+                        .cssShadow(CircleShape, 2.dp, 6.dp, ArielColors.Ink.copy(alpha = 0.24f))
+                        .background(ArielColors.Rose, CircleShape)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArielText(
+                        text = countBadge.toString(),
+                        size = 10.5f,
+                        weight = FontWeight.Bold,
+                        color = ArielColors.OnRoyal,
+                        lineHeight = 10.5f,
+                        tabular = true,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         val density = LocalDensity.current

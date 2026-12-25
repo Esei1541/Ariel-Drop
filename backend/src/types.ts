@@ -1,6 +1,8 @@
 import type { Readable } from 'node:stream';
 
+import { type DocumentKind, documentKindOf } from './storage/documentTypes.js';
 import { isThumbnailCandidate } from './storage/thumbnail.js';
+import { isVideoCandidate } from './storage/videoService.js';
 
 export type DeviceStatus = 'PENDING' | 'APPROVED' | 'REVOKED';
 
@@ -15,6 +17,7 @@ export interface FileRecord {
   thumbKey: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
 }
@@ -65,6 +68,14 @@ export interface PublicDeviceDto {
   hasFcmToken: boolean;
 }
 
+export interface RegisteredDeviceMinimalDto {
+  id: string;
+  name: string;
+  fingerprint: string;
+  status: DeviceStatus;
+  createdAt: number;
+}
+
 export type DirectTransferStatus = 'PENDING' | 'RECEIVED' | 'REJECTED' | 'EXPIRED';
 
 export type PushDispatchStatus = 'sent' | 'no_token' | 'disabled' | 'failed';
@@ -80,6 +91,7 @@ export interface DirectTransferFileRecord {
   thumbKey: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
 }
@@ -112,11 +124,17 @@ export interface DirectTransferFileDto {
   hasThumbnail: boolean;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl: string | null;
+  videoManifestUrl: string | null;
+  videoStreamUrl: string | null;
+  /** How the document viewer shows this file. Null for anything but a document. */
+  documentKind: DocumentKind | null;
+  documentUrl: string | null;
 }
 
 export interface DirectTransferDto {
@@ -130,7 +148,14 @@ export interface DirectTransferDto {
   fileCount: number;
   createdAt: number;
   expiresAt: number;
+  completedAt: number | null;
   files: DirectTransferFileDto[];
+}
+
+export interface DirectTransferInboxResponse {
+  pending: DirectTransferDto[];
+  history: DirectTransferDto[];
+  historyLimit: number;
 }
 
 export interface DirectTransferTargetDto {
@@ -160,11 +185,17 @@ export interface FileDto {
   hasThumbnail: boolean;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
   createdAt: number;
   downloadUrl: string;
   thumbnailUrl: string | null;
   previewUrl: string | null;
+  videoManifestUrl: string | null;
+  videoStreamUrl: string | null;
+  /** How the document viewer shows this file. Null for anything but a document. */
+  documentKind: DocumentKind | null;
+  documentUrl: string | null;
 }
 
 export interface BundleDto {
@@ -186,7 +217,17 @@ export interface TagCountDto {
   count: number;
 }
 
+export interface StorageRecord {
+  id: string;
+  name: string;
+  /** The oldest bundles are deleted to stay below this size. */
+  maxBytes: number;
+  createdAt: number;
+}
+
 export interface StorageStats {
+  id: string;
+  name: string;
   usedBytes: number;
   maxBytes: number;
   availableBytes: number;
@@ -194,6 +235,28 @@ export interface StorageStats {
   fileCount: number;
   bookmarkedBytes: number;
   bookmarkedBundleCount: number;
+}
+
+export interface StorageDto extends StorageStats {
+  /** Bundles the asking device or browser has not seen on its download screen yet. */
+  unseenCount: number;
+  /** Largest capacity this storage can be given, at least its present one. */
+  limitBytes: number;
+}
+
+/** Disk of the server. */
+export interface ServerCapacityDto {
+  totalBytes: number;
+  freeBytes: number;
+  /** Used by anything but the stored bundles. */
+  otherBytes: number;
+  /** Capacity left for one more storage. */
+  assignableBytes: number;
+}
+
+export interface StorageListDto {
+  items: StorageDto[];
+  server: ServerCapacityDto;
 }
 
 export interface StagedFileInfo {
@@ -206,6 +269,7 @@ export interface StagedFileInfo {
   stagedThumbPath: string | null;
   width: number | null;
   height: number | null;
+  durationSec: number | null;
   sortOrder: number;
 }
 
@@ -222,6 +286,15 @@ export interface StagingSession {
   cleanup(): Promise<void>;
 }
 
+/** A staging session of a shared bundle, which an edit may partly fill with stored files. */
+export interface BundleStagingSession extends StagingSession {
+  /**
+   * Counts bytes already stored for the same bundle against the staging budget, replacing any
+   * earlier value. Throws when they no longer fit beside what has been received.
+   */
+  reserveKeptBytes(bytes: number): void;
+}
+
 export interface CommitBundleResult {
   bundle: BundleWithFiles;
   evictedBundleIds: string[];
@@ -235,6 +308,10 @@ export interface OrphanCleanupReport {
 }
 
 export function toFileDto(file: FileRecord): FileDto {
+  const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  const documentKind = documentKindOf(file.mimeType, file.originalName);
+  // A video without a stored thumbnail gets one on the first thumbnail request.
+  const hasThumbnail = file.thumbKey !== null || isVideo;
   return {
     id: file.id,
     bundleId: file.bundleId,
@@ -242,16 +319,21 @@ export function toFileDto(file: FileRecord): FileDto {
     mimeType: file.mimeType,
     size: file.size,
     sha256: file.sha256,
-    hasThumbnail: file.thumbKey !== null,
+    hasThumbnail,
     width: file.width,
     height: file.height,
+    durationSec: file.durationSec ?? null,
     sortOrder: file.sortOrder,
     createdAt: file.createdAt,
     downloadUrl: `/api/v1/files/${file.id}/download`,
-    thumbnailUrl: file.thumbKey !== null ? `/api/v1/files/${file.id}/thumb` : null,
+    thumbnailUrl: hasThumbnail ? `/api/v1/files/${file.id}/thumb` : null,
     previewUrl: isThumbnailCandidate(file.mimeType)
       ? `/api/v1/files/${file.id}/preview`
       : null,
+    videoManifestUrl: isVideo ? `/api/v1/files/${file.id}/video/manifest` : null,
+    videoStreamUrl: isVideo ? `/api/v1/files/${file.id}/video/stream` : null,
+    documentKind,
+    documentUrl: documentKind ? `/api/v1/files/${file.id}/document` : null,
   };
 }
 
@@ -287,6 +369,16 @@ export function toPublicDeviceDto(device: DeviceRecord): PublicDeviceDto {
   };
 }
 
+export function toRegisteredDeviceMinimalDto(device: DeviceRecord): RegisteredDeviceMinimalDto {
+  return {
+    id: device.id,
+    name: device.name,
+    fingerprint: device.fingerprint,
+    status: device.status,
+    createdAt: device.createdAt,
+  };
+}
+
 export function toDirectTransferTargetDto(device: DeviceRecord): DirectTransferTargetDto {
   return {
     id: device.id,
@@ -299,6 +391,10 @@ export function toDirectTransferTargetDto(device: DeviceRecord): DirectTransferT
 }
 
 export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectTransferFileDto {
+  const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  const documentKind = documentKindOf(file.mimeType, file.originalName);
+  const hasThumbnail = file.thumbKey !== null || isVideo;
+  const baseUrl = `/api/v1/direct-transfers/${file.transferId}/files/${file.id}`;
   return {
     id: file.id,
     transferId: file.transferId,
@@ -306,19 +402,19 @@ export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectT
     mimeType: file.mimeType,
     size: file.size,
     sha256: file.sha256,
-    hasThumbnail: file.thumbKey !== null,
+    hasThumbnail,
     width: file.width,
     height: file.height,
+    durationSec: file.durationSec ?? null,
     sortOrder: file.sortOrder,
     createdAt: file.createdAt,
-    downloadUrl: `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/download`,
-    thumbnailUrl:
-      file.thumbKey !== null
-        ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/thumb`
-        : null,
-    previewUrl: isThumbnailCandidate(file.mimeType)
-      ? `/api/v1/direct-transfers/${file.transferId}/files/${file.id}/preview`
-      : null,
+    downloadUrl: `${baseUrl}/download`,
+    thumbnailUrl: hasThumbnail ? `${baseUrl}/thumb` : null,
+    previewUrl: isThumbnailCandidate(file.mimeType) ? `${baseUrl}/preview` : null,
+    videoManifestUrl: isVideo ? `${baseUrl}/video/manifest` : null,
+    videoStreamUrl: isVideo ? `${baseUrl}/video/stream` : null,
+    documentKind,
+    documentUrl: documentKind ? `${baseUrl}/document` : null,
   };
 }
 
@@ -334,6 +430,7 @@ export function toDirectTransferDto(transfer: DirectTransferWithFiles): DirectTr
     fileCount: transfer.fileCount,
     createdAt: transfer.createdAt,
     expiresAt: transfer.expiresAt,
+    completedAt: transfer.completedAt,
     files: transfer.files.map(toDirectTransferFileDto),
   };
 }

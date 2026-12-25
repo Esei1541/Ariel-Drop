@@ -8,19 +8,23 @@ import com.arieldrop.app.core.crypto.RequestSigner
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDto
 import com.arieldrop.app.core.model.DirectTransferFileDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferStatus
 import com.arieldrop.app.core.model.DownloadedCacheFile
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
@@ -79,12 +83,19 @@ class DirectTransferReceiveExecutorTest {
     private open class StubBackendClient : ArielBackendClient {
         override suspend fun registerDevice(serverUrl: String, deviceName: String, model: String?, publicKeyBase64: String): PublicDeviceDto = error("unused")
         override suspend fun getDeviceMe(serverUrl: String, deviceId: String): PublicDeviceDto = error("unused")
-        override suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto = error("unused")
-        override suspend fun listBundles(serverUrl: String, deviceId: String, limit: Int, offset: Int): BundleListResponse = error("unused")
+        override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse = error("unused")
+        override suspend fun listStorages(serverUrl: String, deviceId: String): StorageListResponse = error("unused")
+        override suspend fun createStorage(serverUrl: String, deviceId: String, name: String, maxBytes: Long): CreateStorageResponse = error("unused")
+        override suspend fun updateStorage(serverUrl: String, deviceId: String, storageId: String, name: String?, maxBytes: Long?, confirmEviction: Boolean): UpdateStorageResponse = error("unused")
+        override suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String) = error("unused")
+        override suspend fun getEvictions(serverUrl: String, deviceId: String, storageId: String, addBytes: Long, bundleId: String?): EvictionDto = error("unused")
+        override suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String) = error("unused")
+        override suspend fun listBundles(serverUrl: String, deviceId: String, storageId: String?, limit: Int, offset: Int): BundleListResponse = error("unused")
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto = error("unused")
-        override suspend fun uploadBundle(serverUrl: String, deviceId: String, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, tags: List<String>, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
+        override suspend fun uploadBundle(serverUrl: String, deviceId: String, storageId: String?, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, tags: List<String>, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
+        override suspend fun updateBundle(serverUrl: String, deviceId: String, storageId: String?, bundleId: String, title: String, memo: String, tags: List<String>, keepFileIds: List<String>, newFiles: List<UploadFileDraft>, sourceReader: UploadSourceReader, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
         override suspend fun setBundleBookmark(serverUrl: String, deviceId: String, bundleId: String, bookmarked: Boolean): ToggleBookmarkResponse = error("unused")
-        override suspend fun batchDeleteBundles(serverUrl: String, deviceId: String, bundleIds: List<String>): BatchDeleteBundlesResponse = error("unused")
+        override suspend fun batchDeleteBundles(serverUrl: String, deviceId: String, storageId: String?, bundleIds: List<String>): BatchDeleteBundlesResponse = error("unused")
         override suspend fun deleteBundle(serverUrl: String, deviceId: String, bundleId: String): DeleteBundleResponse = error("unused")
         override suspend fun downloadFile(serverUrl: String, deviceId: String, fileId: String, fallbackFileName: String, fallbackMimeType: String, expectedSize: Long, destination: DownloadDestination, onProgress: (TransferProgress) -> Unit): SavedFileResult = error("unused")
         override suspend fun downloadArchive(serverUrl: String, deviceId: String, bundle: BundleDto, destination: DownloadDestination, onProgress: (TransferProgress) -> Unit): SavedFileResult = error("unused")

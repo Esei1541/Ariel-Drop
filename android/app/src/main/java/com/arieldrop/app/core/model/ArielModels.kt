@@ -2,6 +2,7 @@ package com.arieldrop.app.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 enum class DeviceStatus {
@@ -55,8 +56,11 @@ data class HealthzResponse(
     val listener: String? = null,
 )
 
+/** Numbers of the storage a changed bundle lies in, which every change is answered with. */
 @Serializable
 data class StorageStatsDto(
+    val id: String,
+    val name: String,
     val usedBytes: Long,
     val maxBytes: Long,
     val availableBytes: Long,
@@ -64,10 +68,87 @@ data class StorageStatsDto(
     val fileCount: Int,
     val bookmarkedBytes: Long = 0L,
     val bookmarkedBundleCount: Int = 0,
+)
+
+@Serializable
+data class StorageDto(
+    val id: String,
+    val name: String,
+    val usedBytes: Long,
+    val maxBytes: Long,
+    val availableBytes: Long,
+    val bundleCount: Int,
+    val fileCount: Int,
+    val bookmarkedBytes: Long = 0L,
+    val bookmarkedBundleCount: Int = 0,
+    /** Bundles this device has not seen on its download screen yet. */
+    val unseenCount: Int = 0,
+    /** Largest capacity this storage can be given. */
+    val limitBytes: Long,
 ) {
     val usageRatio: Float
         get() = if (maxBytes <= 0L) 0f else (usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+
+    fun withStats(stats: StorageStatsDto): StorageDto = copy(
+        name = stats.name,
+        usedBytes = stats.usedBytes,
+        maxBytes = stats.maxBytes,
+        availableBytes = stats.availableBytes,
+        bundleCount = stats.bundleCount,
+        fileCount = stats.fileCount,
+        bookmarkedBytes = stats.bookmarkedBytes,
+        bookmarkedBundleCount = stats.bookmarkedBundleCount,
+    )
 }
+
+/** Disk of the server. */
+@Serializable
+data class ServerCapacityDto(
+    val totalBytes: Long,
+    val freeBytes: Long,
+    /** Used by anything but the stored bundles. */
+    val otherBytes: Long,
+    /** Capacity left for one more storage. */
+    val assignableBytes: Long,
+)
+
+@Serializable
+data class StorageListResponse(
+    val items: List<StorageDto>,
+    val server: ServerCapacityDto,
+)
+
+@Serializable
+data class CreateStorageRequest(
+    val name: String,
+    val maxBytes: Long,
+)
+
+@Serializable
+data class CreateStorageResponse(
+    val storage: StorageDto,
+)
+
+/** Fields that stay as they are are left out. */
+@Serializable
+data class UpdateStorageRequest(
+    val name: String? = null,
+    val maxBytes: Long? = null,
+    val confirmEviction: Boolean? = null,
+)
+
+@Serializable
+data class UpdateStorageResponse(
+    val storage: StorageDto,
+    val evictedBundleIds: List<String> = emptyList(),
+)
+
+/** The oldest bundles that have to be deleted to make room. */
+@Serializable
+data class EvictionDto(
+    val bundleCount: Int,
+    val totalBytes: Long,
+)
 
 @Serializable
 data class FileDto(
@@ -85,7 +166,45 @@ data class FileDto(
     val downloadUrl: String,
     val thumbnailUrl: String? = null,
     val previewUrl: String? = null,
+    val durationSec: Double? = null,
+    val videoManifestUrl: String? = null,
+    val videoStreamUrl: String? = null,
+    /** "pdf", "office", "markdown" or "text". Null for other files and from servers without the viewer. */
+    val documentKind: String? = null,
+    val documentUrl: String? = null,
 )
+
+@Serializable
+data class VideoQualityOptionDto(
+    /** "original", "1080p", "720p", "480p" or "360p". */
+    val id: String,
+    val label: String,
+    val height: Int? = null,
+    val bitrateKbps: Int? = null,
+    /** "direct" for the uploaded file, "hls" for an encoded one. */
+    val mode: String,
+    /** "ready", "encoding" or "pending". */
+    val status: String = "ready",
+    val url: String,
+)
+
+@Serializable
+data class VideoManifestDto(
+    val fileId: String,
+    val durationSec: Double? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasAudio: Boolean = true,
+    val canStreamOriginal: Boolean = true,
+    val transcodingAvailable: Boolean = false,
+    val sourceQualityLabel: String? = null,
+    val qualities: List<VideoQualityOptionDto> = emptyList(),
+)
+
+@Serializable
+data class UnlockDocumentRequest(val password: String) {
+    override fun toString(): String = "UnlockDocumentRequest"
+}
 
 @Serializable
 data class BundleDto(
@@ -201,6 +320,11 @@ data class DirectTransferFileDto(
     val downloadUrl: String = "",
     val thumbnailUrl: String? = null,
     val previewUrl: String? = null,
+    val durationSec: Double? = null,
+    val videoManifestUrl: String? = null,
+    val videoStreamUrl: String? = null,
+    val documentKind: String? = null,
+    val documentUrl: String? = null,
 ) {
     fun toFileDto(): FileDto = FileDto(
         id = id,
@@ -217,6 +341,11 @@ data class DirectTransferFileDto(
         downloadUrl = downloadUrl,
         thumbnailUrl = thumbnailUrl,
         previewUrl = previewUrl,
+        durationSec = durationSec,
+        videoManifestUrl = videoManifestUrl,
+        videoStreamUrl = videoStreamUrl,
+        documentKind = documentKind,
+        documentUrl = documentUrl,
     )
 }
 
@@ -226,7 +355,7 @@ data class DirectTransferDto(
     val senderDeviceId: String? = null,
     val senderName: String,
     val targetDeviceId: String,
-    val targetDeviceName: String = "",
+    val targetDeviceName: String? = null,
     val status: DirectTransferStatus = DirectTransferStatus.PENDING,
     val totalSize: Long,
     val fileCount: Int,
@@ -270,6 +399,13 @@ data class CreateDirectTransferResponse(
 @Serializable
 data class PendingDirectTransfersResponse(
     val items: List<DirectTransferDto> = emptyList(),
+)
+
+@Serializable
+data class DirectTransferInboxResponse(
+    val pending: List<DirectTransferDto> = emptyList(),
+    val history: List<DirectTransferDto> = emptyList(),
+    val historyLimit: Int = 50,
 )
 
 @Serializable
@@ -320,6 +456,8 @@ fun formatWithKoreanRo(name: String): String {
 data class ApiErrorDto(
     val code: String,
     val message: String,
+    /** Its shape depends on the code. */
+    val details: JsonElement? = null,
 )
 
 @Serializable
@@ -331,6 +469,7 @@ class ArielApiException(
     val statusCode: Int,
     val code: String,
     override val message: String,
+    val details: JsonElement? = null,
 ) : Exception(message)
 
 data class PublicKeyInfo(

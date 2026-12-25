@@ -12,9 +12,13 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unitIndex]}`;
 }
 
-/** Storage totals drop a trailing ".0" so round limits read as "30 GB". */
+/** Drops a trailing ".0" so round limits read as "30 GB". */
+export function formatCapacity(bytes: number): string {
+  return formatBytes(bytes).replace('.0 ', ' ');
+}
+
 export function formatStorageUsage(usedBytes: number, maxBytes: number): string {
-  return [usedBytes, maxBytes].map((bytes) => formatBytes(bytes).replace('.0 ', ' ')).join(' / ');
+  return `${formatCapacity(usedBytes)} / ${formatCapacity(maxBytes)}`;
 }
 
 export function formatDateTime(epochMs: number | null): string {
@@ -41,6 +45,32 @@ export function getStoragePercent(usedBytes: number, maxBytes: number): number {
 
 export function isImageMimeType(mimeType: string): boolean {
   return mimeType.toLowerCase().startsWith('image/');
+}
+
+const VIDEO_FILE_NAME = /\.(mp4|m4v|webm|mov|mkv|ogv|3gp)$/i;
+
+/** Some browsers and systems report videos they do not know as plain binary data. */
+export function isVideoMimeType(mimeType: string, fileName = ''): boolean {
+  const normalized = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (normalized.startsWith('video/')) return true;
+  return normalized === 'application/octet-stream' && VIDEO_FILE_NAME.test(fileName.trim());
+}
+
+/** Files the lightbox can show. */
+export function isPreviewableMedia(mimeType: string, fileName = ''): boolean {
+  return isImageMimeType(mimeType) || isVideoMimeType(mimeType, fileName);
+}
+
+/** `MM:SS`, or `H:MM:SS` from one hour on. Null while the length is unknown. */
+export function formatVideoDuration(durationSec: number | null | undefined): string | null {
+  if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec < 0) {
+    return null;
+  }
+  const total = Math.floor(durationSec + 0.001);
+  const hours = Math.floor(total / 3600);
+  const minutes = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const seconds = String(total % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${minutes}:${seconds}` : `${minutes}:${seconds}`;
 }
 
 const BROWSER_DIRECT_IMAGE_MIMES = new Set([

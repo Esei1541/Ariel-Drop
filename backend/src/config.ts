@@ -5,6 +5,13 @@ export const DEFAULT_MAX_STORAGE_BYTES = 30 * 1024 * 1024 * 1024; // 30 GiB
 export const DEFAULT_DIRECT_TRANSFER_TTL_SEC = 72 * 60 * 60; // 72 hours
 export const DEFAULT_DIRECT_TRANSFER_MAX_STORAGE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 export const DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS = 60_000;
+export const DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT = 50;
+export const DEFAULT_MAX_PENDING_DEVICES = 50;
+export const DEFAULT_VIDEO_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+export const DEFAULT_VIDEO_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_DOCUMENT_CACHE_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB
+export const DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS = 120_000;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -29,6 +36,13 @@ const trustProxyFromEnv = z
     }
     return trimmed;
   });
+
+/** On unless switched off by name, so a typo never silently disables the feature. */
+const enabledFromEnv = z
+  .union([z.boolean(), z.string()])
+  .transform((val) =>
+    typeof val === 'boolean' ? val : !['false', '0', 'no', 'off'].includes(val.trim().toLowerCase()),
+  );
 
 const envSchema = z.object({
   INTERNAL_HOST: z.string().min(1).default('127.0.0.1'),
@@ -63,6 +77,12 @@ const envSchema = z.object({
     .min(0)
     .max(24 * 60 * 60 * 1000)
     .default(DEFAULT_DIRECT_TRANSFER_CLEANUP_INTERVAL_MS),
+  DIRECT_TRANSFER_HISTORY_LIMIT: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT),
   FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
   WEB_DIST_DIR: z.string().optional().default('../web/dist'),
   AUTH_TIMESTAMP_WINDOW_SEC: z.coerce.number().int().positive().default(60),
@@ -71,11 +91,46 @@ const envSchema = z.object({
   REGISTER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   DEVICE_ME_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
   DEVICE_ME_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  MAX_PENDING_DEVICES: z.coerce.number().int().positive().default(DEFAULT_MAX_PENDING_DEVICES),
+  AUTH_FAILURE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  AUTH_FAILURE_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
   THUMBNAIL_MAX_DIMENSION: z.coerce.number().int().min(32).max(2048).default(480),
   THUMBNAIL_QUALITY: z.coerce.number().int().min(10).max(100).default(80),
+  VIDEO_CACHE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_VIDEO_CACHE_MAX_BYTES),
+  VIDEO_TRANSCODE_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+  VIDEO_STREAM_CHUNK_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_VIDEO_STREAM_CHUNK_BYTES),
+  VIDEO_TRANSCODE_IDLE_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(24 * 60 * 60 * 1000)
+    .default(DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS),
+  VIDEO_PREENCODE_ENABLED: enabledFromEnv.default(true),
+  DOCUMENT_CACHE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_DOCUMENT_CACHE_MAX_BYTES),
+  DOCUMENT_CONVERT_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(60 * 60 * 1000)
+    .default(DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS),
 });
 
 export interface AppConfig {
@@ -91,6 +146,7 @@ export interface AppConfig {
   directTransferTtlSec: number;
   directTransferMaxStorageBytes: number;
   directTransferCleanupIntervalMs: number;
+  directTransferHistoryLimit: number;
   fcmServiceAccountPath: string | null;
   webDistDir: string | null;
   authTimestampWindowSec: number;
@@ -99,9 +155,19 @@ export interface AppConfig {
   registerRateLimitWindowMs: number;
   deviceMeRateLimitMax: number;
   deviceMeRateLimitWindowMs: number;
+  maxPendingDevices: number;
+  authFailureRateLimitMax: number;
+  authFailureRateLimitWindowMs: number;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   thumbnailMaxDimension: number;
   thumbnailQuality: number;
+  videoCacheMaxBytes: number;
+  videoTranscodeConcurrency: number;
+  videoStreamChunkBytes: number;
+  videoTranscodeIdleTimeoutMs: number;
+  videoPreencodeEnabled: boolean;
+  documentCacheMaxBytes: number;
+  documentConvertTimeoutMs: number;
 }
 
 export function loadConfig(
@@ -145,6 +211,7 @@ export function loadConfig(
     directTransferTtlSec: parsed.DIRECT_TRANSFER_TTL_SEC,
     directTransferMaxStorageBytes: parsed.DIRECT_TRANSFER_MAX_STORAGE_BYTES,
     directTransferCleanupIntervalMs: parsed.DIRECT_TRANSFER_CLEANUP_INTERVAL_MS,
+    directTransferHistoryLimit: parsed.DIRECT_TRANSFER_HISTORY_LIMIT,
     fcmServiceAccountPath,
     webDistDir,
     authTimestampWindowSec: parsed.AUTH_TIMESTAMP_WINDOW_SEC,
@@ -153,8 +220,18 @@ export function loadConfig(
     registerRateLimitWindowMs: parsed.REGISTER_RATE_LIMIT_WINDOW_MS,
     deviceMeRateLimitMax: parsed.DEVICE_ME_RATE_LIMIT_MAX,
     deviceMeRateLimitWindowMs: parsed.DEVICE_ME_RATE_LIMIT_WINDOW_MS,
+    maxPendingDevices: parsed.MAX_PENDING_DEVICES,
+    authFailureRateLimitMax: parsed.AUTH_FAILURE_RATE_LIMIT_MAX,
+    authFailureRateLimitWindowMs: parsed.AUTH_FAILURE_RATE_LIMIT_WINDOW_MS,
     logLevel: parsed.LOG_LEVEL,
     thumbnailMaxDimension: parsed.THUMBNAIL_MAX_DIMENSION,
     thumbnailQuality: parsed.THUMBNAIL_QUALITY,
+    videoCacheMaxBytes: parsed.VIDEO_CACHE_MAX_BYTES,
+    videoTranscodeConcurrency: parsed.VIDEO_TRANSCODE_CONCURRENCY,
+    videoStreamChunkBytes: parsed.VIDEO_STREAM_CHUNK_BYTES,
+    videoTranscodeIdleTimeoutMs: parsed.VIDEO_TRANSCODE_IDLE_TIMEOUT_MS,
+    videoPreencodeEnabled: parsed.VIDEO_PREENCODE_ENABLED,
+    documentCacheMaxBytes: parsed.DOCUMENT_CACHE_MAX_BYTES,
+    documentConvertTimeoutMs: parsed.DOCUMENT_CONVERT_TIMEOUT_MS,
   };
 }

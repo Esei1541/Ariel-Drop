@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::Value;
 
 pub type Result<T> = std::result::Result<T, ArielError>;
 
@@ -9,11 +10,14 @@ pub struct ArielError {
     pub status: u16,
     pub code: String,
     pub message: String,
+    /// Numbers the server gives along with some codes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
 }
 
 impl ArielError {
     pub fn local(code: &str, message: impl Into<String>) -> Self {
-        Self { status: 0, code: code.into(), message: message.into() }
+        Self { status: 0, code: code.into(), message: message.into(), details: None }
     }
 
     pub fn network() -> Self {
@@ -39,7 +43,7 @@ impl ArielError {
             429 => "요청이 너무 많습니다. 잠시 후 다시 시도하세요 (429)".into(),
             _ => format!("서버 오류가 발생했습니다 ({status})"),
         };
-        Self { status, code, message }
+        Self { status, code, message, details: None }
     }
 
     pub fn is_network(&self) -> bool {
@@ -53,7 +57,8 @@ impl ArielError {
             || matches!(self.status, 300..=399)
             || (self.status == 404 && matches!(self.code.as_str(), "NOT_FOUND" | "HTTP_404"))
             || (self.status == 405 && self.code == "HTTP_405")
-            || (matches!(self.status, 502..=504) && self.code != "AUTH_CAPACITY_EXCEEDED")
+            || (matches!(self.status, 502..=504)
+                && !matches!(self.code.as_str(), "AUTH_CAPACITY_EXCEEDED" | "DOCUMENT_CONVERSION_UNAVAILABLE"))
     }
 
     /// The server does not hold the transfer any more, or will never accept this copy of it.

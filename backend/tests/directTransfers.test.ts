@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { sha256Hex } from '../src/auth/crypto.js';
+import { loadConfig } from '../src/config.js';
 import { ArielDatabase } from '../src/db/database.js';
 import {
   type DirectTransferPushPayload,
@@ -13,6 +14,7 @@ import {
   type FcmSender,
   type FcmSendResult,
 } from '../src/push/fcmSender.js';
+import type { DirectTransferDto, DirectTransferInboxResponse } from '../src/types.js';
 import {
   type TestContext,
   buildMultipartPayload,
@@ -48,6 +50,7 @@ async function registerAndApproveDevice(
   const approveRes = await ctx.server.internalApp.inject({
     method: 'POST',
     url: `/api/v1/admin/devices/${deviceId}/approve`,
+    headers: { 'x-ariel-admin': '1' },
   });
   expect(approveRes.statusCode).toBe(200);
 
@@ -74,6 +77,97 @@ async function patchDeviceMe(
     headers: { ...headers, 'content-type': 'application/json' },
     payload: rawBody,
   });
+}
+
+const INBOX_URL = '/api/v1/direct-transfers/inbox';
+
+type SigningDevice = { deviceId: string; keys: { privateKey: crypto.KeyObject } };
+
+async function signedGet(ctx: TestContext, device: SigningDevice, url: string) {
+  return ctx.server.externalApp.inject({
+    method: 'GET',
+    url,
+    headers: signRequestHeaders({
+      deviceId: device.deviceId,
+      privateKey: device.keys.privateKey,
+      method: 'GET',
+      url,
+      timestampSec: Math.floor(ctx.nowMs() / 1000),
+    }),
+  });
+}
+
+async function signedPost(
+  ctx: TestContext,
+  device: SigningDevice,
+  url: string,
+  payload: Record<string, unknown>,
+) {
+  const rawBody = JSON.stringify(payload);
+  return ctx.server.externalApp.inject({
+    method: 'POST',
+    url,
+    headers: {
+      ...signRequestHeaders({
+        deviceId: device.deviceId,
+        privateKey: device.keys.privateKey,
+        method: 'POST',
+        url,
+        timestampSec: Math.floor(ctx.nowMs() / 1000),
+        body: rawBody,
+      }),
+      'content-type': 'application/json',
+    },
+    payload: rawBody,
+  });
+}
+
+async function getInbox(
+  ctx: TestContext,
+  device: SigningDevice,
+): Promise<DirectTransferInboxResponse> {
+  const res = await signedGet(ctx, device, INBOX_URL);
+  expect(res.statusCode).toBe(200);
+  return res.json() as DirectTransferInboxResponse;
+}
+
+async function sendToDevice(
+  ctx: TestContext,
+  targetDeviceId: string,
+  files: Array<{ filename: string; contentType?: string; content: Buffer | string }>,
+): Promise<DirectTransferDto> {
+  const mp = buildMultipartPayload([
+    { type: 'field', name: 'targetDeviceId', value: targetDeviceId },
+    ...files.map((file) => ({ type: 'file' as const, ...file })),
+  ]);
+  const res = await ctx.server.internalApp.inject({
+    method: 'POST',
+    url: '/api/v1/direct-transfers',
+    headers: { 'content-type': mp.contentType },
+    payload: mp.payload,
+  });
+  expect(res.statusCode).toBe(201);
+  return (res.json() as { transfer: DirectTransferDto }).transfer;
+}
+
+async function ackTransfer(ctx: TestContext, device: SigningDevice, transfer: DirectTransferDto) {
+  const res = await signedPost(ctx, device, `/api/v1/direct-transfers/${transfer.id}/ack`, {
+    verifiedFiles: transfer.files.map((file) => ({ fileId: file.id, sha256: file.sha256 })),
+  });
+  expect(res.statusCode).toBe(200);
+}
+
+async function rejectTransfer(ctx: TestContext, device: SigningDevice, transfer: DirectTransferDto) {
+  const res = await signedPost(ctx, device, `/api/v1/direct-transfers/${transfer.id}/reject`, {});
+  expect(res.statusCode).toBe(200);
+}
+
+async function expectNoDiskFiles(ctx: TestContext, transfer: DirectTransferDto) {
+  for (const kind of ['files', 'thumbs']) {
+    await expect(
+      fs.stat(path.join(ctx.dataDir, 'direct-transfers', kind, transfer.id)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  }
 }
 
 describe('Direct transfers & FCM HTTP v1', () => {
@@ -487,7 +581,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
       payload: dt2Mp.payload,
     });
     expect(dt2Res.statusCode).toBe(413);
-    expect(ctx.server.db.getBundleById(bundleId)).not.toBeNull();
+    expect(ctx.server.storages.findByBundle(bundleId)).not.toBeNull();
 
     // Advance time past 60s TTL -> dt1 expires, disk cleaned, and dt2 now succeeds!
     ctx.setNowMs(ctx.nowMs() + 61_000);
@@ -566,6 +660,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
     const revokeRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${target.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(revokeRes.statusCode).toBe(200);
     await expect(fs.stat(filesDir)).rejects.toThrow();
@@ -787,6 +882,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
     const revokeRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${target.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(revokeRes.statusCode).toBe(200);
     await closedPromise;
@@ -809,6 +905,7 @@ describe('Direct transfers & FCM HTTP v1', () => {
       ctx.server.internalApp.inject({
         method: 'DELETE',
         url: `/api/v1/admin/devices/${target2.deviceId}`,
+        headers: { 'x-ariel-admin': '1' },
       }),
     ]);
 
@@ -890,5 +987,260 @@ describe('Direct transfers & FCM HTTP v1', () => {
     expect((r2.json() as { pushStatus: string }).pushStatus).toBe('sent');
     expect(tokenRequests).toBe(2);
     expect(fcmRequests).toBe(3);
+  });
+
+  it('validates DIRECT_TRANSFER_HISTORY_LIMIT and defaults to 50', () => {
+    expect(loadConfig({}).directTransferHistoryLimit).toBe(50);
+    expect(loadConfig({ DIRECT_TRANSFER_HISTORY_LIMIT: '7' }).directTransferHistoryLimit).toBe(7);
+    for (const invalid of ['0', '-1', '1.5', 'abc']) {
+      expect(() => loadConfig({ DIRECT_TRANSFER_HISTORY_LIMIT: invalid })).toThrow();
+    }
+  });
+
+  it('lists the inbox latest first and keeps the pending endpoint oldest first', async () => {
+    const ctx = await createTestContext({
+      directTransferTtlSec: 100,
+      directTransferCleanupIntervalMs: 0,
+    });
+    cleanups.push(ctx.cleanup);
+    const target = await registerAndApproveDevice(ctx, 'Inbox Phone');
+    const startMs = ctx.nowMs();
+    const at = (sec: number) => startMs + sec * 1000;
+
+    const expired = await sendToDevice(ctx, target.deviceId, [
+      { filename: 'expired.txt', content: 'expired' },
+    ]);
+    ctx.setNowMs(at(10));
+    const png = await createTestPngBuffer(120, 80);
+    const received = await sendToDevice(ctx, target.deviceId, [
+      { filename: 'z-first.png', contentType: 'image/png', content: png },
+      { filename: 'a-second.txt', contentType: 'text/plain', content: 'second' },
+    ]);
+    ctx.setNowMs(at(20));
+    const rejected = await sendToDevice(ctx, target.deviceId, [
+      { filename: 'rejected.txt', content: 'rejected' },
+    ]);
+
+    // Completed in the reverse of the arrival order, so history must follow completedAt
+    ctx.setNowMs(at(30));
+    await rejectTransfer(ctx, target, rejected);
+    ctx.setNowMs(at(40));
+    await ackTransfer(ctx, target, received);
+
+    ctx.setNowMs(at(60));
+    const pending1 = await sendToDevice(ctx, target.deviceId, [{ filename: 'p1.txt', content: '1' }]);
+    ctx.setNowMs(at(70));
+    const pending2 = await sendToDevice(ctx, target.deviceId, [{ filename: 'p2.txt', content: '2' }]);
+    // Same arrival time as pending2, so only the insertion order separates them
+    const pending3 = await sendToDevice(ctx, target.deviceId, [
+      { filename: 'p3-b.txt', content: '3b' },
+      { filename: 'p3-a.txt', content: '3a' },
+    ]);
+    expect(pending3.completedAt).toBeNull();
+
+    // The inbox request itself has to expire the overdue transfer
+    ctx.setNowMs(at(100));
+    expect(ctx.server.db.getDirectTransferById(expired.id)?.status).toBe('PENDING');
+    const inbox = await getInbox(ctx, target);
+
+    expect(Object.keys(inbox).sort()).toEqual(['history', 'historyLimit', 'pending']);
+    expect(inbox.historyLimit).toBe(50);
+    expect(inbox.pending.map((t) => [t.id, t.status, t.completedAt])).toEqual([
+      [pending3.id, 'PENDING', null],
+      [pending2.id, 'PENDING', null],
+      [pending1.id, 'PENDING', null],
+    ]);
+    expect(inbox.pending[0]?.files.map((f) => f.originalName)).toEqual(['p3-b.txt', 'p3-a.txt']);
+    expect(inbox.history.map((t) => [t.id, t.status, t.completedAt])).toEqual([
+      [expired.id, 'EXPIRED', at(100)],
+      [received.id, 'RECEIVED', at(40)],
+      [rejected.id, 'REJECTED', at(30)],
+    ]);
+    // File metadata is the same as before completion, in the original order
+    expect(inbox.history[1]?.files).toEqual(received.files);
+    expect(inbox.history[1]?.files.map((f) => [f.originalName, f.sortOrder])).toEqual([
+      ['z-first.png', 0],
+      ['a-second.txt', 1],
+    ]);
+
+    for (const transfer of [expired, received, rejected]) {
+      await expectNoDiskFiles(ctx, transfer);
+    }
+    const download = await signedGet(ctx, target, received.files[0]!.downloadUrl);
+    expect(download.statusCode).toBe(410);
+    expect((download.json() as { error: { code: string } }).error.code).toBe(
+      'DIRECT_TRANSFER_UNAVAILABLE',
+    );
+
+    const pendingRes = await signedGet(ctx, target, '/api/v1/direct-transfers/pending');
+    expect(pendingRes.statusCode).toBe(200);
+    const pendingBody = pendingRes.json() as { items: DirectTransferDto[] };
+    expect(Object.keys(pendingBody)).toEqual(['items']);
+    expect(pendingBody.items.map((t) => t.id)).toEqual([pending1.id, pending2.id, pending3.id]);
+  });
+
+  it('only opens the inbox to the approved device that owns it', async () => {
+    const ctx = await createTestContext({ directTransferCleanupIntervalMs: 0 });
+    cleanups.push(ctx.cleanup);
+    const errorCode = (res: { json: () => unknown }) =>
+      (res.json() as { error: { code: string } }).error.code;
+
+    const owner = await registerAndApproveDevice(ctx, 'Inbox Owner');
+    const other = await registerAndApproveDevice(ctx, 'Other Device');
+    const waiting = await sendToDevice(ctx, owner.deviceId, [{ filename: 'w.txt', content: 'w' }]);
+    const finished = await sendToDevice(ctx, owner.deviceId, [{ filename: 'f.txt', content: 'f' }]);
+    await rejectTransfer(ctx, owner, finished);
+
+    const internal = await ctx.server.internalApp.inject({ method: 'GET', url: INBOX_URL });
+    expect(internal.statusCode).toBe(403);
+    expect(errorCode(internal)).toBe('DEVICE_AUTH_REQUIRED');
+
+    // The external listener rejects unsigned requests before they reach the route
+    const unsigned = await ctx.server.externalApp.inject({ method: 'GET', url: INBOX_URL });
+    expect(unsigned.statusCode).toBe(401);
+    expect(errorCode(unsigned)).toBe('MISSING_AUTH_HEADERS');
+
+    expect(await getInbox(ctx, other)).toEqual({ pending: [], history: [], historyLimit: 50 });
+    const ownInbox = await getInbox(ctx, owner);
+    expect(ownInbox.pending.map((t) => t.id)).toEqual([waiting.id]);
+    expect(ownInbox.history.map((t) => t.id)).toEqual([finished.id]);
+
+    const pendingKeys = generateP256KeyPair();
+    const regRes = await ctx.server.externalApp.inject({
+      method: 'POST',
+      url: '/api/v1/devices/register',
+      payload: { name: 'Awaiting Approval', publicKey: pendingKeys.publicKeyDerBase64 },
+    });
+    expect(regRes.statusCode).toBe(201);
+    const pendingDevice = {
+      deviceId: (regRes.json() as { device: { id: string } }).device.id,
+      keys: pendingKeys,
+    };
+    const pendingRes = await signedGet(ctx, pendingDevice, INBOX_URL);
+    expect(pendingRes.statusCode).toBe(403);
+    expect(errorCode(pendingRes)).toBe('DEVICE_PENDING');
+
+    const revokeRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: `/api/v1/admin/devices/${owner.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
+    });
+    expect(revokeRes.statusCode).toBe(200);
+    const revoked = await signedGet(ctx, owner, INBOX_URL);
+    expect(revoked.statusCode).toBe(403);
+    expect(errorCode(revoked)).toBe('DEVICE_REVOKED');
+  });
+
+  it('keeps only the latest finished transfers per device and never trims pending ones', async () => {
+    const ctx = await createTestContext({
+      directTransferHistoryLimit: 3,
+      directTransferTtlSec: 100,
+      directTransferCleanupIntervalMs: 0,
+    });
+    cleanups.push(ctx.cleanup);
+    const target = await registerAndApproveDevice(ctx, 'Trimmed Device');
+    const other = await registerAndApproveDevice(ctx, 'Untouched Device');
+    const startMs = ctx.nowMs();
+    const at = (sec: number) => startMs + sec * 1000;
+    const png = await createTestPngBuffer();
+    const send = (deviceId: string, name: string) =>
+      sendToDevice(ctx, deviceId, [
+        { filename: `${name}.png`, contentType: 'image/png', content: png },
+        { filename: `${name}.txt`, content: name },
+      ]);
+    const expectDeleted = (transfer: DirectTransferDto) => {
+      expect(ctx.server.db.getDirectTransferById(transfer.id)).toBeNull();
+      for (const file of transfer.files) {
+        expect(ctx.server.db.getDirectTransferFile(transfer.id, file.id)).toBeNull();
+      }
+    };
+
+    // The history of the other device is older than everything the target finishes
+    const other1 = await send(other.deviceId, 'other1');
+    const other2 = await send(other.deviceId, 'other2');
+    await rejectTransfer(ctx, other, other1);
+    await rejectTransfer(ctx, other, other2);
+
+    ctx.setNowMs(at(1));
+    const expiring = await send(target.deviceId, 'expiring');
+    ctx.setNowMs(at(50));
+    const waiting = await send(target.deviceId, 'waiting');
+
+    const finished: DirectTransferDto[] = [];
+    for (const [index, finish] of [
+      rejectTransfer,
+      ackTransfer,
+      rejectTransfer,
+      ackTransfer,
+    ].entries()) {
+      ctx.setNowMs(at(51 + index));
+      const transfer = await send(target.deviceId, `finished${index}`);
+      await finish(ctx, target, transfer);
+      await expectNoDiskFiles(ctx, transfer);
+      finished.push(transfer);
+      if (index === 2) {
+        expect(ctx.server.db.getDirectTransferById(finished[0]!.id)?.status).toBe('REJECTED');
+      }
+    }
+    // The fourth completion trims the oldest one without waiting for another request
+    expectDeleted(finished[0]!);
+    expect(ctx.server.db.getDirectTransferById(finished[1]!.id)?.status).toBe('RECEIVED');
+
+    // The fifth finished transfer comes from expiry
+    ctx.setNowMs(at(101));
+    const inbox = await getInbox(ctx, target);
+    expect(inbox.historyLimit).toBe(3);
+    expect(inbox.history.map((t) => [t.id, t.status])).toEqual([
+      [expiring.id, 'EXPIRED'],
+      [finished[3]!.id, 'RECEIVED'],
+      [finished[2]!.id, 'REJECTED'],
+    ]);
+    expect(inbox.history.every((t) => t.files.length === 2)).toBe(true);
+    await expectNoDiskFiles(ctx, expiring);
+    expectDeleted(finished[0]!);
+    expectDeleted(finished[1]!);
+
+    expect(inbox.pending.map((t) => t.id)).toEqual([waiting.id]);
+    const waitingDir = path.join(ctx.dataDir, 'direct-transfers', 'files', waiting.id);
+    expect((await fs.readdir(waitingDir)).length).toBe(2);
+
+    const otherInbox = await getInbox(ctx, other);
+    expect(otherInbox.history.map((t) => t.id)).toEqual([other2.id, other1.id]);
+  });
+
+  it('trims history when a device is revoked and never deletes it by age', async () => {
+    const ctx = await createTestContext({
+      directTransferHistoryLimit: 2,
+      directTransferCleanupIntervalMs: 0,
+    });
+    cleanups.push(ctx.cleanup);
+    const revoked = await registerAndApproveDevice(ctx, 'Revoked Device');
+    const keeper = await registerAndApproveDevice(ctx, 'Old History Device');
+    const startMs = ctx.nowMs();
+
+    const old = await sendToDevice(ctx, keeper.deviceId, [{ filename: 'old.txt', content: 'old' }]);
+    await ackTransfer(ctx, keeper, old);
+
+    const waiting: DirectTransferDto[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      ctx.setNowMs(startMs + i * 1000);
+      waiting.push(
+        await sendToDevice(ctx, revoked.deviceId, [{ filename: `${i}.txt`, content: `${i}` }]),
+      );
+    }
+    const revokeRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: `/api/v1/admin/devices/${revoked.deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
+    });
+    expect(revokeRes.statusCode).toBe(200);
+    // All four expire at the same moment, so the latest arrivals are the ones that stay
+    expect(
+      waiting.map((t) => ctx.server.db.getDirectTransferById(t.id)?.status ?? null),
+    ).toEqual([null, null, 'EXPIRED', 'EXPIRED']);
+    for (const transfer of waiting) await expectNoDiskFiles(ctx, transfer);
+
+    ctx.setNowMs(startMs + 30 * 24 * 60 * 60 * 1000);
+    expect((await getInbox(ctx, keeper)).history.map((t) => t.id)).toEqual([old.id]);
   });
 });

@@ -1,32 +1,41 @@
 package com.arieldrop.app.core.contracts
 
 import android.content.Context
+import com.arieldrop.app.core.document.DocumentPiece
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectStorageStatsDto
 import com.arieldrop.app.core.model.DirectTransferActionResponse
 import com.arieldrop.app.core.model.DirectTransferDto
+import com.arieldrop.app.core.model.DirectTransferInboxResponse
 import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.DownloadedCacheFile
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
+import com.arieldrop.app.core.model.VideoManifestDto
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
+import okhttp3.Call
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDateTime
@@ -62,6 +71,14 @@ interface DevicePreferencesStore {
     fun getPendingAckSenderName(transferId: String): String? = null
     fun savePendingAckSenderName(transferId: String, senderName: String) = Unit
     fun clearPendingAck(transferId: String) = Unit
+
+    /** Storage picked on the lobby. */
+    fun getSelectedStorageId(serverUrl: String): String? = null
+    fun setSelectedStorageId(serverUrl: String, storageId: String) = Unit
+
+    /** Quality a video starts with on [network]. */
+    fun getStreamQuality(network: VideoNetworkType): StreamQualityPreference = network.defaultQuality
+    fun setStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference) = Unit
 }
 
 interface UploadSourceReader {
@@ -129,6 +146,8 @@ interface ArielBackendClient {
         deviceId: String,
     ): List<DirectTransferDto> = emptyList()
 
+    suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse
+
     suspend fun getDirectTransfer(
         serverUrl: String,
         deviceId: String,
@@ -175,11 +194,46 @@ interface ArielBackendClient {
 
     suspend fun probeExternalListener(serverUrl: String): Boolean = false
 
-    suspend fun getStorageStats(serverUrl: String, deviceId: String): StorageStatsDto
+    suspend fun listStorages(serverUrl: String, deviceId: String): StorageListResponse
 
+    suspend fun createStorage(
+        serverUrl: String,
+        deviceId: String,
+        name: String,
+        maxBytes: Long,
+    ): CreateStorageResponse
+
+    /**
+     * Changes what is not null. A smaller capacity that deletes bundles is refused with
+     * `EVICTION_CONFIRMATION_REQUIRED` until [confirmEviction] is set.
+     */
+    suspend fun updateStorage(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        name: String?,
+        maxBytes: Long?,
+        confirmEviction: Boolean,
+    ): UpdateStorageResponse
+
+    suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String)
+
+    /** What storing [addBytes] deletes. [bundleId] is the bundle they replace. */
+    suspend fun getEvictions(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String,
+        addBytes: Long,
+        bundleId: String? = null,
+    ): EvictionDto
+
+    suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String)
+
+    /** Without [storageId] the server takes the first storage. */
     suspend fun listBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         limit: Int = 50,
         offset: Int = 0,
     ): BundleListResponse
@@ -193,12 +247,31 @@ interface ArielBackendClient {
     suspend fun uploadBundle(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         title: String?,
         memo: String?,
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
         tags: List<String> = emptyList(),
         onProgress: (TransferProgress) -> Unit,
+    ): UploadBundleResponse
+
+    /**
+     * Replaces title, memo and tags, keeps only the files of [keepFileIds] and adds [newFiles]. The bundle
+     * moves to [storageId] when it lies in another one.
+     */
+    suspend fun updateBundle(
+        serverUrl: String,
+        deviceId: String,
+        storageId: String?,
+        bundleId: String,
+        title: String,
+        memo: String,
+        tags: List<String>,
+        keepFileIds: List<String>,
+        newFiles: List<UploadFileDraft>,
+        sourceReader: UploadSourceReader,
+        onProgress: (TransferProgress) -> Unit = {},
     ): UploadBundleResponse
 
     suspend fun setBundleBookmark(
@@ -212,6 +285,7 @@ interface ArielBackendClient {
     suspend fun batchDeleteBundles(
         serverUrl: String,
         deviceId: String,
+        storageId: String?,
         bundleIds: List<String>,
     ): BatchDeleteBundlesResponse
 
@@ -260,6 +334,56 @@ interface ArielBackendClient {
         fileId: String,
         maxBytes: Long = DEFAULT_PREVIEW_MAX_BYTES,
     ): ByteArray? = null
+
+    /**
+     * Qualities of a video. [manifestPath] is the `videoManifestUrl` of the file. The server starts
+     * encoding [preferQuality] when it is not ready yet.
+     */
+    suspend fun fetchVideoManifest(
+        serverUrl: String,
+        deviceId: String,
+        manifestPath: String,
+        preferQuality: String? = null,
+    ): VideoManifestDto = throw UnsupportedOperationException("Video manifest is not configured")
+
+    /**
+     * Saves the PDF of a stored document. [documentPath] is the `documentUrl` of the file. The server may
+     * have to convert the document first, which takes it up to two minutes.
+     */
+    suspend fun downloadDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document download is not configured")
+
+    /** Reads up to [maxBytes] of a stored text from [offset] on. */
+    suspend fun readDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): DocumentPiece = throw UnsupportedOperationException("Document reading is not configured")
+
+    /** Saves the PDF of a stored document that needs [password]. */
+    suspend fun unlockDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        password: String,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document unlocking is not configured")
+
+    /** Saves the PDF the server makes of a file that is not uploaded. */
+    suspend fun convertDocument(
+        serverUrl: String,
+        deviceId: String,
+        draft: UploadFileDraft,
+        sourceReader: UploadSourceReader,
+        password: String?,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document conversion is not configured")
 
     suspend fun checkAppUpdate(
         serverUrl: String,
@@ -320,6 +444,19 @@ interface DirectTransferWorkScheduler {
 
 object NoOpDirectTransferWorkScheduler : DirectTransferWorkScheduler
 
+/** What the document viewer needs from the server. Everything throws when it does not succeed. */
+interface DocumentLoader {
+    suspend fun download(documentPath: String, destinationFile: File)
+    suspend fun read(documentPath: String, offset: Long, maxBytes: Int): DocumentPiece
+    suspend fun unlock(documentPath: String, password: String, destinationFile: File)
+    suspend fun convert(draft: UploadFileDraft, password: String?, destinationFile: File)
+}
+
+/** Creates the HTTP client the video player streams with. It signs every request to the server. */
+fun interface VideoHttpClientFactory {
+    fun create(serverUrl: String, deviceId: String): Call.Factory
+}
+
 data class ArielAppDependencies(
     val keyStore: DeviceKeyStore,
     val preferencesStore: DevicePreferencesStore,
@@ -330,6 +467,7 @@ data class ArielAppDependencies(
     val appUpdateInstaller: AppUpdateInstaller = NoOpAppUpdateInstaller,
     val fcmTokenProvider: FcmTokenProvider = NoOpFcmTokenProvider,
     val directTransferScheduler: DirectTransferWorkScheduler = NoOpDirectTransferWorkScheduler,
+    val videoHttpClientFactory: VideoHttpClientFactory? = null,
 )
 
 object ArielDependenciesRegistry {

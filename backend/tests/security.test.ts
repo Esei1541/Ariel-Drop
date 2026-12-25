@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AuthFailureRateLimiter } from '../src/auth/authFailureRateLimiter.js';
 import type { BundleDto, PublicDeviceDto } from '../src/types.js';
 import {
   type TestContext,
@@ -9,6 +11,7 @@ import {
   generateP256KeyPair,
   signRequestHeaders,
 } from './helpers.js';
+import { DEFAULT_STORAGE_ID } from '../src/storage/storageRegistry.js';
 
 const contexts: TestContext[] = [];
 
@@ -175,6 +178,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     const approveRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(approveRes.statusCode).toBe(200);
     expect(approveRes.json<{ device: PublicDeviceDto }>().device.status).toBe('APPROVED');
@@ -324,6 +328,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     const revokeRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(revokeRes.statusCode).toBe(200);
     expect(revokeRes.json<{ device: PublicDeviceDto }>().device.status).toBe('REVOKED');
@@ -379,6 +384,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
 
     // -61s and +61s rejected
@@ -499,6 +505,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
     const storageRes = await ctx.server.externalApp.inject({
       method: 'GET',
@@ -570,6 +577,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${regApproved.id}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
 
     const regRevoked = (
@@ -582,6 +590,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${regRevoked.id}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
 
     // Unauthenticated fake signature MUST return identical 401 AUTHENTICATION_FAILED across unknown/PENDING/APPROVED/REVOKED
@@ -633,7 +642,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
 
     // Mid-upload revocation and deletion MUST reject commit with 403 DEVICE_REVOKED (not 201 and not 500 FK error)
     const { Readable } = await import('node:stream');
-    const session1 = await ctx.server.storage.createStagingSession();
+    const session1 = await ctx.server.storage.createStagingSession(DEFAULT_STORAGE_ID);
     await session1.stageFileStream({
       stream: Readable.from([Buffer.from('in-flight-data')]),
       originalName: 'flight.txt',
@@ -643,13 +652,16 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await expect(
       ctx.server.storage.commitBundle({
         stagingSession: session1,
+        storageId: DEFAULT_STORAGE_ID,
         title: 'should-fail',
         memo: null,
+        tags: [],
         uploadedByDeviceId: regApproved.id,
+        viewerId: null,
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'DEVICE_REVOKED' });
 
-    const session2 = await ctx.server.storage.createStagingSession();
+    const session2 = await ctx.server.storage.createStagingSession(DEFAULT_STORAGE_ID);
     await session2.stageFileStream({
       stream: Readable.from([Buffer.from('in-flight-deleted')]),
       originalName: 'flight2.txt',
@@ -659,13 +671,16 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await expect(
       ctx.server.storage.commitBundle({
         stagingSession: session2,
+        storageId: DEFAULT_STORAGE_ID,
         title: 'should-fail-deleted',
         memo: null,
+        tags: [],
         uploadedByDeviceId: regApproved.id,
+        viewerId: null,
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'DEVICE_REVOKED' });
 
-    expect(ctx.server.db.getBundleCount()).toBe(0);
+    expect(ctx.server.storages.first().bundles.getBundleCount()).toBe(0);
     expect(await fs.readdir(path.join(ctx.dataDir, 'staging'))).toEqual([]);
   });
 
@@ -707,6 +722,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     const approveRes = await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/approve`,
+      headers: { 'x-ariel-admin': '1' },
     });
     expect(approveRes.statusCode).toBe(200);
     const approvedAt = approveRes.json<{ device: PublicDeviceDto }>().device.approvedAt;
@@ -820,6 +836,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await ctx.server.internalApp.inject({
       method: 'POST',
       url: `/api/v1/admin/devices/${deviceId}/revoke`,
+      headers: { 'x-ariel-admin': '1' },
     });
     const revokedPayload = JSON.stringify({ name: 'Revoked Name' });
     const revokedRename = await ctx.server.externalApp.inject({
@@ -840,5 +857,458 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     });
     expect(revokedRename.statusCode).toBe(403);
     expect(revokedRename.json<{ error: { code: string } }>().error.code).toBe('DEVICE_REVOKED');
+  });
+});
+
+type TestHeaders = Record<string, string | string[]>;
+type ErrorBody = { error: { code: string } };
+
+/** Uses a real socket, where Node exposes repeated header lines through headersDistinct. */
+function sendOverSocket(
+  baseUrl: string,
+  method: string,
+  url: string,
+  headers: TestHeaders,
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(new URL(url, baseUrl), { method, headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () =>
+        resolve({
+          statusCode: res.statusCode ?? 0,
+          body: Buffer.concat(chunks).toString('utf8'),
+        }),
+      );
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function registerDevice(ctx: TestContext, name: string, publicKey: string) {
+  return ctx.server.externalApp.inject({
+    method: 'POST',
+    url: '/api/v1/devices/register',
+    payload: { name, model: 'SM-S931N', publicKey },
+  });
+}
+
+describe('Internal listener request origin validation', () => {
+  const HOST = '127.0.0.1:8780';
+  const mutations = [
+    {
+      method: 'POST',
+      url: '/api/v1/bundles/batch-delete',
+      payload: { ids: ['missing'] },
+      allowedStatus: 200,
+    },
+    {
+      method: 'PATCH',
+      url: '/api/v1/bundles/missing/bookmark',
+      payload: { bookmarked: true },
+      allowedStatus: 404,
+    },
+    { method: 'DELETE', url: '/api/v1/bundles/missing', payload: undefined, allowedStatus: 404 },
+  ] as const;
+
+  async function expectMutations(ctx: TestContext, headers: TestHeaders, allowed: boolean) {
+    for (const { method, url, payload, allowedStatus } of mutations) {
+      const res = await ctx.server.internalApp.inject({
+        method,
+        url,
+        headers: { host: HOST, ...headers },
+        payload,
+      });
+      const label = `${method} ${JSON.stringify(headers)}`;
+      expect(res.statusCode, label).toBe(allowed ? allowedStatus : 403);
+      if (!allowed) {
+        expect(res.json<ErrorBody>().error.code, label).toBe('ORIGIN_NOT_ALLOWED');
+      }
+    }
+  }
+
+  it('blocks state-changing requests with a disallowed, empty, or duplicated Sec-Fetch-Site', async () => {
+    const ctx = await setupContext();
+    for (const value of ['cross-site', 'same-site', '', ['same-origin', 'same-origin']]) {
+      await expectMutations(ctx, { 'sec-fetch-site': value }, false);
+    }
+    // A matching Origin does not override a cross-site signal
+    await expectMutations(
+      ctx,
+      { origin: `http://${HOST}`, 'sec-fetch-site': 'cross-site' },
+      false,
+    );
+    for (const value of ['same-origin', 'none', ' Same-Origin ']) {
+      await expectMutations(ctx, { 'sec-fetch-site': value }, true);
+    }
+  });
+
+  it('blocks state-changing requests with an invalid, mismatched, or duplicated Origin', async () => {
+    const ctx = await setupContext();
+    for (const origin of [
+      'null',
+      '',
+      'not a url',
+      'https://other.example',
+      'http://127.0.0.1:9999',
+      'http://127.0.0.1',
+      `http://${HOST}/path`,
+      `http://user@${HOST}`,
+      `http://${HOST}?a=1`,
+      `http://${HOST}#frag`,
+      `http://${HOST}\\evil`,
+      'file://local',
+      [`http://${HOST}`, `http://${HOST}`],
+    ]) {
+      await expectMutations(ctx, { origin }, false);
+    }
+    // Origin is still validated when Sec-Fetch-Site is acceptable
+    await expectMutations(
+      ctx,
+      { origin: 'https://other.example', 'sec-fetch-site': 'same-origin' },
+      false,
+    );
+    await expectMutations(ctx, { origin: `http://${HOST}` }, true);
+
+    for (const host of [
+      'user@127.0.0.1:8780',
+      '127.0.0.1:8780/path',
+      '127.0.0.1:8780\\evil',
+      '127.0.0.1:8780 x',
+    ]) {
+      await expectMutations(ctx, { host, origin: `http://${HOST}` }, false);
+    }
+  });
+
+  it('compares Origin against the proxied scheme and host, normalizing only default ports', async () => {
+    const ctx = await setupContext({ trustProxy: 1 });
+    const proxied = {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'drop.example.com',
+      'sec-fetch-site': 'same-origin',
+    };
+    await expectMutations(ctx, { ...proxied, origin: 'http://drop.example.com' }, false);
+    await expectMutations(
+      ctx,
+      { ...proxied, 'x-forwarded-proto': 'HTTPS', origin: 'http://drop.example.com' },
+      false,
+    );
+    await expectMutations(ctx, { ...proxied, origin: 'https://drop.example.com:8443' }, false);
+    await expectMutations(ctx, { ...proxied, origin: 'https://drop.example.com' }, true);
+    await expectMutations(ctx, { ...proxied, origin: 'https://drop.example.com:443' }, true);
+
+    const tailnet = {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'tailnet.example.com:8443',
+    };
+    await expectMutations(
+      ctx,
+      { ...tailnet, origin: 'https://tailnet.example.com:8443' },
+      true,
+    );
+    await expectMutations(
+      ctx,
+      { ...tailnet, origin: 'https://tailnet.example.com' },
+      false,
+    );
+  });
+
+  it('allows native clients without browser headers and never restricts GET', async () => {
+    const ctx = await setupContext();
+    await expectMutations(ctx, {}, true);
+
+    const crossOriginGet = await ctx.server.internalApp.inject({
+      method: 'GET',
+      url: '/api/v1/bundles',
+      headers: { host: HOST, origin: 'https://other.example', 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossOriginGet.statusCode).toBe(200);
+  });
+
+  it('rejects repeated header lines received over a real connection', async () => {
+    const ctx = await setupContext();
+    const { internalAddress } = await ctx.server.start();
+    const send = (headers: TestHeaders) =>
+      sendOverSocket(internalAddress, 'DELETE', '/api/v1/bundles/missing', headers);
+
+    const single = await send({ origin: internalAddress, 'sec-fetch-site': 'same-origin' });
+    expect(single.statusCode).toBe(404);
+
+    const duplicates: TestHeaders[] = [
+      { origin: [internalAddress, internalAddress] },
+      { 'sec-fetch-site': ['same-origin', 'same-origin'] },
+    ];
+    for (const headers of duplicates) {
+      const res = await send(headers);
+      expect(res.statusCode).toBe(403);
+      expect((JSON.parse(res.body) as ErrorBody).error.code).toBe('ORIGIN_NOT_ALLOWED');
+    }
+  });
+});
+
+describe('Admin API custom header validation', () => {
+  it('requires exactly one X-Ariel-Admin: 1 header on approve, revoke, and delete', async () => {
+    const ctx = await setupContext();
+    const { internalAddress } = await ctx.server.start();
+    const registered = await registerDevice(ctx, 'Phone', generateP256KeyPair().publicKeyPem);
+    const deviceId = registered.json<{ device: PublicDeviceDto }>().device.id;
+    const base = `/api/v1/admin/devices/${deviceId}`;
+    const actions = [
+      { method: 'POST', url: `${base}/approve` },
+      { method: 'POST', url: `${base}/revoke` },
+      { method: 'DELETE', url: base },
+    ] as const;
+
+    const invalidHeaders: TestHeaders[] = [
+      {},
+      { 'x-ariel-admin': '0' },
+      { 'x-ariel-admin': 'true' },
+      { 'x-ariel-admin': '' },
+      { 'x-ariel-admin': ['1', '1'] },
+    ];
+    for (const { method, url } of actions) {
+      for (const headers of invalidHeaders) {
+        const res = await ctx.server.internalApp.inject({ method, url, headers });
+        const label = `${method} ${url} ${JSON.stringify(headers)}`;
+        expect(res.statusCode, label).toBe(403);
+        expect(res.json<ErrorBody>().error.code, label).toBe('ADMIN_HEADER_REQUIRED');
+      }
+      const repeated = await sendOverSocket(internalAddress, method, url, {
+        'x-ariel-admin': ['1', '1'],
+      });
+      expect(repeated.statusCode).toBe(403);
+      expect((JSON.parse(repeated.body) as ErrorBody).error.code).toBe('ADMIN_HEADER_REQUIRED');
+    }
+
+    const listStatuses = async () => {
+      const res = await ctx.server.internalApp.inject({
+        method: 'GET',
+        url: '/api/v1/admin/devices',
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json<{ items: PublicDeviceDto[] }>().items.map((item) => item.status);
+    };
+    expect(await listStatuses()).toEqual(['PENDING']);
+
+    const expectedStatuses = [['APPROVED'], ['REVOKED'], []];
+    for (const [index, { method, url }] of actions.entries()) {
+      const res = await ctx.server.internalApp.inject({
+        method,
+        url,
+        headers: { 'x-ariel-admin': '1' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(await listStatuses()).toEqual(expectedStatuses[index]);
+    }
+  });
+});
+
+describe('Pending device limit and minimal re-registration response', () => {
+  it('caps PENDING devices while still allowing re-registration and freeing a slot on approval', async () => {
+    const ctx = await setupContext({ maxPendingDevices: 2, registerRateLimitMax: 100 });
+    const firstKp = generateP256KeyPair();
+    const first = await registerDevice(ctx, 'Dev 1', firstKp.publicKeyPem);
+    expect(first.statusCode).toBe(201);
+    const second = await registerDevice(ctx, 'Dev 2', generateP256KeyPair().publicKeyPem);
+    expect(second.statusCode).toBe(201);
+
+    const thirdKp = generateP256KeyPair();
+    const expectLimited = async (publicKey: string) => {
+      const res = await registerDevice(ctx, 'Over Limit', publicKey);
+      expect(res.statusCode).toBe(429);
+      expect(res.json<ErrorBody>().error.code).toBe('PENDING_DEVICES_LIMIT_REACHED');
+    };
+    await expectLimited(thirdKp.publicKeyPem);
+    expect(ctx.server.db.listDevices()).toHaveLength(2);
+
+    const reRegistered = await registerDevice(ctx, 'Dev 1', firstKp.publicKeyPem);
+    expect(reRegistered.statusCode).toBe(200);
+
+    const approved = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: `/api/v1/admin/devices/${first.json<{ device: PublicDeviceDto }>().device.id}/approve`,
+      headers: { 'x-ariel-admin': '1' },
+    });
+    expect(approved.statusCode).toBe(200);
+
+    expect((await registerDevice(ctx, 'Dev 3', thirdKp.publicKeyPem)).statusCode).toBe(201);
+    await expectLimited(generateP256KeyPair().publicKeyPem);
+  });
+
+  it('returns the full device on first registration and only five fields on re-registration', async () => {
+    const ctx = await setupContext();
+    const kp = generateP256KeyPair();
+    const created = await registerDevice(ctx, 'Galaxy', kp.publicKeyPem);
+    expect(created.statusCode).toBe(201);
+    const { device: full } = created.json<{ device: PublicDeviceDto }>();
+    expect(Object.keys(full).sort()).toEqual(
+      [
+        'id',
+        'name',
+        'model',
+        'fingerprint',
+        'status',
+        'createdAt',
+        'approvedAt',
+        'revokedAt',
+        'lastUsedAt',
+        'directReceiveEnabled',
+        'hasFcmToken',
+      ].sort(),
+    );
+
+    const repeated = await registerDevice(ctx, 'Renamed', kp.publicKeyPem);
+    expect(repeated.statusCode).toBe(200);
+    const body = repeated.json<{ device: Record<string, unknown>; alreadyRegistered: boolean }>();
+    expect(body.alreadyRegistered).toBe(true);
+    expect(Object.keys(body.device).sort()).toEqual(
+      ['id', 'name', 'fingerprint', 'status', 'createdAt'].sort(),
+    );
+    for (const key of [
+      'model',
+      'approvedAt',
+      'revokedAt',
+      'lastUsedAt',
+      'directReceiveEnabled',
+      'hasFcmToken',
+    ]) {
+      expect(body.device).not.toHaveProperty(key);
+    }
+    expect(body.device).toEqual({
+      id: full.id,
+      name: 'Galaxy',
+      fingerprint: full.fingerprint,
+      status: 'PENDING',
+      createdAt: full.createdAt,
+    });
+  });
+});
+
+describe('Per-IP authentication failure rate limit on the external listener', () => {
+  const STORAGE_URL = '/api/v1/storage';
+  const limits = { authFailureRateLimitMax: 3, authFailureRateLimitWindowMs: 60_000 };
+
+  async function setupDevice(ctx: TestContext, approve: boolean) {
+    const kp = generateP256KeyPair();
+    const registered = await registerDevice(ctx, 'Phone', kp.publicKeyPem);
+    expect(registered.statusCode).toBe(201);
+    const deviceId = registered.json<{ device: PublicDeviceDto }>().device.id;
+    if (approve) {
+      const approved = await ctx.server.internalApp.inject({
+        method: 'POST',
+        url: `/api/v1/admin/devices/${deviceId}/approve`,
+        headers: { 'x-ariel-admin': '1' },
+      });
+      expect(approved.statusCode).toBe(200);
+    }
+    return (url: string) =>
+      ctx.server.externalApp.inject({
+        method: 'GET',
+        url,
+        headers: signRequestHeaders({
+          deviceId,
+          privateKey: kp.privateKey,
+          method: 'GET',
+          url,
+          timestampSec: Math.floor(ctx.nowMs() / 1000),
+        }),
+      });
+  }
+
+  function sendUnsigned(ctx: TestContext, headers: TestHeaders = {}) {
+    return ctx.server.externalApp.inject({ method: 'GET', url: STORAGE_URL, headers });
+  }
+
+  it('blocks after repeated 401/403 failures without extending the window', async () => {
+    const ctx = await setupContext(limits);
+    const sendPending = await setupDevice(ctx, false);
+    const sendApproved = await setupDevice(ctx, true);
+    const startMs = ctx.nowMs();
+
+    expect((await sendUnsigned(ctx)).statusCode).toBe(401);
+    expect((await sendPending(STORAGE_URL)).statusCode).toBe(403);
+    expect((await sendUnsigned(ctx)).statusCode).toBe(401);
+
+    const expectBlocked = async (retryAfter: string) => {
+      const res = await sendUnsigned(ctx);
+      expect(res.statusCode).toBe(429);
+      expect(res.json<ErrorBody>().error.code).toBe('AUTH_FAILURE_RATE_LIMIT_EXCEEDED');
+      expect(res.headers['retry-after']).toBe(retryAfter);
+    };
+    await expectBlocked('60');
+    // Blocked IP is rejected in onRequest before preParsing / JSON body parsing runs
+    const blockedPost = await ctx.server.externalApp.inject({
+      method: 'POST',
+      url: '/api/v1/bundles/batch-delete',
+      headers: { 'content-type': 'application/json' },
+      payload: '{malformed-json',
+    });
+    expect(blockedPost.statusCode).toBe(429);
+    expect(blockedPost.json<ErrorBody>().error.code).toBe('AUTH_FAILURE_RATE_LIMIT_EXCEEDED');
+    ctx.setNowMs(startMs + 30_000);
+    await expectBlocked('30');
+    ctx.setNowMs(startMs + 59_999);
+    await expectBlocked('1');
+
+    ctx.setNowMs(startMs + 60_000);
+    expect((await sendApproved(STORAGE_URL)).statusCode).toBe(200);
+    expect((await sendUnsigned(ctx)).statusCode).toBe(401);
+  });
+
+  it('keys the limit on the proxy-appended address, ignoring spoofed X-Forwarded-For entries', async () => {
+    const ctx = await setupContext({ ...limits, trustProxy: 1 });
+    for (let i = 1; i <= 3; i += 1) {
+      const res = await sendUnsigned(ctx, { 'x-forwarded-for': `203.0.113.${i}, 198.51.100.7` });
+      expect(res.statusCode).toBe(401);
+    }
+
+    const blocked = await sendUnsigned(ctx, { 'x-forwarded-for': '203.0.113.99, 198.51.100.7' });
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json<ErrorBody>().error.code).toBe('AUTH_FAILURE_RATE_LIMIT_EXCEEDED');
+
+    const otherClient = await sendUnsigned(ctx, { 'x-forwarded-for': '203.0.113.1, 198.51.100.8' });
+    expect(otherClient.statusCode).toBe(401);
+  });
+
+  it('does not count successful requests or route errors as authentication failures', async () => {
+    const ctx = await setupContext(limits);
+    const send = await setupDevice(ctx, true);
+
+    for (let i = 0; i < 12; i += 1) {
+      expect((await send(STORAGE_URL)).statusCode).toBe(200);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const missing = await send('/api/v1/bundles/missing');
+      expect(missing.statusCode).toBe(404);
+      expect(missing.json<ErrorBody>().error.code).toBe('BUNDLE_NOT_FOUND');
+    }
+    expect(ctx.server.authFailureRateLimiter.size()).toBe(0);
+    expect((await send(STORAGE_URL)).statusCode).toBe(200);
+  });
+
+  it('bounds tracked keys by pruning expired records before evicting the oldest', () => {
+    let now = 0;
+    const limiter = new AuthFailureRateLimiter({
+      maxFailures: 1,
+      windowMs: 1_000,
+      maxEntries: 2,
+      nowProvider: () => now,
+    });
+    limiter.recordFailure('a');
+    now = 500;
+    limiter.recordFailure('b');
+    limiter.recordFailure('c');
+    expect(limiter.size()).toBe(2);
+    expect(limiter.check('a')).toEqual({ allowed: true });
+    expect(limiter.check('b')).toEqual({ allowed: false, retryAfterSec: 1 });
+    expect(limiter.check('c')).toEqual({ allowed: false, retryAfterSec: 1 });
+
+    now = 1_500;
+    limiter.recordFailure('d');
+    expect(limiter.size()).toBe(1);
+    limiter.clear();
+    expect(limiter.size()).toBe(0);
   });
 });

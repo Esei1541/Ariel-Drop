@@ -145,6 +145,64 @@ class DirectTransferApiClientTest {
     }
 
     @Test
+    fun inboxIsSignedAndAcceptsATransferWithoutTargetName() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "pending": [{
+                    "id": "tr-1",
+                    "senderDeviceId": "dev-1",
+                    "senderName": "Pixel",
+                    "targetDeviceId": "dev-2",
+                    "targetDeviceName": null,
+                    "status": "PENDING",
+                    "totalSize": 5,
+                    "fileCount": 1,
+                    "createdAt": 1700000000000,
+                    "expiresAt": 1700259200000,
+                    "completedAt": null,
+                    "files": []
+                  }],
+                  "history": [{
+                    "id": "tr-0",
+                    "senderDeviceId": null,
+                    "senderName": "MacBook",
+                    "targetDeviceId": "dev-2",
+                    "targetDeviceName": "Galaxy Tab S9",
+                    "status": "EXPIRED",
+                    "totalSize": 7,
+                    "fileCount": 1,
+                    "createdAt": 1600000000000,
+                    "expiresAt": 1600259200000,
+                    "completedAt": 1600259200001,
+                    "files": []
+                  }],
+                  "historyLimit": 50
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val inbox = client.getDirectTransferInbox(server.url("/").toString(), "dev-2")
+
+        assertEquals(listOf("tr-1"), inbox.pending.map { it.id })
+        assertEquals(null, inbox.pending.single().targetDeviceName)
+        assertEquals(null, inbox.pending.single().completedAt)
+        val finished = inbox.history.single()
+        assertEquals(DirectTransferStatus.EXPIRED, finished.status)
+        assertEquals("Galaxy Tab S9", finished.targetDeviceName)
+        assertEquals(1600259200001L, finished.completedAt)
+        assertEquals(50, inbox.historyLimit)
+
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("/api/v1/direct-transfers/inbox", req.path)
+        assertEquals("dev-2", req.getHeader("X-Device-Id"))
+        assertEquals("ZmFrZS1zaWc=", req.getHeader("X-Signature"))
+    }
+
+    @Test
     fun downloadDirectTransferFileComputesSha256AndAckRejectWork() = runTest {
         val bytes = "direct-payload-data".toByteArray()
         val expectedSha = RequestSigner.sha256Hex(bytes)

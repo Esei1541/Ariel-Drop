@@ -2,6 +2,13 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DirectTransferDto } from '../types/api';
 
+declare global {
+  interface Window {
+    /** Address of the local media proxy with its secret. The app sets it before the page loads. */
+    __ARIEL_MEDIA_BASE__?: string;
+  }
+}
+
 /** Whether these screens run inside the desktop app instead of a browser. */
 export const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -15,7 +22,7 @@ export interface DesktopUpdate {
   error: string | null;
 }
 
-/** A download of shared files. It goes on whatever screen is open and stays listed after its end. */
+/** A download of shared files. It runs regardless of which screen is open. */
 export interface DesktopDownload {
   id: string;
   bundleId: string;
@@ -30,7 +37,6 @@ export interface DesktopDownload {
   total: number;
   savedCount: number;
   failedCount: number;
-  location: string | null;
   error: string | null;
 }
 
@@ -53,6 +59,8 @@ export interface DesktopState {
   receiving: { transferId: string; moved: number; total: number } | null;
   update: DesktopUpdate;
   downloads: DesktopDownload[];
+  /** Address of the local media proxy, unless it could not start. */
+  mediaProxyUrl?: string;
 }
 
 /** What a failed command rejects with. `status` is 0 when no server answered. */
@@ -60,6 +68,7 @@ export interface DesktopError {
   status: number;
   code: string;
   message: string;
+  details?: Record<string, unknown>;
 }
 
 /** A file picked in the app. Its content stays with the app, which sends it straight from disk. */
@@ -95,8 +104,50 @@ export function imageSrc(url: string): string {
   return isDesktop && url.startsWith('/api/') ? convertFileSrc(url.slice(1), 'ariel') : url;
 }
 
+/**
+ * Address that goes before `/api/...` to stream through the local HTTP proxy of the app, or null
+ * without one. WKWebView asks `ariel://` for videos in thousands of tiny pieces.
+ */
+export function mediaProxyBase(): string | null {
+  return (isDesktop && window.__ARIEL_MEDIA_BASE__) || null;
+}
+
+/** Address a `<video>` can load. The app signs these requests as it does for pictures. */
+export function mediaSrc(url: string): string {
+  const base = mediaProxyBase();
+  return base && url.startsWith('/api/') ? `${base}${url}` : imageSrc(url);
+}
+
+/**
+ * Address of an HLS playlist. The slashes stay as they are, unlike in `imageSrc`, because the
+ * segments are found relative to it.
+ */
+export function playlistSrc(url: string): string {
+  if (!isDesktop || !url.startsWith('/api/')) return url;
+  const base = mediaProxyBase();
+  return base ? `${base}${url}` : `${convertFileSrc('', 'ariel')}${url.slice(1)}`;
+}
+
+/**
+ * Form that `ariel://` answers to of an address resolved against `playlistSrc`, or null for any
+ * other address. Those of the local proxy work as they are.
+ */
+export function playlistMediaSrc(address: string): string | null {
+  const base = isDesktop ? convertFileSrc('', 'ariel') : '';
+  return base && address.startsWith(`${base}api/`)
+    ? imageSrc(`/${address.slice(base.length)}`)
+    : null;
+}
+
+/** Address of the content of a picked picture or document. */
 export function localImageSrc(file: DesktopFile): string {
   return convertFileSrc(`local/${file.desktopId}`, 'ariel');
+}
+
+/** Address a `<video>` can load for a picked file. */
+export function localVideoSrc(file: DesktopFile): string {
+  const base = mediaProxyBase();
+  return base ? `${base}/local/${encodeURIComponent(file.desktopId)}` : localImageSrc(file);
 }
 
 /** Calls `handler` for an event of the app until the returned function runs. */
@@ -171,25 +222,62 @@ export const desktop = {
   forgetFiles: (files: DesktopFile[]) =>
     invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
   uploadBundle: <T>(
-    input: { title: string; memo: string; tags?: string[]; files: (File | DesktopFile)[] },
+    input: {
+      storageId?: string;
+      title: string;
+      memo: string;
+      tags?: string[];
+      files: (File | DesktopFile)[];
+    },
     options: Parameters<typeof runJob>[3],
   ) =>
     runJob<T>(
       'upload_bundle',
-      { title: input.title, memo: input.memo, tags: input.tags ?? [] },
+      {
+        storage: input.storageId,
+        title: input.title,
+        memo: input.memo,
+        tags: input.tags ?? [],
+      },
       input.files,
       options,
     ),
+  updateBundle: <T>(
+    input: {
+      bundleId: string;
+      storageId?: string;
+      title: string;
+      memo: string;
+      tags: string[];
+      keepFileIds: string[];
+      newFiles: (File | DesktopFile)[];
+    },
+    options: Parameters<typeof runJob>[3],
+  ) => {
+    const { newFiles, storageId, ...fields } = input;
+    return runJob<T>('update_bundle', { ...fields, storage: storageId }, newFiles, options);
+  },
   sendDirect: <T>(
     input: { target: string; files: (File | DesktopFile)[] },
     options: Parameters<typeof runJob>[3],
   ) => runJob<T>('send_direct', { target: input.target }, input.files, options),
   download,
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
-  showDownload: (id: string) => invoke<void>('show_download', { id }),
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
+  /**
+   * Has the server make a PDF of a document that is locked or not uploaded yet, and keeps it for this
+   * app until `closeDocument`. Names either a document of the server or a picked file.
+   */
+  openDocument: (
+    input: { path: string | null; file: string | null; password: string | null },
+    signal: AbortSignal,
+  ) => runJob<string>('open_document', input, [], { signal }),
+  openedDocumentSrc: (id: string) => convertFileSrc(`opened/${id}`, 'ariel'),
+  closeDocument: (id: string) => invoke<void>('close_document', { id }),
+  /** Opens a web or mail address outside the app. */
+  openLink: (url: string) => invoke<void>('open_link', { url }),
   acceptTransfer: (id: string) => invoke<number>('accept_transfer', { id }),
   rejectTransfer: (id: string) => invoke<void>('reject_transfer', { id }),
   checkUpdate: () => invoke<void>('check_update'),

@@ -28,6 +28,18 @@ if [[ ! -f "$CACHE/libraries/complete" ]]; then
   touch "$CACHE/libraries/complete"
 fi
 
+if [[ -d "$CACHE/libraries/usr/share/glib-2.0/schemas" && ! -f "$CACHE/libraries/usr/share/glib-2.0/schemas/gschemas.compiled" ]]; then
+  SCHEMA_COMPILER="$(command -v glib-compile-schemas || true)"
+  if [[ -z "$SCHEMA_COMPILER" && -x "$CACHE/libraries/usr/bin/glib-compile-schemas" ]]; then
+    SCHEMA_COMPILER="$CACHE/libraries/usr/bin/glib-compile-schemas"
+  fi
+  if [[ -z "$SCHEMA_COMPILER" ]]; then
+    echo "Error: glib-compile-schemas is required" >&2
+    exit 1
+  fi
+  "$SCHEMA_COMPILER" "$CACHE/libraries/usr/share/glib-2.0/schemas"
+fi
+
 export RUSTUP_HOME="$CACHE/rustup" CARGO_HOME="$CACHE/cargo"
 if ! "$CARGO_HOME/bin/cargo" --version > /dev/null 2>&1; then
   echo "Downloading Rust (only the first time)"
@@ -65,7 +77,7 @@ RUN='
   "$CARGO_HOME/bin/cargo" test --locked --bin ariel-desktop
   "$CARGO_HOME/bin/cargo" check --locked --features tauri/custom-protocol
   "$CARGO_HOME/bin/cargo" build --locked --features smoke,tauri/custom-protocol
-  exec dbus-run-session -- xvfb-run -a -s "-screen 0 1400x900x24" \
+  exec dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1050x24" \
     node "$SOURCE/desktop/smoke/local.mjs" "$CARGO_TARGET_DIR/debug/ariel-desktop" "$OUT"
 '
 # The libraries lie over /usr for this command only.

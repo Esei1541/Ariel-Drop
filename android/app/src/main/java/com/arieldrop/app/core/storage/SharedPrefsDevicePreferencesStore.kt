@@ -10,6 +10,8 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.VerifiedFileHash
+import com.arieldrop.app.core.video.StreamQualityPreference
+import com.arieldrop.app.core.video.VideoNetworkType
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -182,6 +184,28 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
             .apply()
     }
 
+    override fun getSelectedStorageId(serverUrl: String): String? {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return null
+        return prefs.getString(keyPrefix(serverUrl) + FIELD_SELECTED_STORAGE, null)?.takeIf { it.isNotBlank() }
+    }
+
+    override fun setSelectedStorageId(serverUrl: String, storageId: String) {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return
+        prefs.edit().putString(keyPrefix(serverUrl) + FIELD_SELECTED_STORAGE, storageId).apply()
+    }
+
+    override fun getStreamQuality(network: VideoNetworkType): StreamQualityPreference =
+        StreamQualityPreference.fromId(prefs.getString(streamQualityKey(network), null)) ?: network.defaultQuality
+
+    override fun setStreamQuality(network: VideoNetworkType, quality: StreamQualityPreference) {
+        prefs.edit().putString(streamQualityKey(network), quality.id).apply()
+    }
+
+    private fun streamQualityKey(network: VideoNetworkType): String = when (network) {
+        VideoNetworkType.WIFI -> KEY_STREAM_QUALITY_WIFI
+        VideoNetworkType.CELLULAR -> KEY_STREAM_QUALITY_CELLULAR
+    }
+
     private fun keyPrefix(serverUrl: String): String =
         RequestSigner.sha256Hex(normalizeServerUrl(serverUrl).toByteArray(Charsets.UTF_8)) + "."
 
@@ -195,12 +219,15 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
         const val KEY_DIRECT_RECEIVE_ENABLED = "direct_receive_enabled"
         const val KEY_DIRECT_RECEIVE_TREE_URI = "direct_receive_tree_uri"
         const val KEY_DIRECT_RECEIVE_FOLDER_LABEL = "direct_receive_folder_label"
+        const val KEY_STREAM_QUALITY_WIFI = "stream_quality_wifi"
+        const val KEY_STREAM_QUALITY_CELLULAR = "stream_quality_cellular"
         const val FIELD_DEVICE_ID = "deviceId"
         const val FIELD_DEVICE_NAME = "deviceName"
         const val FIELD_FINGERPRINT = "fingerprint"
         const val FIELD_STATUS = "status"
         const val FIELD_SYNCED_FCM_TOKEN = "syncedFcmToken"
         const val FIELD_SYNCED_DIRECT_RECEIVE = "syncedDirectReceive"
+        const val FIELD_SELECTED_STORAGE = "selectedStorage"
         const val PENDING_ACK_PREFIX = "direct_pending_ack."
         const val PENDING_ACK_SENDER_PREFIX = "direct_pending_ack_sender."
         const val KEY_PENDING_UPDATE_CODE = "pending_update_version_code"

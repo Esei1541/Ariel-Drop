@@ -50,6 +50,7 @@ import {
   type DesktopState,
 } from '../src/desktop/bridge';
 import type { DirectTransferDto } from '../src/types/api';
+import { makeStorage, storageList } from './storageFixtures';
 
 const IDLE = { phase: 'idle', release: null, moved: 0, total: 0, error: null } as const;
 
@@ -89,7 +90,6 @@ function makeDownload(changes: Partial<DesktopDownload> = {}): DesktopDownload {
     total: 3,
     savedCount: 0,
     failedCount: 0,
-    location: null,
     error: null,
     ...changes,
   };
@@ -156,15 +156,7 @@ const BUNDLE = {
   archiveUrl: '/api/v1/bundles/b1/archive',
   files: [FILE],
 };
-const STORAGE = {
-  usedBytes: 3,
-  maxBytes: 100,
-  availableBytes: 97,
-  bundleCount: 1,
-  fileCount: 1,
-  bookmarkedBytes: 0,
-  bookmarkedBundleCount: 0,
-};
+const STORAGE = makeStorage({ usedBytes: 3, maxBytes: 100, bundleCount: 1, fileCount: 1 });
 
 const called = (command: string) =>
   app.calls.filter(([name]) => name === command).map(([, args]) => args);
@@ -191,6 +183,9 @@ beforeEach(() => {
       return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
     }
     if (String(path).startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
+    if (String(path).includes('/direct-transfers/inbox')) {
+      return { pending: [], history: [], historyLimit: 50 };
+    }
     if (String(path).includes('targets')) {
       return {
         items: [
@@ -198,7 +193,7 @@ beforeEach(() => {
         ],
       };
     }
-    return STORAGE;
+    return storageList(STORAGE);
   };
 });
 afterEach(() => vi.restoreAllMocks());
@@ -298,7 +293,7 @@ describe('desktop app files', () => {
         const { bookmarked } = body as { bookmarked: boolean };
         return { bundle: { ...BUNDLE, bookmarked }, storage: STORAGE };
       }
-      if (method === 'POST') {
+      if (method === 'POST' && url.startsWith('/api/v1/bundles/batch-delete')) {
         deleted = true;
         return { deletedIds: ['b1'], deletedCount: 1, storage: { ...STORAGE, bundleCount: 0 } };
       }
@@ -307,12 +302,15 @@ describe('desktop app files', () => {
         return { items, total: items.length, limit: 50, offset: 0 };
       }
       if (url.startsWith('/api/v1/tags')) return { tags: [{ tag: '바다', count: 1 }] };
-      return { ...STORAGE, bundleCount: deleted ? 0 : 1 };
+      return storageList({ ...STORAGE, bundleCount: deleted ? 0 : 1 });
     };
     await open(makeState());
     await click(screen.getByTestId('pc-nav-download'));
     const listing = called('request').find(({ path }) => String(path).startsWith('/api/v1/bundles'));
-    expect(listing).toEqual({ method: 'GET', path: '/api/v1/bundles?limit=50&offset=0' });
+    expect(listing).toEqual({
+      method: 'GET',
+      path: '/api/v1/bundles?storageId=default&limit=50&offset=0',
+    });
 
     await click(screen.getByTestId('bundle-bookmark-btn-b1'));
     expect(called('request')).toContainEqual({
@@ -324,7 +322,8 @@ describe('desktop app files', () => {
 
     fireEvent.change(screen.getByTestId('download-search-input'), { target: { value: '여행' } });
     await waitFor(() => {
-      const path = String(called('request').at(-1)?.path);
+      const paths = called('request').map((request) => String(request.path));
+      const path = paths.findLast((item) => item.startsWith('/api/v1/bundles?'))!;
       const query = new URL(path, 'http://localhost').searchParams;
       expect([query.get('q'), query.get('category')]).toEqual(['여행', 'all']);
     });
@@ -334,7 +333,7 @@ describe('desktop app files', () => {
     await click(screen.getByTestId('bulk-delete-confirm-btn'));
     expect(called('request')).toContainEqual({
       method: 'POST',
-      path: '/api/v1/bundles/batch-delete',
+      path: '/api/v1/bundles/batch-delete?storageId=default',
       body: { ids: ['b1'] },
     });
     expect(screen.getByTestId('download-empty')).toHaveTextContent('저장된 파일 묶음이 없어요');
@@ -392,22 +391,11 @@ describe('desktop app files', () => {
     expect(called('cancel_download')).toEqual([{ id: 'd1' }]);
 
     await click(screen.getByTestId('panel-back-home-btn'));
-    const location = 'Downloads / ArielDrop / 내 사진.png';
-    const saved = makeDownload({ running: false, moved: 3, savedCount: 1, location });
+    const saved = makeDownload({ running: false, moved: 3, savedCount: 1 });
     await emit('state', makeState({ downloads: [saved] }));
     expect(screen.getByText('내 사진.png 저장했어요.')).toBeInTheDocument();
     await click(screen.getByTestId('pc-nav-download'));
-    expect(card().getByText(location)).toBeInTheDocument();
-    await click(card().getByText('폴더 열기'));
-    expect(called('show_download')).toEqual([{ id: 'd1' }]);
-    app.commands.show_download = () =>
-      Promise.reject({ status: 0, code: 'FILE_MISSING', message: '저장한 파일을 찾을 수 없습니다' });
-    await click(card().getByText('폴더 열기'));
-    expect(card().getByRole('alert')).toHaveTextContent('저장한 파일을 찾을 수 없습니다');
-    expect(card().getByText(location)).toBeInTheDocument();
-    app.commands.show_download = () => null;
-    await click(card().getByText('폴더 열기'));
-    expect(card().queryByRole('alert')).not.toBeInTheDocument();
+    expect(card().queryByTestId('download-status-d1')).not.toBeInTheDocument();
   });
 
   it('tells apart ZIP, several files, failures and bundles that left the list', async () => {
@@ -427,11 +415,9 @@ describe('desktop app files', () => {
       running: false,
       savedCount: 2,
       failedCount: 1,
-      location: 'D: / 받은 것',
       error: '대상을 찾을 수 없습니다 (404)',
     });
     await emit('state', makeState({ downloads: [partly] }));
-    expect(screen.getByText('D: / 받은 것')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('파일 1개대상을 찾을 수 없습니다 (404)');
     expect(screen.getByText('2개의 파일을 저장했어요.')).toBeInTheDocument();
   });
@@ -690,7 +676,7 @@ describe('desktop app coming back online', () => {
     files: [{ ...FILE, id: `f${index}`, bundleId: `b${index}` }],
   });
   const storageRequests = () =>
-    called('request').filter(({ path }) => path === '/api/v1/storage').length;
+    called('request').filter(({ path }) => path === '/api/v1/storages').length;
   const bundleRequests = () =>
     called('request')
       .filter(({ path }) => String(path).startsWith('/api/v1/bundles'))
@@ -703,7 +689,7 @@ describe('desktop app coming back online', () => {
     let shifted = false;
     app.commands.request = ({ path }) => {
       const url = new URL(String(path), 'http://localhost');
-      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      if (url.pathname !== '/api/v1/bundles') return storageList(STORAGE);
       const limit = Number(url.searchParams.get('limit'));
       const offset = Number(url.searchParams.get('offset'));
       // A bundle added in between moves the later pages by one.
@@ -762,7 +748,7 @@ describe('desktop app coming back online', () => {
         if (failing) return Promise.reject({ status: 0, code: 'OFFLINE', message: '연결 실패' });
         return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
       }
-      return { ...STORAGE, usedBytes: used };
+      return storageList({ ...STORAGE, usedBytes: used });
     };
     await open(makeState());
     expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('3 B / 100 B');
@@ -796,7 +782,7 @@ describe('desktop app coming back online', () => {
     let loadMoreCalls = 0;
     app.commands.request = ({ path }) => {
       const url = new URL(String(path), 'http://localhost');
-      if (url.pathname !== '/api/v1/bundles') return STORAGE;
+      if (url.pathname !== '/api/v1/bundles') return storageList(STORAGE);
       const limit = Number(url.searchParams.get('limit'));
       const offset = Number(url.searchParams.get('offset'));
       if (offset === 50 && loadMoreCalls === 0) {
@@ -854,5 +840,148 @@ describe('desktop app settings', () => {
     await emit('state', makeState({ update: { ...IDLE, release, phase: 'ready' } }));
     await click(screen.getByText('설치하기'));
     expect(called('install_update')).toHaveLength(1);
+  });
+});
+
+describe('desktop app inbox', () => {
+  it('shows three-column B-variant lobby buttons and pending badge only when approved', async () => {
+    const pending = [makeTransfer('p1'), makeTransfer('p2')];
+    await open(makeState({ pending }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    expect(screen.getByTestId('pc-nav-direct')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-nav-inbox')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-nav-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-inbox-badge')).toHaveTextContent('2');
+
+    await emit('state', makeState({ status: 'PENDING', pending }));
+    expect(screen.queryByTestId('pc-inbox-badge')).toBeNull();
+  });
+
+  it('shows empty state and does not query server while unapproved', async () => {
+    await open(makeState({ status: 'PENDING' }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-inbox'));
+    expect(screen.getByTestId('desk-inbox-empty')).toHaveTextContent('수신함이 비어 있어요');
+    expect(called('request').some(({ path }) => String(path).includes('/inbox'))).toBe(false);
+  });
+
+  it('renders pending transfers and read-only expandable history, and accepts/rejects items', async () => {
+    const now = Date.now();
+    let inboxData: {
+      pending: DirectTransferDto[];
+      history: DirectTransferDto[];
+      historyLimit: number;
+    } = {
+      pending: [
+        {
+          ...makeTransfer('p1'),
+          senderName: 'Galaxy Tab S9',
+          createdAt: now - 600_000,
+          expiresAt: now + 71 * 3600 * 1000,
+          completedAt: null,
+        },
+        {
+          ...makeTransfer('p2'),
+          senderName: 'Galaxy S25 Ultra',
+          createdAt: now - 3600_000,
+          expiresAt: now + 69 * 3600 * 1000,
+          completedAt: null,
+        },
+      ],
+      history: [
+        {
+          ...makeTransfer('h1'),
+          senderName: 'Pixel 9 Pro',
+          status: 'RECEIVED' as const,
+          fileCount: 2,
+          totalSize: 1024,
+          completedAt: now - 7200_000,
+          files: [
+            {
+              id: 'hf1',
+              transferId: 'h1',
+              originalName: 'photo.png',
+              mimeType: 'image/png',
+              size: 512,
+              sha256: '',
+              hasThumbnail: false,
+              width: null,
+              height: null,
+              sortOrder: 0,
+              createdAt: 1,
+              downloadUrl: '',
+              thumbnailUrl: null,
+            },
+            {
+              id: 'hf2',
+              transferId: 'h1',
+              originalName: 'notes.pdf',
+              mimeType: 'application/pdf',
+              size: 512,
+              sha256: '',
+              hasThumbnail: false,
+              width: null,
+              height: null,
+              sortOrder: 1,
+              createdAt: 1,
+              downloadUrl: '',
+              thumbnailUrl: null,
+            },
+          ],
+        },
+      ],
+      historyLimit: 50,
+    };
+
+    const prevRequest = app.commands.request;
+    app.commands.request = (args) => {
+      if (String(args.path).includes('/direct-transfers/inbox')) return inboxData;
+      return prevRequest?.(args);
+    };
+    app.commands.accept_transfer = ({ id }) => {
+      const target = inboxData.pending.find((it) => it.id === id)!;
+      inboxData = {
+        ...inboxData,
+        pending: inboxData.pending.filter((it) => it.id !== id),
+        history: [{ ...target, status: 'RECEIVED', completedAt: now }, ...inboxData.history],
+      };
+      return target.fileCount;
+    };
+    app.commands.reject_transfer = ({ id }) => {
+      const target = inboxData.pending.find((it) => it.id === id)!;
+      inboxData = {
+        ...inboxData,
+        pending: inboxData.pending.filter((it) => it.id !== id),
+        history: [{ ...target, status: 'REJECTED', completedAt: now }, ...inboxData.history],
+      };
+    };
+
+    await open(makeState({ pending: inboxData.pending }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-inbox'));
+
+    await waitFor(() => expect(screen.getByTestId('inbox-pending-card-p1')).toBeInTheDocument());
+    expect(screen.getByTestId('panel-count-badge')).toHaveTextContent('2');
+    expect(screen.getByTestId('inbox-save-chip')).toHaveTextContent('Downloads / ArielDrop');
+
+    // Expand read-only history card and verify no download buttons appear in history
+    const historyCard = screen.getByTestId('inbox-history-card-h1');
+    expect(historyCard).toHaveTextContent('수신 완료');
+    expect(historyCard).toHaveTextContent('photo.png');
+    expect(historyCard).toHaveTextContent('외 1개');
+    expect(within(historyCard).queryByText('수신하기')).toBeNull();
+    await click(historyCard);
+    expect(historyCard.className).toContain('open');
+    expect(historyCard).toHaveTextContent('notes.pdf');
+
+    // Accept p1 -> moves to history
+    await click(screen.getByTestId('inbox-accept-btn-p1'));
+    await waitFor(() => expect(screen.queryByTestId('inbox-pending-card-p1')).toBeNull());
+    expect(screen.getByTestId('inbox-history-card-p1')).toHaveTextContent('수신 완료');
+
+    // Reject p2 -> moves to history
+    await click(screen.getByTestId('inbox-reject-btn-p2'));
+    await waitFor(() => expect(screen.queryByTestId('inbox-pending-card-p2')).toBeNull());
+    expect(screen.getByTestId('inbox-history-card-p2')).toHaveTextContent('거절됨');
   });
 });

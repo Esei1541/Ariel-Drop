@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import type { StorageStats } from '../types/api';
-import { formatStorageUsage, getStoragePercent } from '../utils/format';
+import type { StorageDto } from '../types/api';
 import { Icon } from './Icon';
+import { StorageCard } from './StoragePicker';
 
 function Logo({ onGoHome }: { onGoHome: () => void }) {
   return (
@@ -25,36 +25,17 @@ export function PrivatePill({ testId }: { testId: string }) {
   );
 }
 
-export function StorageUsage({ storage }: { storage: StorageStats | null }) {
-  const percent = getStoragePercent(storage?.usedBytes ?? 0, storage?.maxBytes ?? 0);
-  return (
-    <>
-      <div className="storage-row">
-        <span className="storage-label">STORAGE</span>
-        <span className="storage-value">
-          {storage ? formatStorageUsage(storage.usedBytes, storage.maxBytes) : '용량 확인 중'}
-        </span>
-      </div>
-      <div
-        className="gauge-track"
-        role="progressbar"
-        aria-valuenow={Math.round(percent)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label="저장 공간 사용량"
-      >
-        <div className="gauge-fill" style={{ width: `${percent}%` }} />
-      </div>
-    </>
-  );
-}
-
 export function PcHeader({
+  storages,
   storage,
+  onPickStorage,
   onGoHome,
   status = <PrivatePill testId="pc-private-badge" />,
 }: {
-  storage: StorageStats | null;
+  storages: StorageDto[];
+  storage: StorageDto | null;
+  /** Only the lobby changes the storage here. */
+  onPickStorage?: (id: string) => void;
   onGoHome: () => void;
   status?: ReactNode;
 }) {
@@ -64,8 +45,14 @@ export function PcHeader({
         <Logo onGoHome={onGoHome} />
         {status}
       </div>
-      <div className="pc-storage-box" data-testid="pc-storage-gauge">
-        <StorageUsage storage={storage} />
+      <div className="pc-storage-wrap">
+        <StorageCard
+          className="pc-storage-box"
+          testId="pc-storage-gauge"
+          storages={storages}
+          storage={storage}
+          onPick={onPickStorage}
+        />
       </div>
     </header>
   );

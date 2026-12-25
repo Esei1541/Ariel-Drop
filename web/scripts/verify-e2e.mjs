@@ -196,8 +196,6 @@ async function run() {
 
     // Check badges, alignment, bubble vs standing separation
     const pcLobbyMetrics = await page.evaluate(() => {
-      const downloadBtn = document.querySelector('[data-testid="pc-nav-download"]').getBoundingClientRect();
-      const downloadBadge = document.querySelector('[data-testid="pc-download-badge"]').getBoundingClientRect();
       const pendingBadge = document.querySelector('[data-testid="pc-pending-badge"]').getBoundingClientRect();
       const devicesBtn = document.querySelector('[data-testid="pc-nav-devices"]').getBoundingClientRect();
       const bubble = document.querySelector('[data-testid="pc-speech-bubble"]').getBoundingClientRect();
@@ -206,31 +204,24 @@ async function run() {
       const headerDevicesVisible = headerDevices
         ? getComputedStyle(headerDevices).display !== 'none' && headerDevices.offsetParent !== null
         : false;
-      const dlText = document.querySelector('[data-testid="pc-download-badge"]').textContent?.trim();
+      const hasDownloadBadge = document.querySelector('[data-testid="pc-download-badge"]') !== null;
       const pendingText = document.querySelector('[data-testid="pc-pending-badge"]').textContent?.trim();
       const bubbleText = document.querySelector('[data-testid="pc-speech-bubble"]').textContent ?? '';
       return {
-        downloadBtn,
-        downloadBadge,
         pendingBadge,
         devicesBtn,
         bubble,
         standing,
         headerDevicesVisible,
-        dlText,
+        hasDownloadBadge,
         pendingText,
         bubbleText,
       };
     });
 
     assert.equal(pcLobbyMetrics.headerDevicesVisible, false, 'PC header must not show duplicate devices button');
-    assert.equal(pcLobbyMetrics.dlText, '0', 'Download badge must show count only');
+    assert.equal(pcLobbyMetrics.hasDownloadBadge, false, 'Nothing is unseen on an empty server');
     assert.equal(pcLobbyMetrics.pendingText, '2', 'Pending badge must show pending count');
-    assert.ok(
-      pcLobbyMetrics.downloadBadge.right >= pcLobbyMetrics.downloadBtn.right - 16 &&
-        pcLobbyMetrics.downloadBadge.top <= pcLobbyMetrics.downloadBtn.top + 16,
-      'Download floating badge must sit at top-right corner',
-    );
     assert.ok(
       pcLobbyMetrics.pendingBadge.right >= pcLobbyMetrics.devicesBtn.right - 16 &&
         pcLobbyMetrics.pendingBadge.top <= pcLobbyMetrics.devicesBtn.top + 16,
@@ -273,7 +264,7 @@ async function run() {
     await page.waitForSelector('[data-testid="upload-error-banner"]');
     allow413 = false;
 
-    // Upload mediumA (160KB) then mediumB (160KB) to trigger FIFO inline confirmation
+    // Upload mediumA (160KB) then mediumB (160KB) to have the automatic cleanup confirmed
     await page.click('[data-testid="upload-clear-btn"]');
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumAPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 유지 묶음');
@@ -283,8 +274,14 @@ async function run() {
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumBPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 트리거 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
-    await page.waitForSelector('[data-testid="upload-fifo-confirm-btn"]');
-    await page.click('[data-testid="upload-fifo-confirm-btn"]');
+    await page.waitForSelector('[data-testid="alert-dialog"]');
+    assert.match(
+      await page.locator('[data-testid="alert-dialog"]').innerText(),
+      /용량 상한을 넘어 묶음 2개, [\d.]+ KB가 삭제됩니다/,
+    );
+    await verifyRenderedChecks(page, 'pc-1280-eviction');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-eviction.png') });
+    await page.click('[data-testid="alert-confirm-btn"]');
     await waitForUploadDone(page);
 
     // Back home and re-upload sample image bundle (160KB + ~2KB <= 256KB, uploads directly without FIFO)
@@ -383,6 +380,40 @@ async function run() {
     await waitForCards(1);
     await verifyRenderedChecks(page, 'pc-1280-bookmarks');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-bookmarks.png') });
+
+    // Verify browser back from edit screen returns to download preserving bookmark filter
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="bundle-edit-panel"]');
+    await page.goBack();
+    await page.waitForSelector('[data-testid="download-panel"]');
+    assert.equal(
+      await page.getAttribute('[data-testid="bookmark-filter-btn"]', 'aria-pressed'),
+      'true',
+      'Bookmark filter must remain active after browser back from bundle edit',
+    );
+
+    // Edit bookmarked bundle (title, tag, mark file for delete then undo, add new file, save) while preserving bookmark filter
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="bundle-edit-panel"]');
+    await page.locator('[data-testid^="edit-remove-existing-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="edit-removed-count"]');
+    await page.locator('[data-testid^="edit-restore-btn-"]').first().click();
+    await page.fill('[data-testid="edit-title-input"]', '다운로드 검수 묶음 수정');
+    await page.fill('[data-testid="edit-tag-input"]', '수정완료');
+    await page.setInputFiles('[data-testid="edit-file-input"]', [zeroPath]);
+    await verifyRenderedChecks(page, 'pc-1280-edit');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-edit.png') });
+    await page.click('[data-testid="edit-submit-btn"]');
+    await page.waitForSelector('[data-testid="download-panel"]');
+    await waitForCards(1);
+    assert.match(await cards.first().innerText(), /다운로드 검수 묶음 수정/);
+    assert.match(await cards.first().innerText(), /#수정완료/);
+    assert.equal(
+      await page.getAttribute('[data-testid="bookmark-filter-btn"]', 'aria-pressed'),
+      'true',
+      'Bookmark filter must remain active after returning from bundle edit',
+    );
+
     await page.click('[data-testid="bookmark-filter-btn"]');
     await waitForCards(2);
 
@@ -428,13 +459,63 @@ async function run() {
     await page.waitForSelector(`[data-testid="device-card-${device2.id}"]`, { state: 'detached' });
     await page.click('[data-testid="panel-back-home-btn"]');
 
+    // Settings: add a storage, use it, move a bundle there and delete it again
+    await page.click('[data-testid="pc-nav-settings"]');
+    await page.click('[data-testid="storage-add-btn"]');
+    await page.fill('[data-testid="storage-name-input"]', '업무');
+    await page.fill('[data-testid="storage-gb-input"]', '1');
+    await page.click('[data-testid="storage-save-btn"]');
+    await page.waitForSelector('[data-testid^="storage-delete-"] >> nth=1');
+    await verifyRenderedChecks(page, 'pc-1280-settings');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-settings.png') });
+
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-storage-gauge"]');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-storage-menu.png') });
+    await page.click('[role="option"]:has-text("업무")');
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="pc-storage-gauge"]').textContent.includes('업무'),
+    );
+    await page.click('[data-testid="pc-nav-download"]');
+    await page.waitForSelector('[data-testid="download-empty"]');
+    // Only this screen goes back to the first storage.
+    await page.click('[data-testid="storage-title-btn"]');
+    await page.click('[role="option"]:has-text("기본")');
+    await waitForCards(1);
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.click('[data-testid="storage-title-btn"]');
+    await page.click('[role="option"]:has-text("업무")');
+    await verifyRenderedChecks(page, 'pc-1280-move');
+    await page.click('[data-testid="edit-submit-btn"]');
+    await page.waitForSelector('[data-testid="download-empty"]');
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-nav-download"]');
+    await waitForCards(1);
+    await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
+    await page.click('[data-testid="storage-title-btn"]');
+    await page.click('[role="option"]:has-text("기본")');
+    await page.click('[data-testid="edit-submit-btn"]');
+    await page.waitForSelector('[data-testid="download-empty"]');
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-nav-settings"]');
+    await page.locator('[data-testid^="storage-delete-"]').last().click();
+    await page.click('[data-testid="alert-confirm-btn"]');
+    await page.waitForSelector('[data-testid^="storage-delete-"]', { state: 'detached' });
+    await page.click('[data-testid="panel-back-home-btn"]');
+
+    // A bundle from elsewhere, which no browser has seen yet
+    const otherUpload = new FormData();
+    otherUpload.append('files', new Blob(['elsewhere']), 'elsewhere.txt');
+    await fetch(`${internalAddress}/api/v1/bundles`, { method: 'POST', body: otherUpload });
+
     // Re-register a pending device so mobile lobby shows pending badge too
     await registerSampleDevice(externalAddress, 'Galaxy S25 Ultra', 'SM-S938N');
 
     // 2. PC 1024x768 layout and DOM coordinate check
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.reload({ waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    await page.waitForSelector('[data-testid="pc-download-badge"]');
+    assert.equal(await page.textContent('[data-testid="pc-download-badge"]'), '1');
     const pc1024Metrics = await page.evaluate(() => {
       const bubble = document.querySelector('[data-testid="pc-speech-bubble"]').getBoundingClientRect();
       const standing = document.querySelector('[data-testid="pc-ariel-standing-btn"] img').getBoundingClientRect();
@@ -473,7 +554,8 @@ async function run() {
     });
 
     await mPage.goto(internalAddress, { waitUntil: 'networkidle' });
-    await mPage.waitForSelector('[data-testid="mobile-lobby-top"]');
+    await mPage.waitForSelector('[data-testid="mobile-download-badge"]');
+    assert.equal(await mPage.textContent('[data-testid="mobile-download-badge"]'), '2');
 
     const mobileLobbyMetrics = await mPage.evaluate(() => {
       const privateBadge = document.querySelector('[data-testid="mobile-private-badge"]').getBoundingClientRect();
@@ -554,6 +636,13 @@ async function run() {
     await mPage.waitForSelector('[data-testid="upload-panel"]');
     await verifyRenderedChecks(mPage, 'mobile-390-upload');
     await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-upload.png') });
+
+    await mPage.click('[data-testid="panel-back-home-btn"]');
+    await mPage.waitForSelector('[data-testid="mobile-download-badge"]', { state: 'detached' });
+    await mPage.click('[data-testid="mobile-nav-settings"]');
+    await mPage.waitForSelector('[data-testid="storage-server"]');
+    await verifyRenderedChecks(mPage, 'mobile-390-settings');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-settings.png') });
 
     await mPage.click('[data-testid="panel-back-home-btn"]');
     await mPage.click('[data-testid="mobile-header-devices-btn"]');

@@ -87,7 +87,8 @@ import com.arieldrop.app.ui.components.TopCloud
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
-import com.arieldrop.app.ui.components.isPreviewableImage
+import com.arieldrop.app.ui.components.isPreviewable
+import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
 import com.arieldrop.app.ui.components.toRailFiles
@@ -141,13 +142,13 @@ fun DirectTransferScreen(
         )
     }
     val activeFiles = if (dt.phase == DirectTransferPhase.SUCCESS) dt.sentFiles else dt.files
-    val previewableImages = remember(activeFiles) { activeFiles.filter { it.isPreviewableImage() } }
+    val previewableFiles = remember(activeFiles) { activeFiles.filter { it.isPreviewable() } }
 
     LaunchedEffect(dt.isSending) {
         if (dt.isSending) showPickerSheet = false
     }
-    LaunchedEffect(previewableImages, previewUri) {
-        if (previewUri != null && previewableImages.none { it.uriString == previewUri }) {
+    LaunchedEffect(previewableFiles, previewUri) {
+        if (previewUri != null && previewableFiles.none { it.uriString == previewUri }) {
             previewUri = null
         }
     }
@@ -316,16 +317,16 @@ fun DirectTransferScreen(
         )
     }
 
-    val initialIndex = previewableImages.indexOfFirst { it.uriString == previewUri }
+    val initialIndex = previewableFiles.indexOfFirst { it.uriString == previewUri }
     if (initialIndex >= 0) {
         UploadDraftLightboxDialog(
-            drafts = previewableImages,
+            drafts = previewableFiles,
             initialIndex = initialIndex,
             removeEnabled = !dt.isSending,
             onRemove = if (dt.phase == DirectTransferPhase.COMPOSE) {
                 { removed ->
-                    val removedIndex = previewableImages.indexOfFirst { it.uriString == removed.uriString }
-                    val remaining = previewableImages.filterNot { it.uriString == removed.uriString }
+                    val removedIndex = previewableFiles.indexOfFirst { it.uriString == removed.uriString }
+                    val remaining = previewableFiles.filterNot { it.uriString == removed.uriString }
                     previewUri = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.uriString
                     onIntent(ArielIntent.RemoveDirectFile(removed.uriString))
                 }
@@ -333,7 +334,7 @@ fun DirectTransferScreen(
                 null
             },
             onDismiss = { previewUri = null },
-            loadThumbnail = { loadLocalDraftThumbnail(context, it.uriString) },
+            loadThumbnail = { loadLocalDraftThumbnail(context, it.uriString, isVideo = it.isVideoFile()) },
             loadMedia = { loadLocalDraftMedia(context, it.uriString) },
         )
     }
@@ -628,7 +629,7 @@ private fun FilesPage(
                 }
                 FileRail(
                     files = dt.files.toRailFiles("direct"),
-                    loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
+                    loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
                     onPreview = { onPreview(it.key) },
                     action = RailAction.REMOVE,
                     onAction = { onIntent(ArielIntent.RemoveDirectFile(it.key)) },
@@ -852,7 +853,7 @@ private fun SuccessPage(
             }
             FileRail(
                 files = dt.sentFiles.toRailFiles("direct_sent"),
-                loadThumbnail = { loadLocalDraftThumbnail(context, it.key) },
+                loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
                 onPreview = { onPreview(it.key) },
                 modifier = Modifier.testTag("direct_success_rail"),
             )
