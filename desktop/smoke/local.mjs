@@ -1,7 +1,7 @@
 // Drives the real app on Linux against the real backend. Started by scripts/test-desktop.sh.
 // usage: node desktop/smoke/local.mjs <app built with `smoke`> <out dir>
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -723,6 +723,125 @@ await step('stream a video through the app', async () => {
     inPage(`return document.querySelector('[data-testid=desk-video-card]')?.textContent.includes('VIDEO STREAMING')`),
   );
   screenshot('video-settings');
+});
+
+await step('open documents in the viewer', async () => {
+  const samples = path.join(HERE, '../../backend/tests/fixtures/documents');
+  const canConvert = (() => {
+    try {
+      execFileSync('python3', ['-c', 'import shutil, sys, uno; sys.exit(shutil.which("soffice") is None)'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (!canConvert) console.log('  skipped: office files, as LibreOffice is not installed here');
+  const names = ['plan.pdf', 'locked.pdf', ...(canConvert ? ['plan.docx', 'locked.docx', 'table.hwp'] : [])];
+  const notes = path.join(WORK, '메모.md');
+  fs.writeFileSync(notes, '# 메모\n\n본문 <script>window.hacked = 1</script> [링크](https://example.com)\n');
+  const page = path.join(WORK, 'page.html');
+  fs.writeFileSync(page, '<!doctype html>\n<p class="a">가</p>\n');
+
+  const has = (selector) => inPage(`return document.querySelector(${JSON.stringify(selector)}) !== null`);
+  const pageNumber = () => inPage(`return document.querySelector('[data-testid=document-page-number]')?.textContent`);
+  const open = (name) =>
+    inPage(`const cards = [...document.querySelectorAll('.file-block')];
+      const button = cards.find((card) => card.textContent.includes(${JSON.stringify(name)}))?.querySelector('.file-preview-btn');
+      if (!button) throw new Error('cannot open ' + ${JSON.stringify(name)});
+      button.click();`);
+  const close = () => click('[data-testid=lightbox-close-btn]');
+  const drawn = (what) =>
+    until(what, () => inPage(`return [...document.querySelectorAll('.docv-pages canvas')].some((canvas) => {
+      if (canvas.width < 10) return false;
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < data.length; i += 4) if (data[i] < 100) return true;
+      return false;
+    })`), 60);
+  const unlock = async (password) => {
+    await typeInto('[data-testid=document-password]', password);
+    await inPage(`document.querySelector('.docv-pass').requestSubmit()`);
+  };
+  /** PDFs the app keeps for the page. */
+  const kept = () => {
+    const folder = path.join(HOME, '.local/share', identifier, 'documents');
+    return fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+  };
+  const look = async () => {
+    await open('plan.pdf');
+    await drawn('the PDF');
+    assert.equal(await pageNumber(), '1 / 2');
+    await click('[aria-label="다음 쪽"]');
+    await until('the second page', async () => (await pageNumber()) === '2 / 2');
+    await click('[data-testid=document-fullscreen]');
+    await until('the full screen', () => has('.docv.full .docv-thumbs'));
+    await drawn('the page in the full screen');
+    await until('the small pages', () => inPage(`return [...document.querySelectorAll('.docv-thumb canvas')].every((canvas) => canvas.width > 10)`));
+    const overflow = await inPage(`const el = document.querySelector('.docv-scroll'); return el.scrollWidth - el.clientWidth`);
+    assert.equal(overflow, 0, 'a fitting page scrolls sideways');
+    screenshot('document-full');
+    await click('[aria-label="전체화면 종료"]');
+    await close();
+
+    await open('locked.pdf');
+    await until('the question for a password', () => has('[data-testid=document-password]'));
+    await unlock('wrong');
+    await until('the refusal', async () => (await text()).includes('암호가 맞지 않습니다.'));
+    await unlock('ariel');
+    await drawn('the unlocked PDF');
+    await close();
+    if (!canConvert) return;
+
+    await open('table.hwp');
+    await drawn('the Hangul document');
+    screenshot('document-hangul');
+    await close();
+    await open('locked.docx');
+    await until('the question for a password', () => has('[data-testid=document-password]'), 60);
+    await unlock('ariel');
+    await drawn('the unlocked document');
+    assert.equal(kept().length, 1);
+    await close();
+    await until('the PDF to be gone', () => kept().length === 0);
+    assert.equal((await state()).online, true);
+  };
+
+  // Picked, but not sent yet.
+  await openUpload();
+  await command('smoke_drop', { paths: [...names.map((name) => path.join(samples, name)), notes, page] });
+  await until('the files', () => has('.file-block .file-preview-btn'));
+  await look();
+  if (canConvert) {
+    // Converting takes longer than the two seconds in which it has to be over.
+    const isConverting = () => spawnSync('pgrep', ['-f', `soffice.bin.*${WORK}`]).status === 0;
+    await open('table.hwp');
+    await until('the conversion', isConverting);
+    await close();
+    await until('the end of a conversion that nobody waits for', () => !isConverting(), 2);
+    assert.equal(kept().length, 0);
+  }
+  await open('page.html');
+  await until('the code', () => has('.tk-tag'));
+  await close();
+  await uploadPasted('plan.pdf');
+
+  // Stored on the server.
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle', async () => (await text()).includes('메모.md'));
+  await look();
+  await open('메모.md');
+  await until('the formatted text', () => has('.docv-md h1'));
+  assert.equal(await inPage('return window.hacked ?? null'), null);
+  await close();
+
+  const [bundle] = (await api('/api/v1/bundles')).items;
+  const pdf = bundle.files.find((file) => file.originalName === 'plan.pdf');
+  const status = (url) =>
+    inPage(`return (await fetch(window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(url)}, 'ariel'))).status`);
+  assert.equal(await status(pdf.documentUrl.slice(1)), 206);
+  assert.equal(await status(`${pdf.documentUrl.slice(1)}/unlock`), 404);
+  assert.equal(await status('opened/none'), 404);
+  await assert.rejects(command('open_link', { url: 'file:///etc/passwd' }));
 });
 
 const seconds = ((Date.now() - start) / 1000).toFixed(1);

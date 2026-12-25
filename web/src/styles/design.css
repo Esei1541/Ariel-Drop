@@ -4274,3 +4274,108 @@ button.storage-mini:hover { background: rgba(206, 162, 78, 0.12); }
 .vid-player .vid-bottom { padding-left: max(calc(20px * var(--vs)), env(safe-area-inset-left)); padding-right: max(calc(20px * var(--vs)), env(safe-area-inset-right)); padding-bottom: max(calc(8px * var(--vs)), env(safe-area-inset-bottom)); }
 .vid-player.port .vid-bottom { padding-bottom: max(28px, env(safe-area-inset-bottom)); }
 .vid-player .vid-unlock { right: max(calc(20px * var(--vs)), env(safe-area-inset-right)); }
+
+/* 문서 뷰어: 라이트박스 안(.docv.inline)과 전체화면(.docv.full)이 같은 부품을 쓰고 크기는 --vs로 맞춘다 */
+.docv { --vs: calc(1.2 * var(--pc-scale)); color: #fffdf8; font-family: var(--font-sans); display: flex; flex-direction: column; overflow: hidden; }
+.docv.inline.mobile { --vs: 1; }
+.docv.full.mobile { --vs: 1.18; }
+.lightbox-img-wrap:has(.docv) { align-self: stretch; height: auto; }
+.docv.inline { width: 100%; height: 100%; border-radius: calc(12px * var(--vs)); border: 1px solid rgba(206, 162, 78, 0.34); background: #1b1419; cursor: default; }
+.docv:not(.mobile).inline { max-width: calc(940px * var(--pc-scale)); }
+.docv:not(.mobile).inline.wide { max-width: calc(1360px * var(--pc-scale)); }
+/* 라이트박스 안에서 그대로 창 전체로 커진다 */
+.docv.full { position: fixed; inset: 0; z-index: 200; background: #100b0f; }
+
+.docv-bar { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: calc(12px * var(--vs)); padding: calc(4px * var(--vs)) calc(8px * var(--vs)); background: #1b1419; border-top: 1px solid rgba(206, 162, 78, 0.26); }
+.docv-bar.top { padding: calc(7px * var(--vs)) calc(14px * var(--vs)); border-top: none; border-bottom: 1px solid rgba(206, 162, 78, 0.26); }
+.docv.mobile .docv-bar.top { padding: 38px 10px 6px; }
+.docv.full.mobile .docv-bar:not(.top) { padding: 6px 10px 20px; }
+.docv-group { display: flex; align-items: center; gap: calc(2px * var(--vs)); min-width: 0; }
+.docv-group.name { flex: 1; gap: calc(6px * var(--vs)); }
+.docv-group.tools { flex-shrink: 0; gap: calc(12px * var(--vs)); }
+.docv-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13.5px * var(--vs)); font-weight: 700; }
+.docv-num { min-width: calc(46px * var(--vs)); text-align: center; font-size: calc(12px * var(--vs)); font-weight: 600; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.docv-num.short { min-width: calc(22px * var(--vs)); }
+.docv-type { display: inline-flex; margin-right: calc(2px * var(--vs)); color: rgba(255, 253, 248, 0.72); }
+.docv-type svg { width: round(calc(18px * var(--vs)), 2px); height: round(calc(18px * var(--vs)), 2px); }
+.docv .vid-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+.docv .vid-btn.on { color: #eed082; }
+.docv-seg { display: inline-flex; padding: calc(2px * var(--vs)); border-radius: 999px; border: 1px solid rgba(206, 162, 78, 0.44); flex-shrink: 0; }
+.docv-seg button { height: calc(26px * var(--vs)); padding: 0 calc(13px * var(--vs)); border: none; border-radius: 999px; background: transparent; color: #fffdf8; font-family: var(--font-sans); font-size: calc(12px * var(--vs)); font-weight: 700; line-height: 1; white-space: nowrap; cursor: pointer; }
+.docv-seg button.active { background: linear-gradient(135deg, #dbaa47 0%, #9e6d17 100%); }
+
+.docv-body { flex: 1; min-height: 0; display: flex; }
+.docv-scroll { flex: 1; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: rgba(206, 162, 78, 0.5) transparent; }
+.docv-scroll.paged { background: #2a2127; }
+/* 쪽 너비의 기준. 세로 스크롤바가 차지한 폭을 뺀 안쪽 너비라서 100%에서는 가로로 넘치지 않는다 */
+.docv-fit { container-type: inline-size; }
+.docv.full .docv-scroll.paged { background: #1f181d; }
+.docv-pages { --gap: calc(10px * var(--vs)); display: flex; flex-direction: column; align-items: center; gap: var(--gap); width: max-content; min-width: 100%; padding: var(--gap); }
+.docv-page { --fit: calc(100cqw - 2 * var(--gap)); position: relative; flex-shrink: 0; width: calc(var(--fit) * var(--zoom, 1)); overflow: hidden; background: #ffffff; color: #26221f; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.34); }
+.docv-page canvas { display: block; width: 100%; height: 100%; }
+.docv:not(.mobile).full .docv-page { --fit: min(calc(100cqw - 2 * var(--gap)), calc(880px * var(--pc-scale))); }
+.docv:not(.mobile).full .docv-page.land { --fit: min(calc(100cqw - 2 * var(--gap)), calc(1320px * var(--pc-scale))); }
+
+/* PC 전체화면 왼쪽의 쪽 미리보기 */
+.docv-thumbs { position: relative; flex-shrink: 0; width: calc(196px * var(--pc-scale)); overflow-y: auto; padding: calc(16px * var(--pc-scale)) 0; background: #1b1419; border-right: 1px solid rgba(206, 162, 78, 0.26); display: flex; flex-direction: column; align-items: center; gap: calc(12px * var(--pc-scale)); scrollbar-width: none; }
+.docv-thumbs::-webkit-scrollbar { display: none; }
+.docv-thumb { padding: 0; border: none; background: transparent; color: rgba(255, 253, 248, 0.72); font-family: var(--font-sans); font-size: calc(12px * var(--pc-scale)); font-weight: 600; line-height: 1; display: flex; flex-direction: column; align-items: center; gap: calc(7px * var(--pc-scale)); cursor: pointer; flex-shrink: 0; }
+.docv-thumb .docv-page { width: calc(116px * var(--pc-scale)); box-shadow: none; border-radius: 3px; outline: 2px solid transparent; outline-offset: 2px; text-align: left; }
+.docv:not(.mobile).full .docv-thumb .docv-page { --fit: auto; }
+.docv-thumb .docv-page.land { width: calc(148px * var(--pc-scale)); }
+.docv-thumb.active { color: #eed082; }
+.docv-thumb.active .docv-page { outline-color: var(--gold-soft); }
+
+/* 텍스트, 로그, 코드 */
+.docv-scroll.paper { background: #fffdf8; color: #2e232b; scrollbar-color: rgba(158, 109, 23, 0.4) transparent; }
+.docv-text { --fs: calc(var(--doc-fs, 12) * 1px); width: max-content; min-width: 100%; padding: calc(10px * var(--vs)) 0; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'Pretendard Variable', monospace; font-size: var(--fs); line-height: 1.65; user-select: text; -webkit-user-select: text; }
+.docv:not(.mobile) .docv-text { --fs: calc(var(--doc-fs, 14) * var(--pc-scale) * 1px); }
+.docv-text.wrap { width: auto; }
+/* 화면 밖 묶음은 브라우저가 배치를 건너뛴다. 큰 파일도 스크롤이 끊기지 않는다 */
+.docv-block { content-visibility: auto; contain-intrinsic-size: auto calc(var(--rows) * var(--fs) * 1.65); }
+.docv-line { display: flex; }
+.docv-line i { position: sticky; left: 0; flex-shrink: 0; width: calc(var(--digits, 2) * 1ch + 2.4ch); padding-right: 1.2ch; text-align: right; font-style: normal; color: #a08f86; background: #fffdf8; user-select: none; -webkit-user-select: none; }
+.docv-line code { font-family: inherit; white-space: pre; padding-right: 2ch; tab-size: 4; }
+.docv-text.wrap .docv-line code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-tag { color: #9c2f50; }
+.tk-attr { color: #8a5a0c; }
+.tk-str { color: #2f6b45; }
+.tk-num { color: #2b5fa3; }
+.tk-com { color: #85786f; }
+
+/* 서식을 적용한 MD */
+.docv-md { max-width: calc(780px * var(--pc-scale, 1)); margin: 0 auto; padding: 1.6em 1.5em 2.4em; font-size: calc(var(--doc-fs, 14) * 1px); line-height: 1.7; word-break: keep-all; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.docv:not(.mobile) .docv-md { font-size: calc(var(--doc-fs, 16) * var(--pc-scale) * 1px); }
+.docv-md h1 { margin: 0 0 0.6em; padding-bottom: 0.35em; border-bottom: 1px solid #efe5d2; font-size: 1.7em; font-weight: 800; line-height: 1.3; }
+.docv-md h2 { margin: 1.4em 0 0.5em; font-size: 1.28em; font-weight: 800; line-height: 1.35; }
+.docv-md p { margin: 0 0 0.9em; }
+.docv-md ul { margin: 0 0 0.9em; padding-left: 1.4em; list-style: disc; }
+.docv-md ol { margin: 1em 0; padding-left: 40px; list-style: decimal; }
+.docv-md li { margin: 0.2em 0; }
+.docv-md li > ul, .docv-md li > ol { margin: 0; }
+.docv-md h3, .docv-md h4, .docv-md h5, .docv-md h6 { margin: 1.2em 0 0.4em; font-size: 1.08em; font-weight: 800; line-height: 1.4; }
+.docv-md strong { font-weight: 700; }
+.docv-md blockquote { margin: 0 0 1em; padding-left: 1em; border-left: 3px solid #e8dcc4; color: #6f5f6b; }
+.docv-md hr { margin: 1.6em 0; border: none; border-top: 1px solid #efe5d2; }
+.docv-md a { color: #8a5a0c; text-decoration: underline; }
+.docv-md code { padding: 0.12em 0.4em; border-radius: 5px; background: #f7efde; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.88em; }
+.docv-md pre { font-family: monospace; margin: 0 0 1em; padding: 0.9em 1em; border-radius: 10px; background: #f7efde; overflow-x: auto; line-height: 1.55; }
+.docv-md pre code { padding: 0; background: transparent; white-space: pre; }
+.docv-md table { width: 100%; margin: 0 0 1em; border-collapse: collapse; font-size: 0.94em; }
+.docv-md th, .docv-md td { padding: 0.45em 0.7em; border: 1px solid #e8dcc4; text-align: left; }
+.docv-md th { background: #fbf5e8; font-weight: 700; }
+
+/* 변환 중, 열 수 없음, 암호 입력 */
+.docv-state { flex: 1; min-width: 0; padding: calc(24px * var(--vs)) calc(18px * var(--vs)); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(12px * var(--vs)); text-align: center; word-break: keep-all; }
+.docv-state-icon { color: #eed082; }
+.docv-state-icon svg { width: round(calc(34px * var(--vs)), 2px); height: round(calc(34px * var(--vs)), 2px); }
+.docv-state-title { font-size: calc(14.5px * var(--vs)); font-weight: 700; line-height: 1.45; }
+.docv-state .gauge-track { width: min(100%, calc(210px * var(--vs))); height: calc(6px * var(--vs)); background: rgba(255, 253, 248, 0.16); overflow: hidden; }
+.docv-state .ariel-btn { height: calc(38px * var(--vs)); padding: 0 calc(18px * var(--vs)); font-size: calc(13px * var(--vs)); }
+.docv-pass { display: flex; flex-direction: column; gap: calc(10px * var(--vs)); width: min(100%, calc(250px * var(--vs))); }
+.docv-pass .ariel-input { width: 100%; height: calc(40px * var(--vs)); padding: 0 calc(13px * var(--vs)); font-size: max(calc(13.5px * var(--vs)), 13.5px); }
+.docv-pass-error { font-size: calc(12.5px * var(--vs)); font-weight: 600; line-height: 1.4; color: #ffa9bb; }
+
+/* 노치와 홈 막대를 피한다 */
+.docv.full.mobile .docv-bar.top { padding-top: max(38px, env(safe-area-inset-top)); }
+.docv.full.mobile .docv-bar:not(.top) { padding-bottom: max(20px, env(safe-area-inset-bottom)); }

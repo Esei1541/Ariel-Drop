@@ -63,6 +63,7 @@ import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isDocumentFile
 import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
@@ -102,6 +103,9 @@ private fun formatRemainingTime(expiresAt: Long, nowMs: Long): String {
 private fun DirectTransferFileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
 
+/** Files the lightbox can show. */
+private fun DirectTransferFileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile() || isDocumentFile()
+
 private fun DirectTransferFileDto.toInboxRailFile() = RailFile(
     key = id,
     name = originalName,
@@ -109,6 +113,7 @@ private fun DirectTransferFileDto.toInboxRailFile() = RailFile(
     mimeType = mimeType,
     isImage = isImageFile(),
     isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
     durationSec = durationSec,
     blockTag = "inbox_file_$id",
     previewTag = "inbox_preview_$id",
@@ -250,7 +255,7 @@ fun InboxScreen(
         val transfer = inbox.pending.firstOrNull { it.id == previewPair.first }
         if (transfer != null) {
             val images = remember(transfer.files) {
-                transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() || it.isVideoFile() }.map { it.toFileDto() }
+                transfer.files.sortedBy { it.sortOrder }.filter { it.isPreviewable() }.map { it.toFileDto() }
             }
             val initialIndex = images.indexOfFirst { it.id == previewPair.second }
             if (initialIndex >= 0) {

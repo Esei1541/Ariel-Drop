@@ -25,6 +25,7 @@ use crate::{
 
 const CHUNK_BYTES: usize = 256 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(150);
 
 pub type OnProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
@@ -47,6 +48,8 @@ pub struct Api {
     download: Client,
     /// Waits for the server to encode the part of a video that a player jumped to.
     media: Client,
+    /// Waits for the server to make a PDF of a document, for which it takes up to two minutes.
+    document: Client,
     /// No read timeout: the answer to an upload only comes after the last byte.
     upload: Client,
 }
@@ -78,6 +81,7 @@ impl Api {
             events: watched().read_timeout(Duration::from_secs(35)).build().expect("a client builds"),
             download: watched().read_timeout(Duration::from_secs(15)).build().expect("a client builds"),
             media: watched().read_timeout(Duration::from_secs(75)).build().expect("a client builds"),
+            document: watched().read_timeout(DOCUMENT_TIMEOUT).build().expect("a client builds"),
             upload: builder().build().expect("a client builds"),
         }
     }
@@ -188,6 +192,50 @@ impl Session {
         check(response).await
     }
 
+    /// A part of what the document viewer shows of a stored file, which is a PDF or a text.
+    pub async fn document(&self, path: &str, range: Option<&str>) -> Result<MediaResponse> {
+        let range = range.and_then(media::capped_range).unwrap_or_else(media::first_chunk);
+        let request = self
+            .signed(&self.api.document, Method::GET, path, EMPTY_BODY_SHA256)?
+            .header(header::RANGE, range);
+        let response = send_document(request).await?;
+        let response = match response.status() {
+            StatusCode::RANGE_NOT_SATISFIABLE => response,
+            _ => check(response).await?,
+        };
+        read_media(path, response).await
+    }
+
+    /// Has the server open a stored document with its password, and saves the PDF.
+    pub async fn unlock_document(&self, path: &str, password: &str, target: &Path) -> Result<()> {
+        let body = json!({ "password": password }).to_string();
+        let path = format!("{path}/unlock");
+        let request = self
+            .signed(&self.api.document, Method::POST, &path, &sha256_hex(body.as_bytes()))?
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body);
+        save(check(send_document(request).await?).await?, target).await
+    }
+
+    /// Has the server make a PDF of a file on this computer, which it does not keep, and saves that.
+    pub async fn convert_document(
+        &self,
+        file: &UploadFile,
+        password: Option<&str>,
+        target: &Path,
+    ) -> Result<()> {
+        let mut form = multipart::Form::new().percent_encode_noop();
+        if let Some(password) = password {
+            form = form.text("password", password.to_owned());
+        }
+        let meter = Arc::new(Meter::new(file.size, Arc::new(|_, _| {})));
+        form = form.part("file", file_part(file, meter).await?);
+        let request = self
+            .signed(&self.api.document, Method::POST, "/api/v1/documents/convert", UNSIGNED_PAYLOAD)?
+            .multipart(form);
+        save(check(send_document(request).await?).await?, target).await
+    }
+
     /// Sends text fields, then the files straight from disk.
     pub async fn upload_with_method(
         &self,
@@ -204,13 +252,7 @@ impl Session {
             form = form.text(*name, value.clone());
         }
         for file in files {
-            let source = FileSource::new(file, meter.clone()).await?;
-            let body = reqwest::Body::wrap_stream(source.into_stream());
-            let part = multipart::Part::stream_with_length(body, file.size)
-                .file_name(file.name.clone())
-                .mime_str(&file.mime_type)
-                .map_err(|_| ArielError::local("INVALID_FILE", "선택한 파일을 읽을 수 없습니다"))?;
-            form = form.part("files", part);
+            form = form.part("files", file_part(file, meter.clone()).await?);
         }
         let request = self.signed(&self.api.upload, method, path, UNSIGNED_PAYLOAD)?.multipart(form);
         match request.send().await {
@@ -289,6 +331,44 @@ impl Session {
     }
 }
 
+/// A server that is still at work on a document after all that time has not gone away. A connection
+/// that broke also ends in a timeout, but much sooner.
+async fn send_document(request: RequestBuilder) -> Result<Response> {
+    let asked = Instant::now();
+    request.send().await.map_err(|error| {
+        if error.is_timeout() && asked.elapsed() >= DOCUMENT_TIMEOUT {
+            return ArielError::local("DOCUMENT_TIMEOUT", "문서를 여는 데 시간이 너무 오래 걸립니다");
+        }
+        error.into()
+    })
+}
+
+async fn file_part(file: &UploadFile, meter: Arc<Meter>) -> Result<multipart::Part> {
+    let source = FileSource::new(file, meter).await?;
+    let body = reqwest::Body::wrap_stream(source.into_stream());
+    multipart::Part::stream_with_length(body, file.size)
+        .file_name(file.name.clone())
+        .mime_str(&file.mime_type)
+        .map_err(|_| ArielError::local("INVALID_FILE", "선택한 파일을 읽을 수 없습니다"))
+}
+
+/// Writes an answer to a new file, and leaves none behind when that fails.
+async fn save(response: Response, target: &Path) -> Result<()> {
+    let written = async {
+        let mut file = BufWriter::with_capacity(CHUNK_BYTES, File::create(target).await.map_err(disk_error)?);
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            file.write_all(&chunk?).await.map_err(disk_error)?;
+        }
+        file.flush().await.map_err(disk_error)
+    };
+    let result = written.await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(target).await;
+    }
+    result
+}
+
 fn header_text(response: &Response, name: header::HeaderName) -> Option<String> {
     response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned)
 }
@@ -301,7 +381,9 @@ fn content_type(response: &Response) -> String {
 /// small and has to arrive as a whole.
 fn comes_in_pieces(path: &str, media_type: &str) -> bool {
     !path.contains("/video/hls/")
-        && (path.ends_with("/video/stream") || media::essence(media_type).starts_with("video/"))
+        && (path.ends_with("/video/stream")
+            || path.ends_with("/document")
+            || media::essence(media_type).starts_with("video/"))
 }
 
 async fn read_media(path: &str, response: Response) -> Result<MediaResponse> {
@@ -317,7 +399,8 @@ async fn read_media(path: &str, response: Response) -> Result<MediaResponse> {
         return Ok(answer);
     }
     // Refused before the body is read, which could be of any size.
-    if !media::is_media_type(&answer.media_type) {
+    let fits = if path.ends_with("/document") { media::is_document_type } else { media::is_media_type };
+    if !fits(&answer.media_type) {
         return Err(ArielError::local("UNSUPPORTED_MEDIA", "미리 볼 수 없는 파일입니다"));
     }
     let limit = if comes_in_pieces(path, &answer.media_type) { MEDIA_CHUNK_BYTES } else { u64::MAX };

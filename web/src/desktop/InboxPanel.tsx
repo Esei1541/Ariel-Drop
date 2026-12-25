@@ -5,6 +5,7 @@ import { FileCard } from '../components/FileCard';
 import { FileRail } from '../components/FileRail';
 import { deviceIconName, Icon } from '../components/Icon';
 import { LightboxModal } from '../components/LightboxModal';
+import { isPreviewableFile } from '../document/documentTypes';
 import { ListCenter } from '../components/ListCenter';
 import { PanelFrame } from '../components/PanelFrame';
 import type { PanelCommonProps } from '../components/panelTypes';
@@ -13,7 +14,6 @@ import {
   formatBytes,
   formatDateTime,
   getStoragePercent,
-  isPreviewableMedia,
 } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopError, type DesktopState } from './bridge';
 import { RoseNotice } from './DeskFrame';
@@ -202,7 +202,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
   const previewFiles = previewTransfer
     ? [...previewTransfer.files]
         .sort((a, b) => a.sortOrder - b.sortOrder)
-        .filter((file) => isPreviewableMedia(file.mimeType, file.originalName))
+        .filter((file) => isPreviewableFile(file))
     : [];
   const previewIndex = previewTarget
     ? previewFiles.findIndex((file) => file.id === previewTarget.fileId)
@@ -304,7 +304,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
                                   thumbnailUrl={file.thumbnailUrl}
                                   durationSec={file.durationSec}
                                   onPreview={
-                                    isPreviewableMedia(file.mimeType, file.originalName)
+                                    isPreviewableFile(file)
                                       ? () =>
                                           setPreviewTarget({ transferId: item.id, fileId: file.id })
                                       : undefined

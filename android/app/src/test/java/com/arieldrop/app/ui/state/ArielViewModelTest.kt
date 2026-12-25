@@ -12,6 +12,7 @@ import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DialogueEnginePort
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.UploadSourceReader
+import com.arieldrop.app.core.document.DocumentPiece
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
@@ -1104,6 +1105,26 @@ class ArielViewModelTest {
         assertEquals(ScreenRoute.CONNECTION, vm.state.value.route)
         assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
         assertNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun documentsNeedAnApprovedDeviceAndTellTheirFailures() = vmTest {
+        prefs.registrations[URL] = registration(DeviceStatus.PENDING)
+        val pending = createVm()
+        assertTrue(runCatching { pending.documentLoader.read("/d", 0L, 1) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(emptyList<String>(), backend.documentReads)
+
+        val vm = approvedVm()
+        backend.documentError = ArielApiException(423, "DOCUMENT_PASSWORD_REQUIRED", "locked")
+        val locked = runCatching { vm.documentLoader.read("/d", 0L, 1) }.exceptionOrNull() as ArielApiException
+        assertEquals("DOCUMENT_PASSWORD_REQUIRED", locked.code)
+        assertEquals(DeviceStatus.APPROVED, vm.state.value.deviceStatus)
+        assertNull("The viewer shows the failure itself", vm.state.value.errorMessage)
+
+        backend.documentError = ArielApiException(403, "DEVICE_REVOKED", "revoked")
+        assertTrue(runCatching { vm.documentLoader.read("/d", 0L, 1) }.isFailure)
+        assertEquals(DeviceStatus.REVOKED, vm.state.value.deviceStatus)
+        assertEquals(listOf("/d", "/d"), backend.documentReads)
     }
 
     @Test
@@ -3267,6 +3288,21 @@ class ArielViewModelTest {
     }
 
     private class FakeBackend : ArielBackendClient {
+        var documentError: Exception? = null
+        val documentReads = mutableListOf<String>()
+
+        override suspend fun readDocument(
+            serverUrl: String,
+            deviceId: String,
+            documentPath: String,
+            offset: Long,
+            maxBytes: Int,
+        ): DocumentPiece {
+            documentReads += documentPath
+            documentError?.let { throw it }
+            return DocumentPiece(ByteArray(0), isLast = true)
+        }
+
         var registerStatus = DeviceStatus.PENDING
         var registerError: Exception? = null
         val registerErrorByUrl = mutableMapOf<String, Exception>()

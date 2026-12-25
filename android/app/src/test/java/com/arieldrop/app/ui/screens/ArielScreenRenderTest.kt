@@ -738,7 +738,7 @@ class ArielScreenRenderTest {
             baseState(ScreenRoute.UPLOAD).copy(
                 uploadFiles = listOf(
                     UploadFileDraft("content://test/img1", "sunset.jpg", "image/jpeg", 1_500_000L),
-                    UploadFileDraft("content://test/doc1", "report.pdf", "application/pdf", 250_000L),
+                    UploadFileDraft("content://test/zip1", "archive.zip", "application/zip", 250_000L),
                 ),
             ),
         )

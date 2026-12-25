@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream';
 
+import { type DocumentKind, documentKindOf } from './storage/documentTypes.js';
 import { isThumbnailCandidate } from './storage/thumbnail.js';
 import { isVideoCandidate } from './storage/videoService.js';
 
@@ -131,6 +132,9 @@ export interface DirectTransferFileDto {
   previewUrl: string | null;
   videoManifestUrl: string | null;
   videoStreamUrl: string | null;
+  /** How the document viewer shows this file. Null for anything but a document. */
+  documentKind: DocumentKind | null;
+  documentUrl: string | null;
 }
 
 export interface DirectTransferDto {
@@ -189,6 +193,9 @@ export interface FileDto {
   previewUrl: string | null;
   videoManifestUrl: string | null;
   videoStreamUrl: string | null;
+  /** How the document viewer shows this file. Null for anything but a document. */
+  documentKind: DocumentKind | null;
+  documentUrl: string | null;
 }
 
 export interface BundleDto {
@@ -302,6 +309,7 @@ export interface OrphanCleanupReport {
 
 export function toFileDto(file: FileRecord): FileDto {
   const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  const documentKind = documentKindOf(file.mimeType, file.originalName);
   // A video without a stored thumbnail gets one on the first thumbnail request.
   const hasThumbnail = file.thumbKey !== null || isVideo;
   return {
@@ -324,6 +332,8 @@ export function toFileDto(file: FileRecord): FileDto {
       : null,
     videoManifestUrl: isVideo ? `/api/v1/files/${file.id}/video/manifest` : null,
     videoStreamUrl: isVideo ? `/api/v1/files/${file.id}/video/stream` : null,
+    documentKind,
+    documentUrl: documentKind ? `/api/v1/files/${file.id}/document` : null,
   };
 }
 
@@ -382,6 +392,7 @@ export function toDirectTransferTargetDto(device: DeviceRecord): DirectTransferT
 
 export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectTransferFileDto {
   const isVideo = isVideoCandidate(file.mimeType, file.originalName);
+  const documentKind = documentKindOf(file.mimeType, file.originalName);
   const hasThumbnail = file.thumbKey !== null || isVideo;
   const baseUrl = `/api/v1/direct-transfers/${file.transferId}/files/${file.id}`;
   return {
@@ -402,6 +413,8 @@ export function toDirectTransferFileDto(file: DirectTransferFileRecord): DirectT
     previewUrl: isThumbnailCandidate(file.mimeType) ? `${baseUrl}/preview` : null,
     videoManifestUrl: isVideo ? `${baseUrl}/video/manifest` : null,
     videoStreamUrl: isVideo ? `${baseUrl}/video/stream` : null,
+    documentKind,
+    documentUrl: documentKind ? `${baseUrl}/document` : null,
   };
 }
 

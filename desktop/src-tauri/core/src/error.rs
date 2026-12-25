@@ -57,7 +57,8 @@ impl ArielError {
             || matches!(self.status, 300..=399)
             || (self.status == 404 && matches!(self.code.as_str(), "NOT_FOUND" | "HTTP_404"))
             || (self.status == 405 && self.code == "HTTP_405")
-            || (matches!(self.status, 502..=504) && self.code != "AUTH_CAPACITY_EXCEEDED")
+            || (matches!(self.status, 502..=504)
+                && !matches!(self.code.as_str(), "AUTH_CAPACITY_EXCEEDED" | "DOCUMENT_CONVERSION_UNAVAILABLE"))
     }
 
     /// The server does not hold the transfer any more, or will never accept this copy of it.

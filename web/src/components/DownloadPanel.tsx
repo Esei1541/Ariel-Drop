@@ -18,7 +18,8 @@ import {
   matchesBundleQuery,
   type BundleQuery,
 } from '../utils/bundleQuery';
-import { formatBytes, formatDateTime, isPreviewableMedia } from '../utils/format';
+import { isPreviewableFile } from '../document/documentTypes';
+import { formatBytes, formatDateTime } from '../utils/format';
 import { DownloadSearchBar, type DownloadSearchBarHandle } from './DownloadSearchBar';
 import { FileCard } from './FileCard';
 import { FileRail } from './FileRail';
@@ -80,7 +81,7 @@ function BundleCard({
 
   const heading = bundle.title ?? formatDateTime(bundle.createdAt);
   const mediaFiles = bundle.files.filter((file) =>
-    isPreviewableMedia(file.mimeType, file.originalName),
+    isPreviewableFile(file),
   );
   const previewIndex = mediaFiles.findIndex((file) => file.id === previewFileId);
 
@@ -258,7 +259,7 @@ function BundleCard({
         {bundle.files.length > 0 && (
           <FileRail testId={`bundle-file-rail-${bundle.id}`} itemCount={bundle.files.length}>
             {bundle.files.map((file) => {
-              const isMedia = isPreviewableMedia(file.mimeType, file.originalName);
+              const isMedia = isPreviewableFile(file);
               return (
                 <FileCard
                   key={file.id}

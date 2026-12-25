@@ -25,6 +25,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN_ARG).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::PickedFiles::default())
         .manage(host::Announced::default())
@@ -52,6 +53,7 @@ fn main() {
                 fallback_ports: vec![10000, 8443, 443],
                 allow_local_http: cfg!(feature = "smoke"),
             };
+            app.manage(commands::OpenedDocuments::new(config.data_dir.join("documents")));
             clipboard::cleanup_dir(&config.data_dir.join(clipboard::FOLDER));
             // An update started by hand comes back with its window, however the app was launched.
             let updated = std::fs::remove_file(config.data_dir.join(commands::UPDATED_MARK)).is_ok();
@@ -81,6 +83,9 @@ fn main() {
         .expect("the app starts");
 
     app.run(|_app, event| {
+        if let RunEvent::Exit = &event {
+            _app.state::<commands::OpenedDocuments>().close_all();
+        }
         // A click on the Dock icon or on the app in Finder while it already runs.
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = &event {

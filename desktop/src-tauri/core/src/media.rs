@@ -114,6 +114,11 @@ pub fn is_media_type(media_type: &str) -> bool {
         || matches!(essence.as_str(), "application/vnd.apple.mpegurl" | "application/x-mpegurl")
 }
 
+/// Whether the document viewer may get content of this type.
+pub fn is_document_type(media_type: &str) -> bool {
+    matches!(essence(media_type).as_str(), "application/pdf" | "text/plain")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ByteRange {
     /// `bytes=a-b` or `bytes=a-`.
@@ -291,5 +296,8 @@ mod tests {
         for refused in ["text/html", "application/json", "application/octet-stream", ""] {
             assert!(!is_media_type(refused), "{refused}");
         }
+        assert!(!is_media_type("application/pdf") && !is_media_type("text/plain"));
+        assert!(is_document_type("application/pdf") && is_document_type("text/plain; charset=utf-8"));
+        assert!(!is_document_type("text/html") && !is_document_type("image/png"));
     }
 }

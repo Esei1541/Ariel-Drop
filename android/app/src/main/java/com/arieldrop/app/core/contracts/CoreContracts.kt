@@ -1,6 +1,7 @@
 package com.arieldrop.app.core.contracts
 
 import android.content.Context
+import com.arieldrop.app.core.document.DocumentPiece
 import com.arieldrop.app.core.model.AppUpdateCheckResponse
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
@@ -345,6 +346,45 @@ interface ArielBackendClient {
         preferQuality: String? = null,
     ): VideoManifestDto = throw UnsupportedOperationException("Video manifest is not configured")
 
+    /**
+     * Saves the PDF of a stored document. [documentPath] is the `documentUrl` of the file. The server may
+     * have to convert the document first, which takes it up to two minutes.
+     */
+    suspend fun downloadDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document download is not configured")
+
+    /** Reads up to [maxBytes] of a stored text from [offset] on. */
+    suspend fun readDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): DocumentPiece = throw UnsupportedOperationException("Document reading is not configured")
+
+    /** Saves the PDF of a stored document that needs [password]. */
+    suspend fun unlockDocument(
+        serverUrl: String,
+        deviceId: String,
+        documentPath: String,
+        password: String,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document unlocking is not configured")
+
+    /** Saves the PDF the server makes of a file that is not uploaded. */
+    suspend fun convertDocument(
+        serverUrl: String,
+        deviceId: String,
+        draft: UploadFileDraft,
+        sourceReader: UploadSourceReader,
+        password: String?,
+        destinationFile: File,
+    ): Unit = throw UnsupportedOperationException("Document conversion is not configured")
+
     suspend fun checkAppUpdate(
         serverUrl: String,
         deviceId: String,
@@ -403,6 +443,14 @@ interface DirectTransferWorkScheduler {
 }
 
 object NoOpDirectTransferWorkScheduler : DirectTransferWorkScheduler
+
+/** What the document viewer needs from the server. Everything throws when it does not succeed. */
+interface DocumentLoader {
+    suspend fun download(documentPath: String, destinationFile: File)
+    suspend fun read(documentPath: String, offset: Long, maxBytes: Int): DocumentPiece
+    suspend fun unlock(documentPath: String, password: String, destinationFile: File)
+    suspend fun convert(draft: UploadFileDraft, password: String?, destinationFile: File)
+}
 
 /** Creates the HTTP client the video player streams with. It signs every request to the server. */
 fun interface VideoHttpClientFactory {

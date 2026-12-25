@@ -17,12 +17,14 @@ import {
   sanitizeMimeType,
 } from '../storage/downloadUtils.js';
 import { watchMultipartCompletion } from '../storage/multipartWatch.js';
+import type { DocumentService } from '../storage/documentService.js';
 import type { StorageRegistry } from '../storage/storageRegistry.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import type { VideoService } from '../storage/videoService.js';
 import { normalizeTags, parseTagsField } from '../tags.js';
 import { type BundleStagingSession, type StagingSession, toBundleDto } from '../types.js';
+import { sendConvertedUpload, sendDocument, sendUnlockedDocument } from './documentHttp.js';
 import {
   sendVideoManifest,
   sendVideoPlaylist,
@@ -34,6 +36,7 @@ export interface SharedRoutesDeps {
   storage: StorageService;
   storages: StorageRegistry;
   video: VideoService;
+  documents: DocumentService;
   config: AppConfig;
 }
 
@@ -167,7 +170,7 @@ export async function registerSharedRoutes(
   app: FastifyInstance,
   deps: SharedRoutesDeps,
 ): Promise<void> {
-  const { storage, storages, video, config } = deps;
+  const { storage, storages, video, documents, config } = deps;
 
   const findFile = (id: string) => storages.findFile(id)?.file ?? null;
 
@@ -596,6 +599,39 @@ export async function registerSharedRoutes(
     if (resolved.size === 0) return reply.send(Buffer.alloc(0));
     return reply.send(fs.createReadStream(resolved.filePath));
   });
+
+  const findDocument = (fileId: string) => {
+    const file = findFile(fileId);
+    if (!file) throw new NotFoundError('FILE_NOT_FOUND', 'File not found');
+    return { file, source: storage.documentSourceOf(file) };
+  };
+
+  // A HEAD request would convert a document only to discard it.
+  app.get<IdParams>(
+    '/api/v1/files/:id/document',
+    { exposeHeadRoute: false },
+    async (request, reply) => {
+      const { file, source } = findDocument(request.params.id);
+      return sendDocument(request, reply, documents, source, {
+        etag: `"document-${file.sha256}"`,
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
+      });
+    },
+  );
+
+  app.post<IdParams>('/api/v1/files/:id/document/unlock', async (request, reply) =>
+    sendUnlockedDocument(request, reply, documents, findDocument(request.params.id).source),
+  );
+
+  // Previews an office or locked file that was picked but not uploaded yet.
+  app.post(
+    '/api/v1/documents/convert',
+    { config: { allowUnsignedMultipart: true } },
+    async (request, reply) => {
+      const session = await storage.createStagingSession(requestedStorage(request).record.id);
+      return sendConvertedUpload(request, reply, documents, session);
+    },
+  );
 
   const findVideo = (fileId: string) => {
     const file = findFile(fileId);

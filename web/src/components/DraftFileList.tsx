@@ -53,7 +53,7 @@ export function DraftFileRail({
 }: Pick<DraftFileListProps, 'testIdPrefix' | 'draft'> & { onRemove?: (id: number) => void }) {
   return (
     <FileRail testId={`${testIdPrefix}file-rail`} itemCount={draft.items.length}>
-      {draft.items.map(({ id, file, previewUrl, isImage, isVideo, durationSec }) => (
+      {draft.items.map(({ id, file, previewUrl, isImage, isVideo, documentKind, durationSec }) => (
         <FileCard
           key={id}
           id={id}
@@ -63,7 +63,7 @@ export function DraftFileRail({
           mimeType={file.type || 'application/octet-stream'}
           thumbnailUrl={previewUrl}
           durationSec={durationSec}
-          onPreview={isImage || isVideo ? () => draft.openPreview(id) : undefined}
+          onPreview={isImage || isVideo || documentKind ? () => draft.openPreview(id) : undefined}
           action={
             onRemove && (
               <button

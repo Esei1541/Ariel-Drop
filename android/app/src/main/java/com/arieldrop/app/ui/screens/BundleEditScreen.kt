@@ -47,6 +47,7 @@ import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.isPreviewable
+import com.arieldrop.app.ui.components.isDocumentFile
 import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
@@ -78,6 +79,7 @@ private fun FileDto.toEditRailFile(marked: Boolean) = RailFile(
     mimeType = mimeType,
     isImage = isImageFile(),
     isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
     durationSec = durationSec,
     blockTag = "edit_file_block_$id",
     previewTag = "edit_file_preview_$id",

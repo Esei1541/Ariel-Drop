@@ -63,6 +63,7 @@ import com.arieldrop.app.ui.components.TagChips
 import com.arieldrop.app.ui.components.TagSuggestionMenu
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isDocumentFile
 import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.verticalEdgeFade
@@ -94,7 +95,7 @@ internal fun FileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
 
 /** Files the lightbox can show. */
-internal fun FileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile()
+internal fun FileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile() || isDocumentFile()
 
 private fun FileDto.toRailFile() = RailFile(
     key = id,
@@ -103,6 +104,7 @@ private fun FileDto.toRailFile() = RailFile(
     mimeType = mimeType,
     isImage = isImageFile(),
     isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
     durationSec = durationSec,
     blockTag = "file_block_$id",
     previewTag = "file_preview_$id",

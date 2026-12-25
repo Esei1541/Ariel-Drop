@@ -80,6 +80,7 @@ data class RailFile(
     val mimeType: String,
     val isImage: Boolean,
     val isVideo: Boolean = false,
+    val isDocument: Boolean = false,
     /** Length of a video, once it is known. */
     val durationSec: Double? = null,
     val blockTag: String,
@@ -93,8 +94,11 @@ data class RailFile(
     /** Takes the place of the action that the rail gives to all of its cards. */
     val action: RailAction? = null,
 ) {
-    /** Pictures and videos show a thumbnail and open the lightbox. */
-    val isPreviewable: Boolean get() = isImage || isVideo
+    /** Pictures and videos show a thumbnail. Documents keep their icon. */
+    val showsThumbnail: Boolean get() = isImage || isVideo
+
+    /** Files the lightbox can show. */
+    val isPreviewable: Boolean get() = showsThumbnail || isDocument
 }
 
 enum class RailAction(val verb: String) {
@@ -268,8 +272,8 @@ private fun FileCard(
     actionEnabled: Boolean,
     onAction: () -> Unit,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(initialValue = null, file.key, file.isPreviewable) {
-        value = if (file.isPreviewable) runCatching { loadThumbnail(file) }.getOrNull() else null
+    val thumbnail by produceState<ImageBitmap?>(initialValue = null, file.key, file.showsThumbnail) {
+        value = if (file.showsThumbnail) runCatching { loadThumbnail(file) }.getOrNull() else null
     }
     val shape = RoundedCornerShape(16.dp)
     val sizeText = if (file.sizeBytes >= 0L) formatBytes(file.sizeBytes) else ""

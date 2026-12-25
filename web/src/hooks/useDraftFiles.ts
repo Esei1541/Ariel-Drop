@@ -6,7 +6,9 @@ import {
   localVideoSrc,
   type DesktopFile,
 } from '../desktop/bridge';
-import type { FileDto } from '../types/api';
+import type { LightboxFile } from '../components/LightboxModal';
+import { documentKindOf } from '../document/documentTypes';
+import type { DocumentKind } from '../types/api';
 import { canBrowserRenderImageDirectly, isVideoMimeType } from '../utils/format';
 
 const RASTER_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'ico']);
@@ -20,6 +22,8 @@ export interface DraftFile {
   /** Address a player can load. It stays apart from `previewUrl`, which goes into an `<img>`. */
   videoUrl: string | null;
   isVideo: boolean;
+  /** How the document viewer shows this file. Null for anything but a document. */
+  documentKind: DocumentKind | null;
   durationSec: number | null;
 }
 
@@ -156,15 +160,17 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
     }
   };
 
-  const media = useMemo(() => items.filter((item) => item.isImage || item.isVideo), [items]);
+  const media = useMemo(() => items.filter((item) => item.isImage || item.isVideo || item.documentKind), [items]);
 
-  const lightboxFiles = useMemo<FileDto[]>(
+  const lightboxFiles = useMemo<LightboxFile[]>(
     () =>
       media.map((item, index) => ({
         id: String(item.id),
         bundleId: 'local-draft',
         originalName: item.file.name,
-        mimeType: item.file.type || (item.isVideo ? 'video/mp4' : 'image/jpeg'),
+        mimeType:
+          item.file.type ||
+          (item.isVideo ? 'video/mp4' : item.documentKind ? 'application/octet-stream' : 'image/jpeg'),
         size: item.file.size,
         sha256: String(item.id),
         hasThumbnail: Boolean(item.previewUrl),
@@ -177,6 +183,8 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
         previewUrl: item.previewUrl,
         durationSec: item.durationSec,
         videoStreamUrl: item.videoUrl,
+        documentKind: item.documentKind,
+        localFile: item.documentKind ? item.file : undefined,
       })),
     [media],
   );
@@ -203,6 +211,7 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
         isImage,
         videoUrl: isVideo ? url : null,
         isVideo,
+        documentKind: isImage || isVideo ? null : documentKindOf(file.type, file.name),
         durationSec: null,
       };
     });

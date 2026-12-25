@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.core.contracts.DocumentLoader
 import com.arieldrop.app.core.contracts.VideoHttpClientFactory
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.FileDto
@@ -34,6 +35,7 @@ import com.arieldrop.app.ui.components.ArielFramelessIconButton
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ArielPortraitDock
+import com.arieldrop.app.ui.components.LocalDocumentLoader
 import com.arieldrop.app.ui.components.LocalVideoPlaybackHost
 import com.arieldrop.app.ui.components.StoragePickerSheet
 import com.arieldrop.app.ui.components.StorageTitle
@@ -65,6 +67,7 @@ fun ArielAppRoot(
     loadDirectPreview: suspend (String, FileDto) -> ByteArray? = { _, _ -> null },
     loadVideoManifest: suspend (path: String, preferQuality: String?) -> VideoManifestDto? = { _, _ -> null },
     videoHttpClientFactory: VideoHttpClientFactory? = null,
+    documentLoader: DocumentLoader? = null,
     safeInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     ArielTheme {
@@ -83,7 +86,11 @@ fun ArielAppRoot(
             )
         }
         val videoHost = rememberVideoHost(state, onIntent, loadVideoManifest, videoHttpClientFactory)
-        CompositionLocalProvider(LocalSafeInsets provides safeInsets, LocalVideoPlaybackHost provides videoHost) {
+        CompositionLocalProvider(
+            LocalSafeInsets provides safeInsets,
+            LocalVideoPlaybackHost provides videoHost,
+            LocalDocumentLoader provides documentLoader,
+        ) {
             ArielBackground(direct = state.route == ScreenRoute.DIRECT_TRANSFER) {
                 val screen = Modifier.fillMaxSize()
                 when (state.route) {

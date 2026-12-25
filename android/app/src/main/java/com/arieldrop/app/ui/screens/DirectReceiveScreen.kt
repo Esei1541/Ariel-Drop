@@ -47,6 +47,7 @@ import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isDocumentFile
 import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
@@ -67,6 +68,9 @@ import java.util.Locale
 private fun DirectTransferFileDto.isImageFile(): Boolean =
     mimeType.lowercase(Locale.ROOT).startsWith("image/")
 
+/** Files the lightbox can show. */
+private fun DirectTransferFileDto.isPreviewable(): Boolean = isImageFile() || isVideoFile() || isDocumentFile()
+
 private fun DirectTransferFileDto.toRailFile() = RailFile(
     key = id,
     name = originalName,
@@ -74,6 +78,7 @@ private fun DirectTransferFileDto.toRailFile() = RailFile(
     mimeType = mimeType,
     isImage = isImageFile(),
     isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
     durationSec = durationSec,
     blockTag = "direct_receive_file_$id",
     previewTag = "direct_receive_preview_$id",
@@ -126,7 +131,7 @@ fun DirectReceiveScreen(
 
     if (transfer != null && previewFileId != null) {
         val images = remember(transfer.files) {
-            transfer.files.sortedBy { it.sortOrder }.filter { it.isImageFile() || it.isVideoFile() }.map { it.toFileDto() }
+            transfer.files.sortedBy { it.sortOrder }.filter { it.isPreviewable() }.map { it.toFileDto() }
         }
         val initialIndex = images.indexOfFirst { it.id == previewFileId }
         if (initialIndex >= 0) {

@@ -169,6 +169,9 @@ data class FileDto(
     val durationSec: Double? = null,
     val videoManifestUrl: String? = null,
     val videoStreamUrl: String? = null,
+    /** "pdf", "office", "markdown" or "text". Null for other files and from servers without the viewer. */
+    val documentKind: String? = null,
+    val documentUrl: String? = null,
 )
 
 @Serializable
@@ -197,6 +200,11 @@ data class VideoManifestDto(
     val sourceQualityLabel: String? = null,
     val qualities: List<VideoQualityOptionDto> = emptyList(),
 )
+
+@Serializable
+data class UnlockDocumentRequest(val password: String) {
+    override fun toString(): String = "UnlockDocumentRequest"
+}
 
 @Serializable
 data class BundleDto(
@@ -315,6 +323,8 @@ data class DirectTransferFileDto(
     val durationSec: Double? = null,
     val videoManifestUrl: String? = null,
     val videoStreamUrl: String? = null,
+    val documentKind: String? = null,
+    val documentUrl: String? = null,
 ) {
     fun toFileDto(): FileDto = FileDto(
         id = id,
@@ -334,6 +344,8 @@ data class DirectTransferFileDto(
         durationSec = durationSec,
         videoManifestUrl = videoManifestUrl,
         videoStreamUrl = videoStreamUrl,
+        documentKind = documentKind,
+        documentUrl = documentUrl,
     )
 }
 
