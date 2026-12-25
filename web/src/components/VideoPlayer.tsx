@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { imageSrc, isDesktop } from '../desktop/bridge';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { useVideoPlayback } from '../hooks/useVideoPlayback';
@@ -56,6 +63,12 @@ export function VideoPlayer({ file }: { file: FileDto }) {
   const isMobileViewport = useIsMobileViewport();
   const mobile = !isDesktop && (hasTouch || isMobileViewport);
   const portrait = useMediaQuery('(orientation: portrait)');
+  const upright = playback.portraitRatio !== null;
+  const tallRatio = mobile ? playback.portraitRatio : null;
+  const lockToVideoRef = useRef(() => {});
+  lockToVideoRef.current = () => {
+    if (mobile) lockOrientation(upright ? 'portrait' : 'landscape');
+  };
 
   const closeMenu = () => setMenu(null);
   const toggleMenu = (name: VideoMenu) => setMenu((current) => (current === name ? null : name));
@@ -90,8 +103,13 @@ export function VideoPlayer({ file }: { file: FileDto }) {
       if (document.fullscreenElement) void document.exitFullscreen?.()?.catch(() => {});
       return;
     }
-    if (mobile) lockOrientation('landscape');
+    lockToVideoRef.current();
   };
+
+  useEffect(() => {
+    // The size of a file that is not sent yet may only arrive in full screen.
+    if (fullRef.current) lockToVideoRef.current();
+  }, [upright]);
 
   useEffect(() => {
     // The browser leaves full screen by itself on Escape and on the back gesture.
@@ -140,6 +158,7 @@ export function VideoPlayer({ file }: { file: FileDto }) {
     full ? 'vid-player' : 'video-inline-stage',
     mobile ? 'mobile' : 'wide',
     full && mobile && (portrait ? 'port' : 'land'),
+    !full && tallRatio !== null && 'tall',
     cover && full && 'is-cover',
     menu !== null && 'menu-on',
   ]
@@ -150,6 +169,7 @@ export function VideoPlayer({ file }: { file: FileDto }) {
     <div
       ref={rootRef}
       className={rootClass}
+      style={tallRatio === null ? undefined : ({ '--ratio': tallRatio } as CSSProperties)}
       data-testid="video-player"
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => {

@@ -66,7 +66,17 @@ internal data class LightboxVideo(
     val sourceUrl: String,
     val isLocal: Boolean,
     val durationSec: Double?,
+    /** Known before the video is loaded, but only for files of the server. */
+    val portraitRatio: Float? = null,
 )
+
+/** Width by height of a picture that is taller than wide, and null for every other one. */
+internal fun portraitRatioOf(width: Int?, height: Int?): Float? =
+    if (width != null && height != null && width in 1 until height) width.toFloat() / height else null
+
+/** Proportions for a video that is not loaded yet. A picked file only has its [poster] to tell them. */
+internal fun LightboxVideo.ratioBeforeLoading(poster: ImageBitmap?): Float =
+    portraitRatio ?: poster?.let { portraitRatioOf(it.width, it.height) } ?: DEFAULT_ASPECT_RATIO
 
 internal fun FileDto.toLightboxVideo() = LightboxVideo(
     key = id,
@@ -75,6 +85,7 @@ internal fun FileDto.toLightboxVideo() = LightboxVideo(
     sourceUrl = videoStreamUrl ?: downloadUrl,
     isLocal = false,
     durationSec = durationSec,
+    portraitRatio = portraitRatioOf(width, height),
 )
 
 internal fun UploadFileDraft.toLightboxVideo() = LightboxVideo(
@@ -150,8 +161,10 @@ internal class VideoPlaybackController(
         private set
     var speed by mutableFloatStateOf(1f)
         private set
-    var aspectRatio by mutableFloatStateOf(DEFAULT_ASPECT_RATIO)
-        private set
+    private var loadedRatio by mutableStateOf<Float?>(null)
+
+    val aspectRatio: Float get() = loadedRatio ?: video.ratioBeforeLoading(poster)
+    val isPortrait: Boolean get() = aspectRatio < 1f
     var positionMs by mutableLongStateOf(0L)
         private set
     var bufferedMs by mutableLongStateOf(0L)
@@ -211,7 +224,7 @@ internal class VideoPlaybackController(
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
-                aspectRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                loadedRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
             }
         }
 
