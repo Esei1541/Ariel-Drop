@@ -3,6 +3,7 @@ import type { ArielDatabase } from '../db/database.js';
 import { ForbiddenError, NotFoundError } from '../errors.js';
 import type { DirectEventHub } from '../push/directEventHub.js';
 import type { DirectTransferStorageService } from '../storage/directTransferStorage.js';
+import type { StorageService } from '../storage/storageService.js';
 import { toPublicDeviceDto } from '../types.js';
 
 type IdParams = { Params: { id: string } };
@@ -15,11 +16,12 @@ export async function registerAdminRoutes(
   app: FastifyInstance,
   deps: {
     db: ArielDatabase;
+    storage: StorageService;
     directStorage?: DirectTransferStorageService;
     eventHub?: DirectEventHub;
   },
 ): Promise<void> {
-  const { db, directStorage, eventHub } = deps;
+  const { db, storage, directStorage, eventHub } = deps;
 
   // Browsers cannot attach a custom header cross-origin without a CORS preflight.
   app.addHook('onRequest', async (request) => {
@@ -56,6 +58,7 @@ export async function registerAdminRoutes(
       ? await directStorage.deleteDeviceAndCleanup(id)
       : db.deleteDevice(id);
     if (!deleted) throw new NotFoundError('DEVICE_NOT_FOUND', 'Device not found');
+    await storage.forgetDevice(id);
     eventHub?.closeDevice(id);
     return { deleted: true, id };
   });

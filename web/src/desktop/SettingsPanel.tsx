@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
+import { QualityTabs } from '../components/QualityTabs';
+import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
 import { formatBytes, getStoragePercent } from '../utils/format';
-import { setDefaultQuality, useDefaultQuality, VIDEO_QUALITIES } from '../utils/videoQuality';
 import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
 
@@ -129,9 +130,13 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
   );
 }
 
-export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsPanelProps) {
+export function SettingsPanel({
+  state,
+  onBackHome,
+  onAnnounceStatus,
+  ...storageProps
+}: SettingsPanelProps & StorageSettingsCardProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
-  const streamQuality = useDefaultQuality('desktop');
 
   const toggleAutoReceive = async (enabled: boolean) => {
     try {
@@ -205,20 +210,7 @@ export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsP
       <div className="inner-card" data-testid="desk-video-card">
         <div className="section-kicker">VIDEO STREAMING</div>
         <div className="desk-title">기본 스트리밍 화질</div>
-        <div className="quality-tabs" role="group" aria-label="기본 스트리밍 화질">
-          {VIDEO_QUALITIES.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              className={`filter-tab ${id === streamQuality ? 'active' : ''}`}
-              aria-pressed={id === streamQuality}
-              data-testid={`desk-quality-${id}`}
-              onClick={() => setDefaultQuality('desktop', id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <QualityTabs scope="desktop" label="기본 스트리밍 화질" testIdPrefix="desk-quality" />
       </div>
       <div className="inner-card">
         <div className="desk-row">
@@ -235,6 +227,8 @@ export function SettingsPanel({ state, onBackHome, onAnnounceStatus }: SettingsP
           </div>
         )}
       </div>
+      {/* Only an approved device gets an answer about the storages. */}
+      {state.status === 'APPROVED' && <StorageSettingsCard {...storageProps} />}
       <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
     </DeskFrame>
   );

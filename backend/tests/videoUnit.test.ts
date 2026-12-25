@@ -118,29 +118,18 @@ describe('Video helpers', () => {
 });
 
 describe('Duration column', () => {
-  it('is added to existing file tables without losing rows', async () => {
+  it('is added to the existing direct transfer files', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-video-mig-'));
     const dbPath = path.join(dir, 'legacy.db');
     try {
       new ArielDatabase(dbPath).close();
       const legacy = new DatabaseSync(dbPath);
-      legacy.exec('ALTER TABLE files DROP COLUMN duration_sec');
       legacy.exec('ALTER TABLE direct_transfer_files DROP COLUMN duration_sec');
-      legacy.exec(`
-        INSERT INTO bundles (id, total_size, file_count, created_at) VALUES ('b', 1, 1, 1);
-        INSERT INTO files (id, bundle_id, original_name, mime_type, size, sha256, storage_key,
-                           sort_order, created_at)
-        VALUES ('f', 'b', 'a.mp4', 'video/mp4', 1, 'x', 'b/f', 0, 1);
-      `);
       legacy.close();
 
       for (let run = 0; run < 2; run += 1) {
         const db = new ArielDatabase(dbPath);
-        expect(db.getFileById('f')).toMatchObject({ originalName: 'a.mp4', size: 1 });
         const metadata = { thumbKey: 'b/f.webp', width: 640, height: 360, durationSec: 1.5 };
-        expect(db.updateFileThumbnailMetadata('f', metadata)).toBe(true);
-        expect(db.getFileById('f')).toMatchObject(metadata);
-        expect(db.updateFileThumbnailMetadata('gone', metadata)).toBe(false);
         expect(db.updateDirectTransferFileThumbnailMetadata('t', 'gone', metadata)).toBe(false);
         db.close();
       }

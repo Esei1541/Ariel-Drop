@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -390,7 +389,7 @@ private fun BoxScope.VideoMarks(file: RailFile) {
             .testTag("${file.blockTag}_play"),
         contentAlignment = Alignment.Center,
     ) {
-        ArielIconImage(ArielIcon.PLAY, ArielColors.OnRoyal, 17.dp, Modifier.offset(x = 1.dp))
+        ArielIconImage(ArielIcon.PLAY, ArielColors.OnRoyal, 18.dp)
     }
     formatVideoDuration(file.durationSec)?.let { duration ->
         ArielText(

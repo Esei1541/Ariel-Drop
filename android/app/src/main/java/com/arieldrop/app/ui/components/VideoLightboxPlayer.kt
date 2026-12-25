@@ -64,6 +64,7 @@ import com.arieldrop.app.core.video.VideoNetworkType
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
+import kotlin.math.roundToInt
 
 /*
  * The inline player of the lightbox and the parts it shares with the full screen. The design sizes
@@ -270,6 +271,9 @@ internal fun VideoFailedNotice(onRetry: () -> Unit, modifier: Modifier = Modifie
     )
 }
 
+/** Design `round(calc(<size>px * var(--vs)), 2px)`: an odd size next to an even one would sit half a pixel off its center. */
+internal fun evenVideoSize(size: Float, vs: Float): Dp = ((size * vs / 2f).roundToInt() * 2).dp
+
 /** Design `.vid-btn`. */
 @Composable
 internal fun VideoButton(
@@ -284,8 +288,8 @@ internal fun VideoButton(
 ) {
     Row(
         modifier = modifier
-            .height(32.dp * vs)
-            .widthIn(min = 32.dp * vs)
+            .height(evenVideoSize(32f, vs))
+            .widthIn(min = evenVideoSize(32f, vs))
             .clip(PillShape)
             .semantics { contentDescription = description }
             .clickable(role = Role.Button, onClick = onClick)
@@ -293,7 +297,7 @@ internal fun VideoButton(
         horizontalArrangement = Arrangement.spacedBy(5.dp * vs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) ArielIconImage(icon, ArielColors.OnRoyal, iconSize.dp * vs, iconModifier)
+        if (icon != null) ArielIconImage(icon, ArielColors.OnRoyal, evenVideoSize(iconSize, vs), iconModifier)
         if (text != null) VideoText(text, 12f * vs, FontWeight.Bold)
     }
 }

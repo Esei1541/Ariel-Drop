@@ -19,20 +19,25 @@ import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferInboxResponse
+import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
-import com.arieldrop.app.core.model.StorageStatsDto
+import com.arieldrop.app.core.model.ServerCapacityDto
+import com.arieldrop.app.core.model.StorageDto
+import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
+import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
 import kotlinx.coroutines.CompletableDeferred
@@ -486,10 +491,19 @@ class AppUpdateViewModelTest {
 
         override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String) = DirectTransferInboxResponse()
 
-        override suspend fun getStorageStats(serverUrl: String, deviceId: String) =
-            StorageStatsDto(0L, 1000L, 1000L, 0, 0)
+        override suspend fun listStorages(serverUrl: String, deviceId: String) =
+            StorageListResponse(
+                listOf(StorageDto("s1", "기본", 0L, 1000L, 1000L, 0, 0, limitBytes = 1000L)),
+                ServerCapacityDto(1000L, 1000L, 0L, 0L),
+            )
 
-        override suspend fun listBundles(serverUrl: String, deviceId: String, limit: Int, offset: Int) =
+        override suspend fun createStorage(serverUrl: String, deviceId: String, name: String, maxBytes: Long): CreateStorageResponse = error("unused")
+        override suspend fun updateStorage(serverUrl: String, deviceId: String, storageId: String, name: String?, maxBytes: Long?, confirmEviction: Boolean): UpdateStorageResponse = error("unused")
+        override suspend fun deleteStorage(serverUrl: String, deviceId: String, storageId: String) = error("unused")
+        override suspend fun getEvictions(serverUrl: String, deviceId: String, storageId: String, addBytes: Long, bundleId: String?): EvictionDto = error("unused")
+        override suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String) = Unit
+
+        override suspend fun listBundles(serverUrl: String, deviceId: String, storageId: String?, limit: Int, offset: Int) =
             BundleListResponse(emptyList(), 0, limit, offset)
 
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto =
@@ -498,6 +512,7 @@ class AppUpdateViewModelTest {
         override suspend fun uploadBundle(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             title: String?,
             memo: String?,
             files: List<UploadFileDraft>,
@@ -509,6 +524,7 @@ class AppUpdateViewModelTest {
         override suspend fun updateBundle(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             bundleId: String,
             title: String,
             memo: String,
@@ -529,6 +545,7 @@ class AppUpdateViewModelTest {
         override suspend fun batchDeleteBundles(
             serverUrl: String,
             deviceId: String,
+            storageId: String?,
             bundleIds: List<String>,
         ): BatchDeleteBundlesResponse = error("unused")
 

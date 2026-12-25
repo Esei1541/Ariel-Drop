@@ -41,6 +41,9 @@ object ArielColors {
     val FieldSurface = Color(0xFFFFFEFA)
     val NoteSurface = Color(0xFFFFFAF0)
     val ShadowGold = Color(0xFF966C24)
+
+    /** Behind sheets and alerts. */
+    val Scrim = Color(24, 18, 22).copy(alpha = 0.42f)
 }
 
 object ArielBrushes {

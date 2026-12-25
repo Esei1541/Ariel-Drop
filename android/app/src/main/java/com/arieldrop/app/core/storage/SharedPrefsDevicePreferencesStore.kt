@@ -184,6 +184,16 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
             .apply()
     }
 
+    override fun getSelectedStorageId(serverUrl: String): String? {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return null
+        return prefs.getString(keyPrefix(serverUrl) + FIELD_SELECTED_STORAGE, null)?.takeIf { it.isNotBlank() }
+    }
+
+    override fun setSelectedStorageId(serverUrl: String, storageId: String) {
+        if (normalizeServerUrl(serverUrl).isEmpty()) return
+        prefs.edit().putString(keyPrefix(serverUrl) + FIELD_SELECTED_STORAGE, storageId).apply()
+    }
+
     override fun getStreamQuality(network: VideoNetworkType): StreamQualityPreference =
         StreamQualityPreference.fromId(prefs.getString(streamQualityKey(network), null)) ?: network.defaultQuality
 
@@ -217,6 +227,7 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
         const val FIELD_STATUS = "status"
         const val FIELD_SYNCED_FCM_TOKEN = "syncedFcmToken"
         const val FIELD_SYNCED_DIRECT_RECEIVE = "syncedDirectReceive"
+        const val FIELD_SELECTED_STORAGE = "selectedStorage"
         const val PENDING_ACK_PREFIX = "direct_pending_ack."
         const val PENDING_ACK_SENDER_PREFIX = "direct_pending_ack_sender."
         const val KEY_PENDING_UPDATE_CODE = "pending_update_version_code"

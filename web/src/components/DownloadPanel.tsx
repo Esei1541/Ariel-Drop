@@ -27,6 +27,7 @@ import { LightboxModal } from './LightboxModal';
 import { ListCenter } from './ListCenter';
 import { PanelFrame } from './PanelFrame';
 import type { DownloadPanelProps } from './panelTypes';
+import { StorageTitle } from './StoragePicker';
 
 const SAVE_ALL_INTERVAL_MS = 200;
 
@@ -358,6 +359,9 @@ function BundleCard({
 const NOTHING_SELECTED: ReadonlyMap<string, boolean> = new Map();
 
 export function DownloadPanel({
+  storages = [],
+  storage = null,
+  onPickStorage,
   bundles,
   totalBundles,
   totalBundleCount = totalBundles,
@@ -466,7 +470,7 @@ export function DownloadPanel({
     setDeleteError(null);
     const ids = [...selectedMap.keys()];
     try {
-      const res = await batchDeleteBundles(ids);
+      const res = await batchDeleteBundles(ids, storage?.id);
       // Picks the server did not know were already gone, so they leave the list as well.
       onBundlesDeleted(ids, res.storage);
       if (!mountedRef.current) return;
@@ -606,7 +610,7 @@ export function DownloadPanel({
     <PanelFrame
       testId="download-panel"
       title="다운로드"
-      badge={totalBundleCount}
+      beside={<StorageTitle storages={storages} storage={storage} onPick={onPickStorage} />}
       onBackHome={onBackHome}
       onRefresh={() => void onRefresh()}
       refreshing={loading}

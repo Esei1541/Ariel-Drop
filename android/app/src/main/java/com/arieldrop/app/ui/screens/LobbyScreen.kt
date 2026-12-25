@@ -127,6 +127,7 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
         )
         LobbyStorageBar(
             state = state,
+            onIntent = onIntent,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth(),
@@ -239,6 +240,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
             )
             LobbyStorageBar(
                 state = state,
+                onIntent = onIntent,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 4.dp, end = side)
@@ -258,7 +260,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.End,
             ) {
-                LobbyTilePair(state.bundleTotal, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
+                LobbyTilePair(state.unseenBundleCount, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
                     LobbyWideTile(
                         title = if (download) "다운로드" else "업로드",
                         caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -312,6 +314,7 @@ private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Uni
         )
         LobbyStorageBar(
             state = state,
+            onIntent = onIntent,
             modifier = Modifier
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth(),
@@ -411,11 +414,18 @@ private fun BoxScope.LobbyCharacter(
 }
 
 @Composable
-private fun LobbyStorageBar(state: ArielUiState, modifier: Modifier = Modifier) {
+private fun LobbyStorageBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit, modifier: Modifier = Modifier) {
     StorageBar(
         storage = state.storage,
         isLoading = state.isLoadingData ||
             (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
+        name = state.storage?.name?.takeIf { state.hasSeveralStorages },
+        isPickerOpen = state.storagePickerOpen,
+        onClick = if (state.canPickStorage) {
+            { onIntent(ArielIntent.OpenStoragePicker) }
+        } else {
+            null
+        },
         modifier = modifier,
     )
 }
@@ -427,7 +437,7 @@ private fun LobbyTiles(
     modifier: Modifier = Modifier,
     spacing: Dp = 12.dp,
 ) {
-    LobbyTilePair(state.bundleTotal, spacing, modifier) { download, tileModifier ->
+    LobbyTilePair(state.unseenBundleCount, spacing, modifier) { download, tileModifier ->
         LobbyMenuTile(
             title = if (download) "다운로드" else "업로드",
             caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -440,10 +450,10 @@ private fun LobbyTiles(
     }
 }
 
-/** Upload and download tiles of equal width, with the bundle count on the download tile. */
+/** Upload and download tiles of equal width, with the number of unseen bundles on the download tile. */
 @Composable
 private fun LobbyTilePair(
-    bundleTotal: Int,
+    unseenCount: Int,
     spacing: Dp,
     modifier: Modifier = Modifier,
     tile: @Composable (download: Boolean, modifier: Modifier) -> Unit,
@@ -460,12 +470,15 @@ private fun LobbyTilePair(
         // The badge is a sibling of the clipped tile so its overhang is not cut off.
         Box(modifier = Modifier.weight(1f)) {
             tile(true, Modifier.fillMaxWidth().testTag("download_tile"))
-            FloatingCountBadge(
-                count = bundleTotal,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 6.dp, y = (-8).dp),
-            )
+            if (unseenCount > 0) {
+                FloatingCountBadge(
+                    count = unseenCount,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-8).dp)
+                        .semantics { contentDescription = "미확인 다운로드 ${unseenCount}건" },
+                )
+            }
         }
     }
 }

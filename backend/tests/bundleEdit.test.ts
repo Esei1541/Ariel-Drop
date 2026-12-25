@@ -427,7 +427,7 @@ describe('Bundle edit (PATCH /api/v1/bundles/:id)', () => {
     const png = await createTestPngBuffer();
     const { bundle } = await upload(ctx, [file('a.png', png, 'image/png'), file('b.txt', 'b')]);
     const disk = await snapshotDisk(ctx);
-    const update = vi.spyOn(ctx.server.db, 'updateBundleAndEvictFifo').mockImplementation(() => {
+    const update = vi.spyOn(ctx.server.storages.first().bundles, 'updateBundleAndEvictFifo').mockImplementation(() => {
       throw new Error('database failure');
     });
 

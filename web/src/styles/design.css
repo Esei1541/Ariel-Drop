@@ -3937,7 +3937,7 @@
   justify-content: center;
   pointer-events: none;
 }
-.video-play-badge svg { fill: currentColor; transform: translateX(1px); }
+.video-play-badge svg { fill: currentColor; }
 .file-block.marked-delete .video-play-badge { z-index: auto; }
 .video-duration-pill {
   position: absolute;
@@ -3953,8 +3953,8 @@
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
-.screen-pc .video-play-badge { width: calc(54px * var(--pc-scale)); height: calc(54px * var(--pc-scale)); }
-.screen-pc .video-play-badge svg { width: calc(24px * var(--pc-scale)); height: calc(24px * var(--pc-scale)); }
+.screen-pc .video-play-badge { width: round(calc(54px * var(--pc-scale)), 2px); height: round(calc(54px * var(--pc-scale)), 2px); }
+.screen-pc .video-play-badge svg { width: round(calc(24px * var(--pc-scale)), 2px); height: round(calc(24px * var(--pc-scale)), 2px); }
 .screen-pc .video-duration-pill {
   top: calc(10px * var(--pc-scale));
   right: calc(10px * var(--pc-scale));
@@ -3967,13 +3967,170 @@
 .quality-tabs .filter-tab { padding: 0; }
 .desk-panel-body .quality-tabs { gap: calc(8px * var(--pc-scale)); margin-top: calc(10px * var(--pc-scale)); }
 
+/* 모바일 로비 오른쪽 아래의 원형 버튼 */
+.lobby-side-actions {
+  position: absolute;
+  right: 14px;
+  bottom: 34px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+.side-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  transition: transform 0.15s ease;
+}
+.side-action-btn:hover { transform: translateY(-2px); }
+.side-action-btn:active { transform: scale(0.95); }
+.side-action-circle {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  line-height: 0;
+  border-radius: 50%;
+  background: linear-gradient(180deg, rgba(46, 35, 43, 0.56) 0%, rgba(28, 20, 26, 0.68) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 243, 214, 0.48);
+  box-shadow: 0 6px 16px rgba(46, 35, 43, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fffaf0;
+}
+.side-action-icon-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  line-height: 0;
+}
+/* 44px 원의 중앙에 반 픽셀 없이 놓이도록 칸은 20px로 두고, 톱니는 19px 크기로 그린다 */
+.side-action-icon-wrap svg { transform: scale(0.95); }
+.side-action-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #3a2d36;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+  text-shadow: 0 1px 4px rgba(255, 254, 250, 0.96), 0 0 8px rgba(255, 254, 250, 0.9);
+}
+
+/* 다중 스토리지: 용량 카드의 별명과 화살표, 선택 목록, 설정 카드, 경고창. PC 크기는 --ss로 맞춘다 */
+.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel { --ss: 1; }
+.screen-pc :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel) { --ss: var(--pc-scale); }
+button.storage-switch { display: block; width: 100%; font-family: var(--font-sans); text-align: left; cursor: pointer; transition: border-color 0.15s ease; }
+button.storage-switch:hover { border-color: rgba(197, 143, 46, 0.72); }
+.storage-switch .storage-row { gap: calc(10px * var(--ss)); }
+.storage-switch .storage-value { white-space: nowrap; }
+.storage-name { display: inline-flex; align-items: center; gap: calc(6px * var(--ss)); min-width: 0; color: var(--ink); }
+.storage-name-text { font-size: calc(13px * var(--ss)); font-weight: 700; line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 글자 상자의 위아래 여백은 크기마다 다르게 붙는다. 대문자 높이와 기준선만 남기고 잘라 화살표와 보이는 가운데를 맞춘다.
+   안쪽 여백은 상자 밖으로 나온 한글이 잘리지 않게 하고, 같은 크기의 음수 바깥 여백으로 되돌린다 */
+:is(.storage-switch, .storage-mini) .storage-name-text { text-box: trim-both cap alphabetic; padding-block: 0.35em; margin-block: -0.35em; }
+/* 별명은 STORAGE 표시와 색과 굵기가 같고, 카드 높이도 스토리지가 1개일 때와 같다 */
+.storage-switch .storage-name { gap: calc(3px * var(--ss)); color: var(--gold-deep); }
+.storage-switch .storage-name-text { font-size: round(calc(12px * var(--ss)), 1px); font-weight: 800; }
+.storage-switch .storage-name { height: 0; }
+.storage-switch .storage-chevron { width: round(calc(14px * var(--ss)), 2px); height: round(calc(14px * var(--ss)), 2px); }
+/* 1.08배 화면에서는 화살표가 픽셀에 맞춰 그려지며 조금 올라가 그만큼 내린다 */
+@media (min-width: 1750px) and (max-width: 2199px) {
+  .screen-pc .storage-switch .storage-chevron { translate: 0 0.3px; }
+}
+.storage-chevron { position: relative; width: calc(14px * var(--ss)); height: calc(14px * var(--ss)); color: var(--gold-deep); display: inline-flex; flex-shrink: 0; transition: transform 0.15s ease; }
+.storage-chevron svg { width: 100%; height: 100%; }
+[aria-expanded="true"] > .storage-row .storage-chevron, [aria-expanded="true"] > .storage-chevron { transform: rotate(180deg); }
+/* 업로드와 다운로드 제목 오른쪽의 스토리지 이름 */
+.storage-title { position: relative; z-index: 40; display: inline-flex; align-items: center; min-width: 0; }
+.storage-mini { display: inline-flex; align-items: center; gap: calc(3px * var(--ss)); min-width: 0; padding: calc(3px * var(--ss)) calc(4px * var(--ss)); border: none; border-radius: calc(8px * var(--ss)); background: transparent; font-family: var(--font-sans); color: var(--gold-deep); }
+button.storage-mini { cursor: pointer; }
+button.storage-mini:hover { background: rgba(206, 162, 78, 0.12); }
+.storage-title .storage-options.menu { right: auto; width: calc(330px * var(--ss)); }
+.pc-storage-wrap { position: relative; }
+.pc-header:has(.storage-options) { position: relative; z-index: 60; }
+.pc-storage-wrap .pc-storage-box { width: calc(330px * var(--pc-scale)); }
+.pc-storage-box .storage-row { margin-bottom: 6px; }
+
+.storage-options { display: flex; flex-direction: column; gap: calc(4px * var(--ss)); overflow-y: auto; scrollbar-width: none; }
+.storage-options::-webkit-scrollbar { display: none; }
+.sheet-panel .storage-options { max-height: 420px; }
+.storage-options.menu { position: absolute; top: calc(100% + 8px * var(--ss)); right: 0; left: 0; z-index: 30; max-height: calc(330px * var(--ss)); padding: calc(6px * var(--ss)); border-radius: calc(16px * var(--ss)); background: rgba(255, 254, 250, 0.98); border: 1px solid rgba(206, 162, 78, 0.44); box-shadow: 0 14px 32px rgba(150, 108, 36, 0.18); }
+.storage-option { width: 100%; padding: calc(11px * var(--ss)) calc(12px * var(--ss)); border: 1.1px solid transparent; border-radius: calc(12px * var(--ss)); background: transparent; font-family: var(--font-sans); color: var(--ink); text-align: left; display: flex; align-items: center; gap: calc(12px * var(--ss)); cursor: pointer; flex-shrink: 0; }
+.storage-option:hover { background: rgba(206, 162, 78, 0.1); }
+.storage-option.active { background: #fffaf0; border-color: rgba(206, 162, 78, 0.46); }
+.storage-option-main { flex: 1; min-width: 0; }
+.storage-option .storage-row, .storage-item .storage-row { margin-bottom: calc(7px * var(--ss)); gap: calc(10px * var(--ss)); }
+.storage-option .storage-value, .storage-item .storage-value { font-size: calc(12px * var(--ss)); white-space: nowrap; }
+.storage-option .storage-name-text, .storage-item .storage-name-text { font-size: calc(14.5px * var(--ss)); }
+.storage-option .gauge-track, .storage-item .gauge-track { height: calc(5px * var(--ss)); }
+.storage-option-check { width: calc(18px * var(--ss)); height: calc(18px * var(--ss)); color: var(--gold-deep); flex-shrink: 0; }
+.storage-option-check svg { width: 100%; height: 100%; }
+
+.web-quality-title { font-size: 15.5px; font-weight: 700; color: var(--ink); margin-bottom: 9px; }
+.web-quality-divider { height: 1px; background: rgba(206, 162, 78, 0.22); margin: 14px 0; }
+.screen-pc .web-quality-title { font-size: calc(15.5px * var(--pc-scale)); margin-bottom: 0; }
+.screen-pc .web-quality-divider { margin: calc(14px * var(--pc-scale)) 0; }
+.storage-set-title { font-size: calc(15.5px * var(--ss)); font-weight: 700; color: var(--ink); line-height: 1.35; }
+.storage-server { margin-top: calc(13px * var(--ss)); }
+.storage-server .storage-row { margin-bottom: calc(8px * var(--ss)); font-size: calc(12.5px * var(--ss)); color: var(--ink-sub); }
+.storage-server .storage-row strong { font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.storage-server .storage-row.after { margin: calc(8px * var(--ss)) 0 0; }
+/* 진한 부분은 쓰는 양, 옅은 부분은 스토리지에 배정했지만 아직 비어 있는 양, 나머지는 배정 가능 */
+.storage-server .gauge-track { position: relative; height: calc(8px * var(--ss)); }
+.storage-server .gauge-track > div { position: absolute; inset: 0 auto 0 0; }
+.storage-reserved { border-radius: 999px; background: rgba(206, 162, 78, 0.38); }
+.storage-list { margin-top: calc(14px * var(--ss)); border-top: 1px solid rgba(206, 162, 78, 0.22); }
+.storage-item { display: flex; align-items: center; gap: calc(8px * var(--ss)); padding: calc(13px * var(--ss)) 0; border-bottom: 1px solid rgba(206, 162, 78, 0.22); }
+.storage-item-actions { display: flex; flex-shrink: 0; margin-right: calc(-6px * var(--ss)); }
+.storage-item-actions .icon-btn-frameless { width: calc(34px * var(--ss)); height: calc(34px * var(--ss)); }
+.storage-item-actions .icon-btn-frameless.remove { color: var(--rose); }
+.storage-item-actions svg { width: calc(16px * var(--ss)); height: calc(16px * var(--ss)); }
+.storage-set .storage-add { width: 100%; margin-top: calc(14px * var(--ss)); }
+.storage-form { padding: calc(14px * var(--ss)) 0; border-bottom: 1px solid rgba(206, 162, 78, 0.22); }
+.storage-list:last-child .storage-form:last-child { padding-bottom: 0; border-bottom: none; }
+.storage-form-fields { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: calc(10px * var(--ss)); }
+.storage-form .field-counter { font-size: calc(11.5px * var(--ss)); }
+.storage-form .field-counter.over { color: var(--rose); font-weight: 700; }
+.storage-form .ariel-input.over { border-color: var(--rose); }
+.storage-gb { position: relative; }
+.storage-gb .ariel-input { padding-right: calc(40px * var(--ss)); font-variant-numeric: tabular-nums; }
+.storage-gb span { position: absolute; right: calc(13px * var(--ss)); top: 50%; transform: translateY(-50%); font-size: calc(13px * var(--ss)); font-weight: 700; color: var(--ink-sub); pointer-events: none; }
+.storage-form .notice-banner { margin-top: calc(10px * var(--ss)); }
+.storage-form-btns { display: flex; gap: calc(8px * var(--ss)); margin-top: calc(12px * var(--ss)); }
+.storage-form-btns .ariel-btn { flex: 1; }
+
+.alert-backdrop { position: absolute; inset: 0; z-index: 90; padding: 24px; background: rgba(24, 18, 22, 0.42); display: flex; align-items: center; justify-content: center; }
+.alert-panel { width: calc(328px * var(--ss)); max-width: 100%; padding: calc(24px * var(--ss)) calc(20px * var(--ss)) calc(18px * var(--ss)); border-radius: calc(22px * var(--ss)); background: #fffefa; border: 1.2px solid rgba(206, 162, 78, 0.46); box-shadow: 0 24px 60px rgba(46, 35, 43, 0.28); text-align: center; }
+.screen-pc .alert-panel { width: calc(380px * var(--ss)); }
+.alert-icon { width: calc(46px * var(--ss)); height: calc(46px * var(--ss)); margin: 0 auto calc(12px * var(--ss)); border-radius: 50%; background: rgba(200, 62, 93, 0.12); color: var(--rose); display: flex; align-items: center; justify-content: center; }
+.alert-icon svg { width: calc(24px * var(--ss)); height: calc(24px * var(--ss)); }
+.alert-title { font-size: calc(17px * var(--ss)); font-weight: 800; color: var(--ink); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+.alert-text { margin-top: calc(6px * var(--ss)); font-size: calc(13.5px * var(--ss)); line-height: 1.5; color: var(--ink-sub); word-break: keep-all; font-variant-numeric: tabular-nums; }
+.alert-panel .delete-bookmark-note { margin-top: calc(6px * var(--ss)); line-height: 1.4; }
+.alert-btns { display: flex; gap: calc(10px * var(--ss)); margin-top: calc(18px * var(--ss)); }
+.alert-btns .ariel-btn { flex: 1; height: calc(44px * var(--ss)); padding: 0 calc(10px * var(--ss)); font-size: calc(14px * var(--ss)); }
+
 /* 동영상 플레이어: 라이트박스 안(.video-inline-stage)과 전체화면(.vid-player)이 같은 부품을 쓰고 크기는 --vs로 맞춘다 */
 .video-inline-stage, .vid-player { --vs: calc(1.2 * var(--pc-scale)); color: #fffdf8; font-family: var(--font-sans); user-select: none; -webkit-user-select: none; }
 .video-inline-stage.mobile { --vs: 1; }
 .vid-player.mobile { --vs: 1.18; }
 
 .lightbox-img-wrap:has(.video-inline-stage) { container-type: size; align-self: stretch; height: auto; }
-.video-inline-stage { position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; }
+/* 16:9 틀의 크기를 짝수로 맞춘다. 소수로 떨어지면 아래쪽에 붙은 조작 버튼의 아이콘이 반 픽셀 밀려 그려진다 */
+.video-inline-stage { --stage: min(100cqw, calc(100cqh * 16 / 9)); position: relative; width: round(down, var(--stage), 2px); height: round(down, calc(var(--stage) * 9 / 16), 2px); }
 /* 라이트박스 안에서 그대로 화면 전체로 커진다. 브라우저 전체화면이 안 되는 곳에서도 화면을 다 덮는다 */
 .vid-player { position: fixed; inset: 0; z-index: 200; overflow: hidden; background: #100b0f; }
 .vid-full { position: absolute; inset: 0; }
@@ -3989,9 +4146,9 @@
 .vid-failed { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: calc(13px * var(--vs)); font-weight: 700; }
 
 .vid-btn {
-  height: calc(32px * var(--vs));
-  min-width: calc(32px * var(--vs));
-  padding: 0 calc(7px * var(--vs));
+  height: round(calc(32px * var(--vs)), 2px);
+  min-width: round(calc(32px * var(--vs)), 2px);
+  padding: 0 round(calc(7px * var(--vs)), 1px);
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -4009,8 +4166,9 @@
   cursor: pointer;
 }
 .vid-btn:hover { background: rgba(255, 253, 248, 0.14); }
-.vid-btn svg { width: calc(18px * var(--vs)); height: calc(18px * var(--vs)); }
-.vid-btn.solid svg { width: calc(16px * var(--vs)); height: calc(16px * var(--vs)); fill: currentColor; }
+/* 버튼과 아이콘 크기가 소수이거나 홀짝이 다르면 아이콘이 반 픽셀 밀려 그려지므로 둘 다 짝수로 맞춘다 */
+.vid-btn svg { width: round(calc(18px * var(--vs)), 2px); height: round(calc(18px * var(--vs)), 2px); }
+.vid-btn.solid svg { width: round(calc(16px * var(--vs)), 2px); height: round(calc(16px * var(--vs)), 2px); fill: currentColor; }
 .vid-player.port .vid-rotate svg { transform: rotate(90deg); }
 .vid-row { display: flex; align-items: center; justify-content: space-between; gap: calc(8px * var(--vs)); }
 .vid-group { display: flex; align-items: center; gap: calc(2px * var(--vs)); min-width: 0; }
@@ -4024,10 +4182,10 @@
 .vid-rail .vid-fill { background: linear-gradient(90deg, #eed082 0%, #cea24e 100%); }
 .vid-thumb { position: absolute; top: 50%; width: calc(13px * var(--vs)); height: calc(13px * var(--vs)); border-radius: 50%; border: calc(2px * var(--vs)) solid var(--gold-soft); background: #fffdf8; transform: translate(-50%, -50%); }
 
-.vid-big { width: calc(70px * var(--vs)); height: calc(70px * var(--vs)); padding: 0; border-radius: 50%; border: calc(1.5px * var(--vs)) solid var(--gold-soft); background: rgba(16, 11, 15, 0.6); color: #fffdf8; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
-.vid-big svg { width: calc(28px * var(--vs)); height: calc(28px * var(--vs)); fill: currentColor; }
-.video-inline-stage .vid-big { position: absolute; z-index: 1; left: 50%; top: 46%; width: calc(46px * var(--vs)); height: calc(46px * var(--vs)); transform: translate(-50%, -50%); }
-.video-inline-stage .vid-big svg { width: calc(20px * var(--vs)); height: calc(20px * var(--vs)); }
+.vid-big { width: round(calc(70px * var(--vs)), 2px); height: round(calc(70px * var(--vs)), 2px); padding: 0; border-radius: 50%; border: calc(1.5px * var(--vs)) solid var(--gold-soft); background: rgba(16, 11, 15, 0.6); color: #fffdf8; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
+.vid-big svg { width: round(calc(28px * var(--vs)), 2px); height: round(calc(28px * var(--vs)), 2px); fill: currentColor; }
+.video-inline-stage .vid-big { position: absolute; z-index: 1; left: 50%; top: 46%; width: round(calc(46px * var(--vs)), 2px); height: round(calc(46px * var(--vs)), 2px); transform: translate(-50%, -50%); }
+.video-inline-stage .vid-big svg { width: round(calc(20px * var(--vs)), 2px); height: round(calc(20px * var(--vs)), 2px); }
 .video-inline-stage.menu-on .vid-big { display: none; }
 .vid-controls { position: absolute; left: 0; right: 0; bottom: 0; padding: calc(20px * var(--vs)) calc(10px * var(--vs)) calc(3px * var(--vs)); border-radius: 0 0 calc(12px * var(--vs)) calc(12px * var(--vs)); background: linear-gradient(0deg, rgba(16, 11, 15, 0.9) 0%, rgba(16, 11, 15, 0) 100%); }
 

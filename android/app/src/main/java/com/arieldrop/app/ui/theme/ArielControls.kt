@@ -171,13 +171,19 @@ fun ArielTextField(
     enabled: Boolean = true,
     singleLine: Boolean = true,
     height: Dp = 44.dp,
+    isError: Boolean = false,
+    suffix: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(12.dp)
-    val borderColor = if (focused) ArielColors.GoldRoyal else ArielColors.GoldLine.copy(alpha = 0.38f)
+    val borderColor = when {
+        isError -> ArielColors.Rose
+        focused -> ArielColors.GoldRoyal
+        else -> ArielColors.GoldLine.copy(alpha = 0.38f)
+    }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -188,7 +194,7 @@ fun ArielTextField(
         keyboardActions = keyboardActions,
         interactionSource = interaction,
         cursorBrush = SolidColor(ArielColors.GoldDeep),
-        textStyle = cssTextStyle(13.5f),
+        textStyle = cssTextStyle(13.5f, tabular = suffix != null),
         modifier = modifier.fillMaxWidth(),
         decorationBox = { field ->
             Box(
@@ -198,7 +204,12 @@ fun ArielTextField(
                     .clip(shape)
                     .background(ArielColors.FieldSurface)
                     .border(1.dp, borderColor, shape)
-                    .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 11.dp),
+                    .padding(
+                        start = 14.dp,
+                        end = if (suffix == null) 14.dp else 13.dp,
+                        top = if (singleLine) 0.dp else 11.dp,
+                        bottom = if (singleLine) 0.dp else 11.dp,
+                    ),
                 contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
                 if (value.isEmpty()) {
@@ -210,7 +221,19 @@ fun ArielTextField(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                field()
+                if (suffix == null) {
+                    field()
+                } else {
+                    Box(Modifier.padding(end = 28.dp)) { field() }
+                    ArielText(
+                        text = suffix,
+                        size = 13f,
+                        weight = FontWeight.Bold,
+                        color = ArielColors.InkSub,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
+                }
             }
         },
     )
@@ -254,11 +277,11 @@ fun ArielToggle(
 
 /** Design `.gauge-track` with `.gauge-fill`. */
 @Composable
-fun ArielGauge(fraction: Float, modifier: Modifier = Modifier) {
+fun ArielGauge(fraction: Float, modifier: Modifier = Modifier, height: Dp = 6.dp) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(6.dp)
+            .height(height)
             .clip(PillShape)
             .background(ArielColors.GoldLine.copy(alpha = 0.2f)),
     ) {

@@ -171,7 +171,7 @@ fun InboxScreen(
         state = state,
         onIntent = onIntent,
         modifier = modifier,
-        titleBadge = pendingCount.takeIf { it > 0 }?.let { count ->
+        besideTitle = pendingCount.takeIf { it > 0 }?.let { count ->
             { FloatingCountBadge(count = count, tag = "inbox_count_badge", size = 24.dp, floating = false) }
         },
         headerAction = {

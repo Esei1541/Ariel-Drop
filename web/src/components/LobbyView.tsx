@@ -1,14 +1,18 @@
-import type { StorageStats } from '../types/api';
+import type { StorageDto } from '../types/api';
 import { isDesktop } from '../desktop/bridge';
 import { Filigree, TransferIcon } from './Decor';
-import { PrivatePill, StorageUsage } from './HeaderBar';
+import { PrivatePill } from './HeaderBar';
 import { Icon, type IconName } from './Icon';
 import type { ActiveView } from './panelTypes';
+import { StorageCard } from './StoragePicker';
 
 interface LobbyViewProps {
-  bundleCount: number;
+  /** Bundles of the storage that were not on the download screen yet. */
+  unseenCount: number;
   pendingCount: number;
-  storage: StorageStats | null;
+  storages: StorageDto[];
+  storage: StorageDto | null;
+  onPickStorage: (id: string) => void;
   /** Desktop app: pending direct transfers waiting in the inbox. */
   inboxPendingCount?: number;
   /** Desktop app: a new version can be installed. */
@@ -62,13 +66,27 @@ function PcRectButton({
   );
 }
 
+function UnseenBadge({ count, testId }: { count: number; testId: string }) {
+  return (
+    count > 0 && (
+      <span
+        className="badge-download badge-float pointer-events-none"
+        aria-label={`미확인 다운로드 ${count}건`}
+        data-testid={testId}
+      >
+        {count}
+      </span>
+    )
+  );
+}
+
 export function PcLobbyPanel({
-  bundleCount,
+  unseenCount,
   pendingCount,
   inboxPendingCount = 0,
   updateAvailable = false,
   onNavigate,
-}: Omit<LobbyViewProps, 'storage'>) {
+}: Omit<LobbyViewProps, 'storages' | 'storage' | 'onPickStorage'>) {
   return (
     <section className="contents" data-testid="pc-lobby-panel">
       <div className="pc-major-grid">
@@ -97,16 +115,11 @@ export function PcLobbyPanel({
             <span className="caption text-[#9e6d17]">DOWNLOAD</span>
             <span className="title">다운로드</span>
           </button>
-          <span
-            className="badge-download badge-float pointer-events-none"
-            data-testid="pc-download-badge"
-          >
-            {bundleCount}
-          </span>
+          <UnseenBadge count={unseenCount} testId="pc-download-badge" />
         </div>
       </div>
 
-      <div className={`pc-secondary-row${isDesktop ? ' pc-secondary-three' : ''}`}>
+      <div className="pc-secondary-row pc-secondary-three">
         <div className="pc-rect-btn-wrap">
           <PcRectButton
             testId="pc-nav-direct"
@@ -117,42 +130,24 @@ export function PcLobbyPanel({
           />
         </div>
         {isDesktop ? (
-          <>
-            <div className="pc-rect-btn-wrap">
-              <PcRectButton
-                testId="pc-nav-inbox"
-                icon="inbox"
-                caption="INBOX"
-                title="수신함"
-                onClick={() => onNavigate('inbox')}
-              />
-              {inboxPendingCount > 0 && (
-                <span
-                  className="badge-rose badge-float pc-rect-count pointer-events-none"
-                  aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
-                  data-testid="pc-inbox-badge"
-                >
-                  {inboxPendingCount}
-                </span>
-              )}
-            </div>
-            <div className="pc-rect-btn-wrap">
-              <PcRectButton
-                testId="pc-nav-settings"
-                icon="settings"
-                caption="SETTINGS"
-                title="설정"
-                onClick={() => onNavigate('settings')}
-              />
-              {updateAvailable && (
-                <span
-                  className="desk-update-dot"
-                  aria-label="새 업데이트 있음"
-                  data-testid="pc-update-dot"
-                />
-              )}
-            </div>
-          </>
+          <div className="pc-rect-btn-wrap">
+            <PcRectButton
+              testId="pc-nav-inbox"
+              icon="inbox"
+              caption="INBOX"
+              title="수신함"
+              onClick={() => onNavigate('inbox')}
+            />
+            {inboxPendingCount > 0 && (
+              <span
+                className="badge-rose badge-float pc-rect-count pointer-events-none"
+                aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
+                data-testid="pc-inbox-badge"
+              >
+                {inboxPendingCount}
+              </span>
+            )}
+          </div>
         ) : (
           <div className="pc-rect-btn-wrap">
             <PcRectButton
@@ -172,22 +167,46 @@ export function PcLobbyPanel({
             )}
           </div>
         )}
+        <div className="pc-rect-btn-wrap">
+          <PcRectButton
+            testId="pc-nav-settings"
+            icon="settings"
+            caption="SETTINGS"
+            title="설정"
+            onClick={() => onNavigate('settings')}
+          />
+          {updateAvailable && (
+            <span
+              className="desk-update-dot"
+              aria-label="새 업데이트 있음"
+              data-testid="pc-update-dot"
+            />
+          )}
+        </div>
       </div>
     </section>
   );
 }
 
 export function MobileLobbyTop({
-  bundleCount,
+  unseenCount,
+  storages,
   storage,
+  onPickStorage,
   onNavigate,
 }: Omit<LobbyViewProps, 'pendingCount'>) {
   return (
     <div className="contents" data-testid="mobile-lobby-top">
       <div className="relative z-10 flex items-center gap-[10px] px-4">
         <PrivatePill testId="mobile-private-badge" />
-        <div className="frosted-panel storage-bar min-w-0 flex-1" data-testid="mobile-storage-gauge">
-          <StorageUsage storage={storage} />
+        <div className="min-w-0 flex-1">
+          <StorageCard
+            className="frosted-panel storage-bar"
+            testId="mobile-storage-gauge"
+            storages={storages}
+            storage={storage}
+            onPick={onPickStorage}
+          />
         </div>
       </div>
       <div className="relative z-10 grid grid-cols-2 gap-3 px-4 pt-[14px]">
@@ -214,12 +233,7 @@ export function MobileLobbyTop({
             <span className="caption">DOWNLOAD</span>
             <span className="title">다운로드</span>
           </button>
-          <span
-            className="badge-download badge-float pointer-events-none"
-            data-testid="mobile-download-badge"
-          >
-            {bundleCount}
-          </span>
+          <UnseenBadge count={unseenCount} testId="mobile-download-badge" />
         </div>
       </div>
       <div className="mobile-secondary-row">

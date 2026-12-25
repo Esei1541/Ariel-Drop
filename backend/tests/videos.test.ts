@@ -331,7 +331,7 @@ describe('Video uploads and HLS', () => {
     const [file, keep] = bundle.files as [FileDto, FileDto];
     const thumbPath = path.join(ctx.dataDir, 'thumbs', bundle.id, `${file.id}.webp`);
     const cacheDir = path.join(ctx.dataDir, 'video-cache/bundles', bundle.id, file.id);
-    const raw = new DatabaseSync(ctx.config.sqlitePath);
+    const raw = new DatabaseSync(path.join(ctx.dataDir, 'storages', 'default.db'));
     raw
       .prepare('UPDATE files SET thumb_key=NULL, width=NULL, height=NULL, duration_sec=NULL WHERE id=?')
       .run(file.id);
@@ -340,12 +340,12 @@ describe('Video uploads and HLS', () => {
 
     const responses = await Promise.all([1, 2, 3].map(() => get(ctx, file.thumbnailUrl!)));
     expect(responses.map((res) => res.statusCode)).toEqual([200, 200, 200]);
-    expect(ctx.server.db.getFileById(file.id)).toMatchObject({
+    expect(ctx.server.storages.findFile(file.id)!.file).toMatchObject({
       thumbKey: `${bundle.id}/${file.id}.webp`,
       width: 640,
       height: 360,
     });
-    expect(ctx.server.db.getFileById(file.id)!.durationSec).toBeCloseTo(2, 0);
+    expect(ctx.server.storages.findFile(file.id)!.file.durationSec).toBeCloseTo(2, 0);
     expect(await fs.readdir(path.join(ctx.dataDir, 'staging'))).toEqual([]);
     expect((await get(ctx, segmentUrl(file, '360p', 0))).statusCode).toBe(200);
     expect(await exists(cacheDir)).toBe(true);

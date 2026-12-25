@@ -3,8 +3,9 @@ import { preloadCharacterAssets, type ArielExpression, type DialogueEntry } from
 import {
   fetchBundles,
   fetchDevices,
-  fetchStorageStats,
+  fetchStorages,
   fetchTags,
+  markStorageSeen,
 } from './api/client';
 import {
   DialogueEngine,
@@ -26,6 +27,7 @@ import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
 import { UploadPanel } from './components/UploadPanel';
 import { VideoSettingsContext } from './components/VideoControls';
+import { WebSettingsPanel } from './components/WebSettingsPanel';
 import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
@@ -35,7 +37,14 @@ import { SettingsPanel } from './desktop/SettingsPanel';
 import { useDesktopState } from './desktop/useDesktop';
 import { useDownloadLines } from './desktop/useDownloadLines';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
-import type { BundleDto, PublicDeviceDto, StorageStats, TagCountDto } from './types/api';
+import type {
+  BundleDto,
+  PublicDeviceDto,
+  StorageDto,
+  StorageListResponse,
+  StorageStats,
+  TagCountDto,
+} from './types/api';
 import {
   bundleQueryParams,
   EMPTY_BUNDLE_QUERY,
@@ -43,6 +52,8 @@ import {
   isSameBundleList,
   type BundleQuery,
 } from './utils/bundleQuery';
+import { withRo } from './utils/format';
+import { readSelectedStorage, saveSelectedStorage } from './utils/storages';
 
 const PAGE_LIMIT = 50;
 /** Pause in typing after which the search is sent. */
@@ -50,8 +61,12 @@ const SEARCH_DEBOUNCE_MS = 150;
 const STATUS_DIALOGUE_DURATION_MS = 4000;
 const LOBBY_AUTO_DIALOGUE_MS = 10000;
 
+const WEB_SETTINGS_LINE: DialogueEntry = {
+  expr: 'default',
+  text: '딱히 바쁜 건 없지만, 용건이 있으면 말해요.',
+};
+
 const DESKTOP_VIEWS: Record<string, ActiveView> = {
-  '/settings': 'settings',
   '/connection': 'connection',
   '/receive': 'receive',
   '/inbox': 'inbox',
@@ -66,6 +81,19 @@ function isDownloadOrEdit(view: ActiveView): boolean {
   return view === 'download' || view === 'edit';
 }
 
+/** Screens on which another storage can be picked until the lobby opens again. */
+function isStorageScreen(view: ActiveView): boolean {
+  return view === 'upload' || isDownloadOrEdit(view);
+}
+
+function isStorageHigh(storage: StorageStats | null): boolean {
+  return (
+    storage !== null &&
+    storage.maxBytes > 0 &&
+    storage.usedBytes / storage.maxBytes >= STORAGE_HIGH_RATIO
+  );
+}
+
 /** Screens with a tag field, which suggests the tags of the server. */
 function isTagForm(view: ActiveView): boolean {
   return view === 'upload' || view === 'edit';
@@ -77,6 +105,7 @@ function viewFromPathname(pathname: string): ActiveView {
   if (pathname === '/download') return 'download';
   if (pathname === '/devices') return 'devices';
   if (pathname === '/direct') return 'direct';
+  if (pathname === '/settings') return 'settings';
   return 'lobby';
 }
 
@@ -98,6 +127,7 @@ export function App() {
   desktopRef.current = desktopState;
   /** The desktop app can only ask for shared files once the server approved this computer. */
   const canLoad = !isDesktop || desktopState?.status === 'APPROVED';
+  const serverUrl = desktopState?.serverUrl;
   const [receiveId, setReceiveId] = useState<string | null>(null);
   /** Transfers the receive screen already showed. */
   const offeredRef = useRef<Set<string>>(new Set());
@@ -118,8 +148,25 @@ export function App() {
   const historyIndexRef = useRef(historyIndex());
   /** Skips the synthetic popstate emitted when UI cancel/save pops the edit history entry. */
   const skipNextPopStateRef = useRef(false);
-  const [storage, setStorage] = useState<StorageStats | null>(null);
-  const storageRef = useRef<StorageStats | null>(null);
+  const [storages, setStorages] = useState<StorageListResponse | null>(null);
+  const storagesRef = useRef(storages);
+  storagesRef.current = storages;
+  const [storagesFailed, setStoragesFailed] = useState(false);
+  /** Counts the requests for the storages, so that a slow one cannot bring old numbers back. */
+  const storagesGenerationRef = useRef(0);
+  /** Counts the storages marked as seen, and when each one was the last time. */
+  const seenCountRef = useRef(0);
+  const seenAtRef = useRef(new Map<string, number>());
+  /** Storage picked in the lobby, which this browser or computer remembers. */
+  const selectedStorageRef = useRef<string | null>(null);
+  /** Storage picked on the upload or download screen, until the lobby opens again. */
+  const viewStorageRef = useRef<string | null>(null);
+  /** The storage on the screen. */
+  const [storageId, setStorageId] = useState<string | null>(null);
+  const storageIdRef = useRef(storageId);
+  storageIdRef.current = storageId;
+  const storage = storages?.items.find(({ id }) => id === storageId) ?? null;
+  const storageRef = useRef<StorageDto | null>(null);
   storageRef.current = storage;
   const initialStorageHighCheckedRef = useRef(false);
   const [bundles, setBundles] = useState<BundleDto[]>([]);
@@ -270,34 +317,107 @@ export function App() {
     };
   }, [activeView, dialogueTimerEpoch]);
 
-  const applyStorage = useCallback((next: StorageStats) => {
-    storageRef.current = next;
-    setStorage(next);
-    setUnfilteredTotal(next.bundleCount);
+  const showStorages = useCallback((next: StorageListResponse) => {
+    storagesRef.current = next;
+    setStorages(next);
   }, []);
 
-  /** Returns whether the number of bundles differs from the one known before. */
+  /** Shows the picked storage, or the first one when that is gone. True when it is another one. */
+  const syncStorage = useCallback((): boolean => {
+    const items = storagesRef.current?.items ?? [];
+    const known = (id: string | null) => items.find((item) => item.id === id);
+    if (!known(viewStorageRef.current)) viewStorageRef.current = null;
+    if (items.length > 0 && !known(selectedStorageRef.current)) {
+      selectedStorageRef.current = items[0]!.id;
+      saveSelectedStorage(items[0]!.id, desktopRef.current?.serverUrl);
+    }
+    const shown = known(viewStorageRef.current ?? selectedStorageRef.current) ?? null;
+    const changed = (shown?.id ?? null) !== storageIdRef.current;
+    storageIdRef.current = shown?.id ?? null;
+    storageRef.current = shown;
+    setStorageId(storageIdRef.current);
+    if (shown) setUnfilteredTotal(shown.bundleCount);
+    return changed;
+  }, []);
+
+  /** Takes over the numbers a change came back with. */
+  const applyStorage = useCallback(
+    (next: StorageStats) => {
+      const current = storagesRef.current;
+      if (current === null) return;
+      showStorages({
+        ...current,
+        items: current.items.map((item) => (item.id === next.id ? { ...item, ...next } : item)),
+      });
+      syncStorage();
+    },
+    [showStorages, syncStorage],
+  );
+
+  const loadShownStorageRef = useRef<() => void>(() => {});
+
+  /**
+   * Returns whether the number of bundles differs from the one known before. Loads the bundles by
+   * itself when another storage has to be shown.
+   */
   const refreshStorage = useCallback(
     async (options: { allowStorageHighLine?: boolean } = {}): Promise<boolean> => {
       if (isDesktop && desktopRef.current?.status !== 'APPROVED') return false;
+      storagesGenerationRef.current += 1;
+      const generation = storagesGenerationRef.current;
+      const seenBefore = seenCountRef.current;
       try {
-        const next = await fetchStorageStats();
-        const countChanged = storageRef.current?.bundleCount !== next.bundleCount;
-        applyStorage(next);
+        const answer = await fetchStorages();
+        if (generation !== storagesGenerationRef.current) return false;
+        // The server may have counted before it heard what was seen meanwhile.
+        const next = {
+          ...answer,
+          items: answer.items.map((item) =>
+            (seenAtRef.current.get(item.id) ?? 0) > seenBefore ? { ...item, unseenCount: 0 } : item,
+          ),
+        };
+        const previousCount = storageRef.current?.bundleCount;
+        showStorages(next);
+        setStoragesFailed(false);
+        const storageChanged = syncStorage();
+        if (storageChanged) loadShownStorageRef.current();
         if (options.allowStorageHighLine && !initialStorageHighCheckedRef.current) {
           initialStorageHighCheckedRef.current = true;
-          const isHigh = next.maxBytes > 0 && next.usedBytes / next.maxBytes >= STORAGE_HIGH_RATIO;
-          if (isHigh && (activeViewRef.current === 'lobby' || activeViewRef.current === 'upload')) {
+          if (
+            isStorageHigh(storageRef.current) &&
+            (activeViewRef.current === 'lobby' || activeViewRef.current === 'upload')
+          ) {
             triggerDialogue('storageHigh');
           }
         }
-        return countChanged;
+        return !storageChanged && storageRef.current?.bundleCount !== previousCount;
       } catch {
         // Keep previous stats if transient poll fails.
+        if (generation === storagesGenerationRef.current) setStoragesFailed(true);
         return false;
       }
     },
-    [applyStorage, triggerDialogue],
+    [showStorages, syncStorage, triggerDialogue],
+  );
+
+  /** The download screen has shown the bundles, so the lobby does not count them any more. */
+  const markSeen = useCallback(
+    async (id: string) => {
+      try {
+        const { unseenCount } = await markStorageSeen(id);
+        seenCountRef.current += 1;
+        seenAtRef.current.set(id, seenCountRef.current);
+        const current = storagesRef.current;
+        if (current === null) return;
+        showStorages({
+          ...current,
+          items: current.items.map((item) => (item.id === id ? { ...item, unseenCount } : item)),
+        });
+      } catch {
+        // The badge stays until the screen opens again.
+      }
+    },
+    [showStorages],
   );
 
   const clearSearchTimer = useCallback(() => {
@@ -320,6 +440,7 @@ export function App() {
     bundlesGenerationRef.current += 1;
     const generation = bundlesGenerationRef.current;
     const query = bundleQueryRef.current;
+    const shownStorageId = storageIdRef.current ?? undefined;
     if (!quiet) setBundlesLoading(true);
     setBundlesLoadingMore(false);
     setBundlesError(null);
@@ -328,7 +449,12 @@ export function App() {
       const seen = new Set<string>();
       let total = 0;
       for (let offset = 0; ; offset += PAGE_LIMIT) {
-        const res = await fetchBundles({ limit: PAGE_LIMIT, offset, ...bundleQueryParams(query) });
+        const res = await fetchBundles({
+          storageId: shownStorageId,
+          limit: PAGE_LIMIT,
+          offset,
+          ...bundleQueryParams(query),
+        });
         if (generation !== bundlesGenerationRef.current) return;
         total = res.total;
         for (const item of res.items) {
@@ -344,13 +470,16 @@ export function App() {
       setTotalBundles(total);
       setLoadedQuery(query);
       if (!isFilteredQuery(query)) setUnfilteredTotal(total);
+      if (activeViewRef.current === 'download' && shownStorageId !== undefined) {
+        void markSeen(shownStorageId);
+      }
     } catch (err) {
       if (generation !== bundlesGenerationRef.current) return;
       setBundlesError(err instanceof Error ? err.message : '목록을 불러오지 못했습니다.');
     } finally {
       if (generation === bundlesGenerationRef.current) setBundlesLoading(false);
     }
-  }, [clearSearchTimer]);
+  }, [clearSearchTimer, markSeen]);
 
   const refreshBundles = useCallback(() => loadBundlePages(PAGE_LIMIT), [loadBundlePages]);
 
@@ -366,7 +495,10 @@ export function App() {
     tagsGenerationRef.current += 1;
     const generation = tagsGenerationRef.current;
     try {
-      const res = await fetchTags({ bookmarked: bundleQueryRef.current.bookmarkOnly });
+      const res = await fetchTags({
+        storageId: storageIdRef.current ?? undefined,
+        bookmarked: bundleQueryRef.current.bookmarkOnly,
+      });
       if (generation === tagsGenerationRef.current) setTagCounts(res.tags);
     } catch {
       // The suggestions are a help only. The bundles on the screen name their own tags.
@@ -379,7 +511,10 @@ export function App() {
     allTagsGenerationRef.current += 1;
     const generation = allTagsGenerationRef.current;
     try {
-      const res = await fetchTags({ bookmarked: false });
+      const res = await fetchTags({
+        storageId: storageIdRef.current ?? undefined,
+        bookmarked: false,
+      });
       if (generation === allTagsGenerationRef.current) setAllTagCounts(res.tags);
     } catch {
       // The suggestions are a help only. The ones known before stay.
@@ -428,6 +563,7 @@ export function App() {
     try {
       // The next page belongs to the list on the screen, not to a search still being typed.
       const res = await fetchBundles({
+        storageId: storageIdRef.current ?? undefined,
         limit: PAGE_LIMIT,
         offset: bundles.length,
         ...bundleQueryParams(loadedQueryRef.current),
@@ -446,6 +582,43 @@ export function App() {
       if (generation === bundlesGenerationRef.current) setBundlesLoadingMore(false);
     }
   }, [bundles.length, bundlesLoadingMore]);
+
+  /** Loads what the open screen shows of a storage that was not shown before. */
+  const loadShownStorage = useCallback(() => {
+    setTagCounts(null);
+    setAllTagCounts([]);
+    setBundles([]);
+    setTotalBundles(0);
+    void refreshBundles();
+    if (activeViewRef.current === 'download') void refreshTags();
+    if (isTagForm(activeViewRef.current)) void refreshAllTags();
+  }, [refreshAllTags, refreshBundles, refreshTags]);
+  loadShownStorageRef.current = loadShownStorage;
+
+  /** The lobby changes the storage for good, the other screens until the lobby opens again. */
+  const pickStorage = useCallback(
+    (id: string) => {
+      if (isStorageScreen(activeViewRef.current)) viewStorageRef.current = id;
+      else {
+        selectedStorageRef.current = id;
+        saveSelectedStorage(id, desktopRef.current?.serverUrl);
+      }
+      if (syncStorage()) loadShownStorage();
+    },
+    [loadShownStorage, syncStorage],
+  );
+
+  /** Call after the screen has changed. True when that brought the storage of the lobby back. */
+  const leaveViewStorage = useCallback((): boolean => {
+    if (isStorageScreen(activeViewRef.current) || viewStorageRef.current === null) return false;
+    viewStorageRef.current = null;
+    return syncStorage();
+  }, [syncStorage]);
+
+  /** Storages were changed on the settings screen, or turned out to be gone. */
+  const reloadStorages = useCallback(async () => {
+    if (await refreshStorage()) loadShownStorage();
+  }, [loadShownStorage, refreshStorage]);
 
   const refreshDevices = useCallback(async (): Promise<PublicDeviceDto[] | null> => {
     // Devices are managed on the web page only.
@@ -468,8 +641,10 @@ export function App() {
 
   useEffect(() => {
     if (!canLoad) {
-      storageRef.current = null;
-      setStorage(null);
+      storagesRef.current = null;
+      setStorages(null);
+      viewStorageRef.current = null;
+      syncStorage();
       setBundles([]);
       setTotalBundles(0);
       setUnfilteredTotal(0);
@@ -478,10 +653,12 @@ export function App() {
       setBundlesLoading(false);
       return;
     }
-    void refreshStorage({ allowStorageHighLine: true });
-    void refreshBundles();
-    if (activeViewRef.current === 'download') void refreshTags();
-    if (isTagForm(activeViewRef.current)) void refreshAllTags();
+    selectedStorageRef.current = readSelectedStorage(serverUrl);
+    // The list of storages tells which one to show, and loads it.
+    storageIdRef.current = null;
+    void refreshStorage({ allowStorageHighLine: true }).then(() => {
+      if (storageIdRef.current === null) loadShownStorage();
+    });
     void refreshDevices().then((loaded) => {
       if (loaded && activeViewRef.current === 'devices') {
         const hasPending = loaded.some((d) => d.status === 'PENDING');
@@ -490,11 +667,11 @@ export function App() {
     });
   }, [
     canLoad,
-    refreshAllTags,
-    refreshBundles,
+    loadShownStorage,
     refreshDevices,
     refreshStorage,
-    refreshTags,
+    serverUrl,
+    syncStorage,
     triggerDialogue,
   ]);
 
@@ -527,7 +704,6 @@ export function App() {
         return;
       }
       historyIndexRef.current = historyIndex();
-      const leavingEditToDownload = activeViewRef.current === 'edit' && view === 'download';
       const stayingInDownloadFlow =
         isDownloadOrEdit(activeViewRef.current) && isDownloadOrEdit(view);
       if (view !== activeViewRef.current && !stayingInDownloadFlow && resetBundleQuery()) {
@@ -536,23 +712,18 @@ export function App() {
       if (view !== 'edit') setEditingBundle(null);
       activeViewRef.current = view;
       setActiveView(view);
-      if (view === 'download') {
-        if (leavingEditToDownload) void refreshUnfoldedBundles(true);
+      if (leaveViewStorage()) loadShownStorage();
+      else if (view === 'download') {
+        void refreshUnfoldedBundles(true);
+        void refreshStorage();
         void refreshTags();
       }
       if (isTagForm(view)) void refreshAllTags();
-      if (view === 'lobby') triggerDialogue('returnHome');
-      else if (view === 'upload') {
-        const currentStorage = storageRef.current;
-        if (
-          currentStorage &&
-          currentStorage.maxBytes > 0 &&
-          currentStorage.usedBytes / currentStorage.maxBytes >= STORAGE_HIGH_RATIO
-        ) {
-          triggerDialogue('storageHigh');
-        } else {
-          triggerDialogue('enterUpload');
-        }
+      if (view === 'lobby') {
+        triggerDialogue('returnHome');
+        void refreshStorage();
+      } else if (view === 'upload') {
+        triggerDialogue(isStorageHigh(storageRef.current) ? 'storageHigh' : 'enterUpload');
       } else if (view === 'download') triggerDialogue('enterDownload');
       else if (view === 'direct') triggerDialogue('enterUpload');
       else if (view === 'devices') {
@@ -564,8 +735,11 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [
     devices,
+    leaveViewStorage,
+    loadShownStorage,
     refreshAllTags,
     refreshBundles,
+    refreshStorage,
     refreshTags,
     refreshUnfoldedBundles,
     resetBundleQuery,
@@ -586,8 +760,11 @@ export function App() {
       if (nextView !== 'edit') setEditingBundle(null);
       activeViewRef.current = nextView;
       setActiveView(nextView);
+      const storageChanged = leaveViewStorage();
       // The lobby and the download screen reload the list anyway.
-      if (listWasFiltered && nextView !== 'lobby' && nextView !== 'download') void refreshBundles();
+      if ((listWasFiltered || storageChanged) && nextView !== 'lobby' && nextView !== 'download') {
+        void refreshBundles();
+      }
       const nextPath = pathnameForView(nextView);
       if (window.location.pathname !== nextPath) {
         historyIndexRef.current += 1;
@@ -599,15 +776,7 @@ export function App() {
         void refreshBundles();
         void refreshDevices();
       } else if (nextView === 'upload') {
-        if (
-          storage &&
-          storage.maxBytes > 0 &&
-          storage.usedBytes / storage.maxBytes >= STORAGE_HIGH_RATIO
-        ) {
-          triggerDialogue('storageHigh');
-        } else {
-          triggerDialogue('enterUpload');
-        }
+        triggerDialogue(isStorageHigh(storageRef.current) ? 'storageHigh' : 'enterUpload');
         void refreshStorage();
         void refreshAllTags();
       } else if (nextView === 'download') {
@@ -617,6 +786,8 @@ export function App() {
           void refreshStorage();
           void refreshTags();
         }
+      } else if (nextView === 'settings') {
+        void refreshStorage();
       } else if (nextView === 'direct') {
         triggerDialogue('enterUpload');
         void refreshDevices();
@@ -633,13 +804,13 @@ export function App() {
       activeView,
       clearStatusRevert,
       devices,
+      leaveViewStorage,
       refreshAllTags,
       refreshBundles,
       refreshDevices,
       refreshStorage,
       refreshTags,
       resetBundleQuery,
-      storage,
       triggerDialogue,
     ],
   );
@@ -737,13 +908,16 @@ export function App() {
   const handleEditComplete = useCallback(
     (result: { bundle: BundleDto; evictedBundleIds: string[]; storage: StorageStats }) => {
       applyStorage(result.storage);
+      const moved = result.storage.id !== storageIdRef.current;
       const evicted = new Set(result.evictedBundleIds);
+      if (moved) evicted.add(result.bundle.id);
       setBundles((prev) =>
         prev
           .filter((item) => !evicted.has(item.id))
           .map((item) => (item.id === result.bundle.id ? result.bundle : item)),
       );
-      if (!isFilteredQuery(bundleQueryRef.current)) {
+      if (moved) void refreshStorage();
+      else if (!isFilteredQuery(bundleQueryRef.current)) {
         setTotalBundles(result.storage.bundleCount);
       }
       // Keep the returned list synced with any changes made on other devices while editing.
@@ -756,9 +930,11 @@ export function App() {
       popEditHistory();
       triggerDialogue('enterDownload');
       announceStatus(
-        result.evictedBundleIds.length > 0
-          ? `수정한 내용 반영해 뒀어요. 오래된 묶음 ${result.evictedBundleIds.length}개를 정리했어요.`
-          : '수정한 내용 반영해 뒀어요. 확인해 봐요.',
+        `${moved ? `${withRo(result.storage.name)} 옮겨 뒀어요.` : '수정한 내용 반영해 뒀어요.'} ${
+          result.evictedBundleIds.length > 0
+            ? `오래된 묶음 ${result.evictedBundleIds.length}개를 정리했어요.`
+            : '확인해 봐요.'
+        }`,
         'smile',
       );
     },
@@ -767,6 +943,7 @@ export function App() {
       applyStorage,
       popEditHistory,
       refreshAllTags,
+      refreshStorage,
       refreshTags,
       refreshUnfoldedBundles,
       triggerDialogue,
@@ -868,7 +1045,9 @@ export function App() {
   const autoReceive = desktopState?.autoReceive;
   useEffect(() => {
     let line: DialogueEntry;
-    if (activeView === 'settings') {
+    if (activeView === 'settings' && !isDesktop) {
+      line = WEB_SETTINGS_LINE;
+    } else if (activeView === 'settings') {
       line = {
         expr: 'default',
         text: desktopRef.current?.autoReceive
@@ -913,6 +1092,12 @@ export function App() {
 
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
+  const storageItems = storages?.items ?? [];
+  const storageSettings = {
+    storages,
+    failed: storagesFailed,
+    onChanged: reloadStorages,
+  };
   // Leaving the screen would drop picked files and unsaved changes.
   const openVideoSettings =
     isDesktop && !hasDraft ? () => navigateTo('settings') : undefined;
@@ -930,7 +1115,9 @@ export function App() {
       <div className={isMobile ? 'contents' : 'pc-inner-bounds'}>
         {!isMobile && (
           <PcHeader
+            storages={storageItems}
             storage={storage}
+            onPickStorage={activeView === 'lobby' ? pickStorage : undefined}
             onGoHome={goHome}
             status={
               isDesktop ? (
@@ -956,15 +1143,21 @@ export function App() {
                       onOpenDevices={() => navigateTo('devices')}
                     />
                     <MobileLobbyTop
-                      bundleCount={unfilteredTotal}
+                      unseenCount={storage?.unseenCount ?? 0}
+                      storages={storageItems}
                       storage={storage}
+                      onPickStorage={pickStorage}
                       onNavigate={navigateTo}
                     />
-                    <MobileLobbyCharacter dialogue={dialogue} onTapCharacter={tapAmbient} />
+                    <MobileLobbyCharacter
+                      dialogue={dialogue}
+                      onTapCharacter={tapAmbient}
+                      onOpenSettings={() => navigateTo('settings')}
+                    />
                   </>
                 ) : (
                   <PcLobbyPanel
-                    bundleCount={unfilteredTotal}
+                    unseenCount={storage?.unseenCount ?? 0}
                     pendingCount={pendingCount}
                     inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
                     updateAvailable={canLoad && Boolean(desktopState?.update.release)}
@@ -972,11 +1165,15 @@ export function App() {
                   />
                 ))}
 
+              {!isDesktop && activeView === 'settings' && (
+                <WebSettingsPanel onBackHome={goHome} {...storageSettings} />
+              )}
               {desktopState && activeView === 'settings' && (
                 <SettingsPanel
                   state={desktopState}
                   onBackHome={goHome}
                   onAnnounceStatus={announceStatus}
+                  {...storageSettings}
                 />
               )}
               {desktopState && activeView === 'connection' && (
@@ -1018,7 +1215,10 @@ export function App() {
 
               {activeView === 'upload' && (
                 <UploadPanel
+                  storages={storageItems}
                   storage={storage}
+                  onPickStorage={pickStorage}
+                  onStoragesStale={() => void reloadStorages()}
                   onBackHome={goHome}
                   onTriggerDialogue={triggerDialogue}
                   onTapAmbient={tapAmbient}
@@ -1032,6 +1232,9 @@ export function App() {
 
               {(activeView === 'download' || (activeView === 'edit' && editingBundle === null)) && (
                 <DownloadPanel
+                  storages={storageItems}
+                  storage={storage}
+                  onPickStorage={pickStorage}
                   bundles={bundles}
                   totalBundles={totalBundles}
                   totalBundleCount={unfilteredTotal}
@@ -1060,7 +1263,9 @@ export function App() {
                 <BundleEditPanel
                   key={editingBundle.id}
                   bundle={editingBundle}
+                  storages={storageItems}
                   storage={storage}
+                  onStoragesStale={() => void refreshStorage()}
                   onBackHome={handleEditCancel}
                   onCancel={handleEditCancel}
                   onTriggerDialogue={triggerDialogue}

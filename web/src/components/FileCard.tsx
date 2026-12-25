@@ -74,7 +74,7 @@ export function FileCard({
         {newBadge}
         {isVideo && (
           <span className="video-play-badge" data-testid={`${testIdPrefix}video-badge-${id}`}>
-            <Icon name="play" size={17} />
+            <Icon name="play" size={18} />
           </span>
         )}
         {duration !== null && (

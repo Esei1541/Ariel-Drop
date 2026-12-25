@@ -12,9 +12,13 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unitIndex]}`;
 }
 
-/** Storage totals drop a trailing ".0" so round limits read as "30 GB". */
+/** Drops a trailing ".0" so round limits read as "30 GB". */
+export function formatCapacity(bytes: number): string {
+  return formatBytes(bytes).replace('.0 ', ' ');
+}
+
 export function formatStorageUsage(usedBytes: number, maxBytes: number): string {
-  return [usedBytes, maxBytes].map((bytes) => formatBytes(bytes).replace('.0 ', ' ')).join(' / ');
+  return `${formatCapacity(usedBytes)} / ${formatCapacity(maxBytes)}`;
 }
 
 export function formatDateTime(epochMs: number | null): string {

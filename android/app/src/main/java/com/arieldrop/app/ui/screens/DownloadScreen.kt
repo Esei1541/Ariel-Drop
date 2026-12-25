@@ -54,7 +54,6 @@ import com.arieldrop.app.ui.components.ArielSpinner
 import com.arieldrop.app.ui.components.BundleSearchBar
 import com.arieldrop.app.ui.components.CenteredStatus
 import com.arieldrop.app.ui.components.FileRail
-import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailAction
 import com.arieldrop.app.ui.components.RailFile
@@ -144,14 +143,7 @@ fun DownloadScreen(
         state = state,
         onIntent = onIntent,
         modifier = modifier,
-        titleBadge = {
-            FloatingCountBadge(
-                count = state.totalBundleCount,
-                tag = "download_header_count_badge",
-                size = 24.dp,
-                floating = false,
-            )
-        },
+        besideTitle = { StorageBesideTitle(state, onIntent) },
         headerAction = { DownloadActions(state, onIntent) },
         header = header,
         bottomBar = bottomBar,

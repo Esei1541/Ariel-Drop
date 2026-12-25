@@ -11,6 +11,7 @@ import {
   generateP256KeyPair,
   signRequestHeaders,
 } from './helpers.js';
+import { DEFAULT_STORAGE_ID } from '../src/storage/storageRegistry.js';
 
 const contexts: TestContext[] = [];
 
@@ -641,7 +642,7 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
 
     // Mid-upload revocation and deletion MUST reject commit with 403 DEVICE_REVOKED (not 201 and not 500 FK error)
     const { Readable } = await import('node:stream');
-    const session1 = await ctx.server.storage.createStagingSession();
+    const session1 = await ctx.server.storage.createStagingSession(DEFAULT_STORAGE_ID);
     await session1.stageFileStream({
       stream: Readable.from([Buffer.from('in-flight-data')]),
       originalName: 'flight.txt',
@@ -651,13 +652,16 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await expect(
       ctx.server.storage.commitBundle({
         stagingSession: session1,
+        storageId: DEFAULT_STORAGE_ID,
         title: 'should-fail',
         memo: null,
+        tags: [],
         uploadedByDeviceId: regApproved.id,
+        viewerId: null,
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'DEVICE_REVOKED' });
 
-    const session2 = await ctx.server.storage.createStagingSession();
+    const session2 = await ctx.server.storage.createStagingSession(DEFAULT_STORAGE_ID);
     await session2.stageFileStream({
       stream: Readable.from([Buffer.from('in-flight-deleted')]),
       originalName: 'flight2.txt',
@@ -667,13 +671,16 @@ describe('Physical listener isolation, ECDSA device whitelist, signature/replay 
     await expect(
       ctx.server.storage.commitBundle({
         stagingSession: session2,
+        storageId: DEFAULT_STORAGE_ID,
         title: 'should-fail-deleted',
         memo: null,
+        tags: [],
         uploadedByDeviceId: regApproved.id,
+        viewerId: null,
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'DEVICE_REVOKED' });
 
-    expect(ctx.server.db.getBundleCount()).toBe(0);
+    expect(ctx.server.storages.first().bundles.getBundleCount()).toBe(0);
     expect(await fs.readdir(path.join(ctx.dataDir, 'staging'))).toEqual([]);
   });
 

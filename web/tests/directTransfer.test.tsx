@@ -5,6 +5,7 @@ import { App } from '../src/App';
 import { DirectTransferPanel } from '../src/components/DirectTransferPanel';
 import { MobileLobbyTop, PcLobbyPanel } from '../src/components/LobbyView';
 import { withRo } from '../src/utils/format';
+import { GB, makeStorage } from './storageFixtures';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -51,7 +52,7 @@ describe('withRo Korean particle helper', () => {
 describe('LobbyView direct transfer overhaul', () => {
   it('renders PC lobby with Upload/Download major tiles and Direct/Devices equal-weight buttons', () => {
     const onNavigate = vi.fn();
-    render(<PcLobbyPanel bundleCount={4} pendingCount={2} onNavigate={onNavigate} />);
+    render(<PcLobbyPanel unseenCount={4} pendingCount={2} onNavigate={onNavigate} />);
 
     expect(screen.getByTestId('pc-nav-upload')).toBeInTheDocument();
     expect(screen.getByTestId('pc-nav-download')).toBeInTheDocument();
@@ -69,16 +70,10 @@ describe('LobbyView direct transfer overhaul', () => {
     const onNavigate = vi.fn();
     render(
       <MobileLobbyTop
-        bundleCount={3}
-        storage={{
-          usedBytes: 1024 * 1024 * 500,
-          maxBytes: 30 * 1024 * 1024 * 1024,
-          availableBytes: 29 * 1024 * 1024 * 1024,
-          bundleCount: 3,
-          fileCount: 7,
-          bookmarkedBytes: 0,
-          bookmarkedBundleCount: 0,
-        }}
+        unseenCount={3}
+        storages={[]}
+        storage={makeStorage({ usedBytes: 0.5 * GB - 12 * 1024 * 1024 })}
+        onPickStorage={vi.fn()}
         onNavigate={onNavigate}
       />,
     );
@@ -340,7 +335,7 @@ describe('DirectTransferPanel flow', () => {
 
   it('stays on the screen when the logo or browser history is used during a transfer', async () => {
     const transfer = holdTransfer();
-    vi.spyOn(apiClient, 'fetchStorageStats').mockRejectedValue(new Error('unused'));
+    vi.spyOn(apiClient, 'fetchStorages').mockRejectedValue(new Error('unused'));
     vi.spyOn(apiClient, 'fetchBundles').mockRejectedValue(new Error('unused'));
     vi.spyOn(apiClient, 'fetchDevices').mockRejectedValue(new Error('unused'));
     window.history.replaceState({}, '', '/');

@@ -73,6 +73,8 @@ export interface TagCountDto {
 }
 
 export interface StorageStats {
+  id: string;
+  name: string;
   usedBytes: number;
   maxBytes: number;
   availableBytes: number;
@@ -80,6 +82,40 @@ export interface StorageStats {
   fileCount: number;
   bookmarkedBytes: number;
   bookmarkedBundleCount: number;
+}
+
+export interface StorageDto extends StorageStats {
+  /** Bundles this browser or device has not seen on its download screen yet. */
+  unseenCount: number;
+  /** Largest capacity this storage can be given, at least its present one. */
+  limitBytes: number;
+}
+
+/** Disk of the server. */
+export interface ServerCapacityDto {
+  totalBytes: number;
+  freeBytes: number;
+  /** Used by anything but the stored bundles. */
+  otherBytes: number;
+  /** Capacity left for one more storage. */
+  assignableBytes: number;
+}
+
+export interface StorageListResponse {
+  /** Oldest first, and never empty. */
+  items: StorageDto[];
+  server: ServerCapacityDto;
+}
+
+/** What an automatic cleanup deletes. */
+export interface EvictionSummary {
+  bundleCount: number;
+  totalBytes: number;
+}
+
+export interface UpdateStorageResponse {
+  storage: StorageDto;
+  evictedBundleIds: string[];
 }
 
 export interface PublicDeviceDto {

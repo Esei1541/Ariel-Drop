@@ -516,8 +516,9 @@ private fun BoxScope.FullscreenHud(
                 gestures.use { controller.skip(-SKIP_SECONDS) }
             }
             Box(contentAlignment = Alignment.Center) {
-                VideoBigButton(controller, size = 70.dp * VS, iconSize = 28.dp * VS, border = 1.5.dp * VS)
-                if (controller.isWaiting) ArielSpinner(size = 70.dp * VS, strokeWidth = 3.dp * VS)
+                val size = evenVideoSize(70f, VS)
+                VideoBigButton(controller, size, iconSize = evenVideoSize(28f, VS), border = 1.5.dp * VS)
+                if (controller.isWaiting) ArielSpinner(size = size, strokeWidth = 3.dp * VS)
             }
             SkipButton(ArielIcon.ROTATE, "10초 앞으로", "video_skip_forward") {
                 gestures.use { controller.skip(SKIP_SECONDS) }

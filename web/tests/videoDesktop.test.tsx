@@ -186,7 +186,15 @@ describe('video in the desktop app', () => {
   });
 
   it('changes the default between the two other settings cards', () => {
-    render(<SettingsPanel state={STATE} onBackHome={vi.fn()} />);
+    render(
+      <SettingsPanel
+        state={STATE}
+        onBackHome={vi.fn()}
+        storages={null}
+        failed={false}
+        onChanged={vi.fn()}
+      />,
+    );
     const card = screen.getByTestId('desk-video-card');
     expect(card.previousElementSibling).toHaveTextContent('DIRECT TRANSFER');
     expect(card.nextElementSibling).toHaveTextContent('시스템 시작 시 실행');
