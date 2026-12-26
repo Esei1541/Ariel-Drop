@@ -88,7 +88,8 @@ private val ListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp,
 internal fun formatBundleDate(epochMillis: Long): String =
     BundleDateFormat.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
 
-private fun BundleDto.displayTitle(): String =
+/** A bundle without a title is named after its date. */
+internal fun bundleDisplayTitle(title: String?, createdAt: Long): String =
     title?.takeIf { it.isNotBlank() } ?: formatBundleDate(createdAt)
 
 internal fun FileDto.isImageFile(): Boolean =
@@ -490,7 +491,7 @@ private fun BundleCard(
     }
 }
 
-/** Title with its edit button and bookmark, date and size, memo and tags. */
+/** Title with its share, edit and bookmark buttons, date and size, memo and tags. */
 @Composable
 private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
     Row(
@@ -499,7 +500,7 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArielText(
-            text = bundle.displayTitle(),
+            text = bundleDisplayTitle(bundle.title, bundle.createdAt),
             size = 16f,
             weight = FontWeight.Bold,
             maxLines = 2,
@@ -510,6 +511,14 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
         )
         if (!state.isDeleteMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                ArielFramelessIconButton(
+                    contentDescription = "외부 공유",
+                    onClick = { onIntent(ArielIntent.OpenShareForm(bundle)) },
+                    touchSize = 30.dp,
+                    modifier = Modifier.testTag("bundle_share_btn_${bundle.id}"),
+                ) {
+                    ArielIconImage(ArielIcon.LINK, ArielColors.InkMuted, 16.dp)
+                }
                 ArielFramelessIconButton(
                     contentDescription = "묶음 수정",
                     onClick = { onIntent(ArielIntent.OpenBundleEdit(bundle)) },

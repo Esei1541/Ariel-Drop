@@ -562,6 +562,7 @@ class DirectTransferViewModelTest {
             onUpdatePrefs(directReceiveEnabled)
             return me.copy(directReceiveEnabled = directReceiveEnabled ?: me.directReceiveEnabled)
         }
+        override suspend fun listPendingDirectTransfers(serverUrl: String, deviceId: String) = inbox.pending
         override suspend fun getDirectTransferInbox(serverUrl: String, deviceId: String): DirectTransferInboxResponse {
             inboxCalls += 1
             return inbox
@@ -692,6 +693,7 @@ class DirectTransferViewModelTest {
         advanceUntilIdle()
 
         assertEquals(ScreenRoute.INBOX, vm.state.value.route)
+        assertEquals("What waits is shown first", TransferTab.RECEIVE, vm.state.value.transferTab)
         assertEquals(listOf("in-1"), vm.state.value.directInbox.pending.map { it.id })
         assertEquals(listOf("hi-1"), vm.state.value.directInbox.history.map { it.id })
         assertEquals(listOf("in-1"), vm.state.value.pendingIncomingTransfers.map { it.id })

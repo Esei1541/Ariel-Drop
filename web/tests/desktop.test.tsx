@@ -50,6 +50,7 @@ import {
   type DesktopState,
 } from '../src/desktop/bridge';
 import type { DirectTransferDto } from '../src/types/api';
+import { makeShare, makeShareAddress } from './shareFixtures';
 import { makeStorage, storageList } from './storageFixtures';
 
 const IDLE = { phase: 'idle', release: null, moved: 0, total: 0, error: null } as const;
@@ -843,13 +844,13 @@ describe('desktop app settings', () => {
   });
 });
 
-describe('desktop app inbox', () => {
+describe('desktop app transfer list', () => {
   it('shows three-column B-variant lobby buttons and pending badge only when approved', async () => {
     const pending = [makeTransfer('p1'), makeTransfer('p2')];
     await open(makeState({ pending }));
     await click(screen.getByTestId('panel-back-home-btn'));
     expect(screen.getByTestId('pc-nav-direct')).toBeInTheDocument();
-    expect(screen.getByTestId('pc-nav-inbox')).toBeInTheDocument();
+    expect(screen.getByTestId('pc-nav-transfers')).toHaveTextContent('전송 목록');
     expect(screen.getByTestId('pc-nav-settings')).toBeInTheDocument();
     expect(screen.getByTestId('pc-inbox-badge')).toHaveTextContent('2');
 
@@ -857,12 +858,49 @@ describe('desktop app inbox', () => {
     expect(screen.queryByTestId('pc-inbox-badge')).toBeNull();
   });
 
-  it('shows empty state and does not query server while unapproved', async () => {
+  it('shows empty lists and does not query the server while unapproved', async () => {
+    await open(makeState({ status: 'PENDING', pending: [makeTransfer('p1')] }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-transfers'));
+    expect(screen.getByTestId('shares-empty')).toHaveTextContent('공유 중인 링크가 없어요');
+    await click(screen.getByTestId('transfer-tab-receive'));
+    expect(screen.getByTestId('desk-inbox-empty')).toHaveTextContent('받은 전송이 없어요');
+    const asked = called('request').map(({ path }) => String(path));
+    expect(asked.some((path) => path.includes('/inbox') || path.includes('/shares'))).toBe(false);
+  });
+
+  it('opens the links first unless a transfer waits, and shows both counts', async () => {
+    const share = makeShare();
+    const previous = app.commands.request;
+    app.commands.request = (args) =>
+      args.path === '/api/v1/shares' ? { items: [share], now: Date.now() } : previous?.(args);
+
+    await open(makeState({ online: false, pending: [makeTransfer('p1')] }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-transfers'));
+    expect(screen.getByTestId('transfer-tab-share')).toHaveAttribute('aria-selected', 'true');
+
+    await emit('state', makeState({ pending: [makeTransfer('p1')] }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await click(screen.getByTestId('pc-nav-transfers'));
+    expect(screen.getByTestId('transfer-tab-receive')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('transfer-tab-receive')).toHaveTextContent('수신1');
+    expect(screen.getByTestId('transfer-tab-share')).toHaveTextContent('공유1');
+    await click(screen.getByTestId('transfer-tab-share'));
+    expect(screen.getByTestId(`share-card-${share.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId('pc-speech-bubble')).toHaveTextContent('지금 밖으로 열어 둔 링크예요.');
+  });
+
+  it('shows the address of the links to an approved device only', async () => {
+    const previous = app.commands.request;
+    app.commands.request = (args) =>
+      args.path === '/api/v1/share-address' ? makeShareAddress() : previous?.(args);
     await open(makeState({ status: 'PENDING' }));
     await click(screen.getByTestId('panel-back-home-btn'));
-    await click(screen.getByTestId('pc-nav-inbox'));
-    expect(screen.getByTestId('desk-inbox-empty')).toHaveTextContent('수신함이 비어 있어요');
-    expect(called('request').some(({ path }) => String(path).includes('/inbox'))).toBe(false);
+    await click(screen.getByTestId('pc-nav-settings'));
+    expect(screen.queryByTestId('share-settings-card')).toBeNull();
+    await emit('state', makeState());
+    expect(await screen.findByTestId('share-default-url')).toBeInTheDocument();
   });
 
   it('renders pending transfers and read-only expandable history, and accepts/rejects items', async () => {
@@ -958,10 +996,10 @@ describe('desktop app inbox', () => {
 
     await open(makeState({ pending: inboxData.pending }));
     await click(screen.getByTestId('panel-back-home-btn'));
-    await click(screen.getByTestId('pc-nav-inbox'));
+    await click(screen.getByTestId('pc-nav-transfers'));
 
     await waitFor(() => expect(screen.getByTestId('inbox-pending-card-p1')).toBeInTheDocument());
-    expect(screen.getByTestId('panel-count-badge')).toHaveTextContent('2');
+    expect(screen.getByTestId('transfer-tab-receive')).toHaveTextContent('수신2');
     expect(screen.getByTestId('inbox-save-chip')).toHaveTextContent('Downloads / ArielDrop');
 
     // Expand read-only history card and verify no download buttons appear in history

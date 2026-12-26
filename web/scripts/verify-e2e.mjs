@@ -151,12 +151,14 @@ async function run() {
       DATA_DIR: dataDir,
       MAX_STORAGE_BYTES: String(256 * 1024),
       WEB_DIST_DIR: path.join(WEB_DIR, 'dist'),
+      SHARE_PAGE_DIR: path.join(WEB_DIR, 'dist-share'),
       LOG_LEVEL: 'silent',
     },
     path.join(WORKTREE_DIR, 'backend'),
   );
 
-  const server = await createArielDropServer(config);
+  // Nothing outside is asked whether the domain of the links leads here.
+  const server = await createArielDropServer(config, { shareProbe: async () => null });
   let browser;
   const pageErrors = [];
   const consoleErrors = [];
@@ -503,6 +505,79 @@ async function run() {
     await page.waitForSelector('[data-testid^="storage-delete-"]', { state: 'detached' });
     await page.click('[data-testid="panel-back-home-btn"]');
 
+    // Shares: enter a domain, make a link, download through it, and close it again
+    await page.click('[data-testid="pc-nav-settings"]');
+    await page.click('[data-testid="share-address-custom"]');
+    await page.fill('[data-testid="share-address-input"]', 'https://files.example.com/share/');
+    await page.click('[data-testid="share-address-save"]');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="share-address-status"]')?.textContent === '연결됨',
+    );
+    await verifyRenderedChecks(page, 'pc-1280-share-address');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-share-address.png') });
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-nav-download"]');
+    await waitForCards(1);
+    await page.locator('[data-testid^="bundle-share-btn-"]').first().click();
+    await page.click('[data-testid="share-count-5"]');
+    await page.click('[data-testid="share-pass-toggle"]');
+    await page.fill('[data-testid="share-pass-input"]', '열려라');
+    await verifyRenderedChecks(page, 'pc-1280-share-form');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-share-form.png') });
+    await page.click('[data-testid="share-submit-btn"]');
+    const shareUrl = (await page.locator('[data-testid="share-url"]').innerText()).trim();
+    assert.match(shareUrl, /^https:\/\/files\.example\.com\/share\/[A-Za-z0-9]+$/);
+    await page.click('[data-testid="share-close-btn"]');
+
+    const visitorContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      acceptDownloads: true,
+    });
+    const visitor = await visitorContext.newPage();
+    visitor.on('pageerror', (err) => pageErrors.push(`Share pageerror: ${err.message}`));
+    visitor.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(`Share console.error: ${msg.text()}`);
+    });
+    visitor.on('response', (res) => {
+      if (res.status() >= 400) unexpectedResponses.push(`Share ${res.status()} ${res.url()}`);
+    });
+    const visitUrl = `${externalAddress}${new URL(shareUrl).pathname}`;
+    await visitor.goto(visitUrl, { waitUntil: 'networkidle' });
+    await visitor.waitForSelector('[data-testid="public-locked"]');
+    assert.equal(await visitor.title(), 'ARIELDROP');
+    assert.doesNotMatch(await visitor.content(), /검수 묶음/, 'A locked link must not name its bundle');
+    await verifyRenderedChecks(visitor, 'mobile-390-share-locked');
+    await visitor.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-share-locked.png') });
+    await visitor.fill('[data-testid="public-password"]', '열려라');
+    await visitor.click('[data-testid="public-unlock"]');
+    await visitor.waitForSelector('[data-testid="public-open"]');
+    assert.match(await visitor.locator('[data-testid="public-open"]').innerText(), /다운로드 검수 묶음 수정/);
+    const sharedDownloadPromise = visitor.waitForEvent('download');
+    await visitor.click('[data-testid="public-download"]');
+    const sharedDownload = await sharedDownloadPromise;
+    assert.ok(sharedDownload.suggestedFilename().endsWith('.zip'));
+    assert.ok((await fs.stat(await sharedDownload.path())).size > 0);
+    assert.equal(await visitor.locator('[data-testid="public-remaining"]').innerText(), '4회');
+    await verifyRenderedChecks(visitor, 'mobile-390-share-open');
+    await visitor.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-share-open.png') });
+
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.click('[data-testid="pc-nav-transfers"]');
+    await page.waitForSelector('[data-testid^="share-card-"]');
+    assert.match(await page.locator('[data-testid^="share-card-"]').innerText(), /4 \/ 5회/);
+    await verifyRenderedChecks(page, 'pc-1280-transfers');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-transfers.png') });
+    await page.locator('[data-testid^="share-revoke-"]').click();
+    await page.click('[data-testid="alert-confirm-btn"]');
+    await page.waitForSelector('[data-testid="shares-empty"]');
+    await visitor.reload({ waitUntil: 'networkidle' });
+    await visitor.waitForSelector('[data-testid="public-closed"]');
+    await visitor.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-share-closed.png') });
+    await visitorContext.close();
+    await page.click('[data-testid="panel-back-home-btn"]');
+
     // A bundle from elsewhere, which no browser has seen yet
     const otherUpload = new FormData();
     otherUpload.append('files', new Blob(['elsewhere']), 'elsewhere.txt');
@@ -643,6 +718,12 @@ async function run() {
     await mPage.waitForSelector('[data-testid="storage-server"]');
     await verifyRenderedChecks(mPage, 'mobile-390-settings');
     await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-settings.png') });
+
+    await mPage.click('[data-testid="panel-back-home-btn"]');
+    await mPage.click('[data-testid="mobile-nav-transfers"]');
+    await mPage.waitForSelector('[data-testid="shares-empty"]');
+    await verifyRenderedChecks(mPage, 'mobile-390-transfers');
+    await mPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'mobile-390-transfers.png') });
 
     await mPage.click('[data-testid="panel-back-home-btn"]');
     await mPage.click('[data-testid="mobile-header-devices-btn"]');

@@ -259,6 +259,47 @@ export interface DeleteDeviceResponse {
   id: string;
 }
 
+/** A link with which people outside download a bundle. */
+export interface ShareDto {
+  id: string;
+  code: string;
+  /** Null while the server does not know the address of its links. */
+  url: string | null;
+  bundleId: string;
+  title: string | null;
+  bundleCreatedAt: number;
+  fileCount: number;
+  totalSize: number;
+  createdAt: number;
+  expiresAt: number;
+  /** Null without a limit. */
+  maxDownloads: number | null;
+  usedDownloads: number;
+  hasPassword: boolean;
+}
+
+export interface ShareListResponse {
+  /** Newest first. */
+  items: ShareDto[];
+  /** The clock of the server. */
+  now: number;
+}
+
+/** What comes before the code of every link. */
+export interface ShareAddressDto {
+  /** Address of the server itself, null until it knows it. */
+  defaultUrl: string | null;
+  mode: 'default' | 'custom';
+  /** The saved domain, which stays while the default address is in use. */
+  customUrl: string | null;
+  /** The server reached itself through the domain. */
+  verified: boolean;
+  /** The address in use. */
+  url: string | null;
+  /** Where the domain has to lead on the server. */
+  connectTarget: string;
+}
+
 export interface ApiErrorBody {
   error?: {
     code?: string;

@@ -7,6 +7,7 @@ import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CheckShareAddressResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
 import com.arieldrop.app.core.model.CreateStorageResponse
 import com.arieldrop.app.core.model.DeleteBundleResponse
@@ -24,6 +25,10 @@ import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.ShareAddressDto
+import com.arieldrop.app.core.model.ShareChange
+import com.arieldrop.app.core.model.ShareDto
+import com.arieldrop.app.core.model.ShareListResponse
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
@@ -228,6 +233,55 @@ interface ArielBackendClient {
     ): EvictionDto
 
     suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String)
+
+    /** Links that have not expired, the newest first. */
+    suspend fun listShares(serverUrl: String, deviceId: String): ShareListResponse =
+        throw UnsupportedOperationException("Sharing is not configured")
+
+    /** Without [maxDownloads] the link can be used any number of times. */
+    suspend fun createShare(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+        expiresInSec: Long,
+        maxDownloads: Int?,
+        password: String?,
+    ): ShareDto = throw UnsupportedOperationException("Sharing is not configured")
+
+    suspend fun updateShare(
+        serverUrl: String,
+        deviceId: String,
+        shareId: String,
+        change: ShareChange,
+    ): ShareDto = throw UnsupportedOperationException("Sharing is not configured")
+
+    suspend fun deleteShare(serverUrl: String, deviceId: String, shareId: String): Unit =
+        throw UnsupportedOperationException("Sharing is not configured")
+
+    suspend fun getShareAddress(serverUrl: String, deviceId: String): ShareAddressDto =
+        throw UnsupportedOperationException("Sharing is not configured")
+
+    /** Asks the server to reach itself at [url], which takes it up to ten seconds. Nothing is stored. */
+    suspend fun checkShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        url: String,
+    ): CheckShareAddressResponse = throw UnsupportedOperationException("Sharing is not configured")
+
+    /** Links use the address of the server again. [forgetCustom] also drops the stored domain. */
+    suspend fun useDefaultShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        forgetCustom: Boolean,
+    ): ShareAddressDto = throw UnsupportedOperationException("Sharing is not configured")
+
+    /** Links use [url]. Without the [checkId] of a check it is stored as unverified. */
+    suspend fun useCustomShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        url: String,
+        checkId: String?,
+    ): ShareAddressDto = throw UnsupportedOperationException("Sharing is not configured")
 
     /** Without [storageId] the server takes the first storage. */
     suspend fun listBundles(

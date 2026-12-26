@@ -14,6 +14,8 @@ import com.arieldrop.app.core.model.BatchDeleteBundlesRequest
 import com.arieldrop.app.core.model.BatchDeleteBundlesResponse
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleListResponse
+import com.arieldrop.app.core.model.CheckShareAddressRequest
+import com.arieldrop.app.core.model.CheckShareAddressResponse
 import com.arieldrop.app.core.model.CreateDirectTransferResponse
 import com.arieldrop.app.core.model.CreateStorageRequest
 import com.arieldrop.app.core.model.CreateStorageResponse
@@ -36,6 +38,12 @@ import com.arieldrop.app.core.model.RegisterDeviceResponse
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
 import com.arieldrop.app.core.model.SetBundleBookmarkRequest
+import com.arieldrop.app.core.model.ShareAddressDto
+import com.arieldrop.app.core.model.ShareAddressFailureDto
+import com.arieldrop.app.core.model.ShareChange
+import com.arieldrop.app.core.model.ShareDto
+import com.arieldrop.app.core.model.ShareListResponse
+import com.arieldrop.app.core.model.ShareResponse
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
@@ -66,6 +74,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.HttpUrl
@@ -108,8 +117,11 @@ private const val API_PATH_PREFIX = "/api/v1/"
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
 internal const val STORAGE_NOT_FOUND = "STORAGE_NOT_FOUND"
+internal const val SHARE_NOT_FOUND = "SHARE_NOT_FOUND"
+internal const val SHARE_ADDRESS_MISSING = "SHARE_ADDRESS_MISSING"
+internal const val SHARE_LIMIT_BELOW_USED = "SHARE_LIMIT_BELOW_USED"
 
-/** 태그, 북마크, 스토리지 때문에 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
+/** 태그, 북마크, 스토리지, 외부 공유 때문에 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
 internal fun apiErrorMessage(code: String): String? = when (code) {
     "BOOKMARK_STORAGE_FULL" -> "북마크된 묶음으로 저장 공간이 가득 차 업로드할 수 없습니다"
     "TAG_TOO_LONG" -> "태그는 50자까지 입력할 수 있습니다"
@@ -122,6 +134,10 @@ internal fun apiErrorMessage(code: String): String? = when (code) {
     "INVALID_STORAGE_CAPACITY" -> "용량은 1 GB 단위로 입력해 주세요"
     "STORAGE_EXCEEDS_DISK" -> "서버 용량보다 크게 저장할 수 없습니다"
     "STORAGE_BELOW_BOOKMARKS" -> "북마크된 묶음보다 작게 줄일 수 없습니다"
+    SHARE_NOT_FOUND -> "공유 링크를 찾을 수 없습니다"
+    SHARE_LIMIT_BELOW_USED -> "이미 받은 횟수보다 크게 입력해 주세요"
+    "INVALID_SHARE_ADDRESS" -> "https 주소를 입력해 주세요"
+    "SHARE_ADDRESS_CHECK_EXPIRED" -> "연결 확인이 만료됐습니다. 다시 확인해 주세요"
     else -> null
 }
 
@@ -152,10 +168,17 @@ private val apiJson = Json {
 private val manifestJson = Json(apiJson) { coerceInputValues = true }
 
 /** 확인 없이는 묶음을 지울 수 없다고 서버가 거절했을 때, 지워질 묶음의 수와 용량. 다른 오류는 null이다. */
-internal fun ArielApiException.requiredEviction(): EvictionDto? {
-    if (code != "EVICTION_CONFIRMATION_REQUIRED") return null
+internal fun ArielApiException.requiredEviction(): EvictionDto? =
+    detailsOf("EVICTION_CONFIRMATION_REQUIRED", EvictionDto.serializer())
+
+/** 외부 공유 주소로 서버에 닿지 않았을 때의 이유와 지금 저장된 주소. 다른 오류는 null이다. */
+internal fun ArielApiException.shareAddressFailure(): ShareAddressFailureDto? =
+    detailsOf("SHARE_ADDRESS_UNREACHABLE", ShareAddressFailureDto.serializer())
+
+private fun <T> ArielApiException.detailsOf(expectedCode: String, serializer: KSerializer<T>): T? {
+    if (code != expectedCode) return null
     return try {
-        details?.let { apiJson.decodeFromJsonElement(EvictionDto.serializer(), it) }
+        details?.let { apiJson.decodeFromJsonElement(serializer, it) }
     } catch (_: IllegalArgumentException) {
         null
     }
@@ -889,6 +912,108 @@ class OkHttpArielBackendClient(
             .post("{}".toRequestBody(JSON_MEDIA_TYPE))
             .build()
         requestUnit(request)
+    }
+
+    override suspend fun listShares(serverUrl: String, deviceId: String): ShareListResponse {
+        val request = signedRequest(apiUrl(serverUrl, "shares").build(), deviceId).get().build()
+        return requestJson(apiClient, request, ShareListResponse.serializer())
+    }
+
+    override suspend fun createShare(
+        serverUrl: String,
+        deviceId: String,
+        bundleId: String,
+        expiresInSec: Long,
+        maxDownloads: Int?,
+        password: String?,
+    ): ShareDto {
+        // null도 뜻이 있어 생략하지 않는다.
+        val body = buildJsonObject {
+            put("expiresInSec", JsonPrimitive(expiresInSec))
+            put("maxDownloads", JsonPrimitive(maxDownloads))
+            put("password", JsonPrimitive(password))
+        }
+        val request = signedRequest(apiUrl(serverUrl, "bundles", bundleId, "shares").build(), deviceId)
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, ShareResponse.serializer()).share
+    }
+
+    override suspend fun updateShare(
+        serverUrl: String,
+        deviceId: String,
+        shareId: String,
+        change: ShareChange,
+    ): ShareDto {
+        val body = buildJsonObject {
+            change.expiresInSec?.let { put("expiresInSec", JsonPrimitive(it)) }
+            change.maxDownloads?.let { put("maxDownloads", JsonPrimitive(it.value)) }
+            change.password?.let { put("password", JsonPrimitive(it.value)) }
+            if (change.resetDownloads) put("resetDownloads", JsonPrimitive(true))
+        }
+        val request = signedRequest(apiUrl(serverUrl, "shares", shareId).build(), deviceId)
+            .patch(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, ShareResponse.serializer()).share
+    }
+
+    override suspend fun deleteShare(serverUrl: String, deviceId: String, shareId: String) {
+        val request = signedRequest(apiUrl(serverUrl, "shares", shareId).build(), deviceId)
+            .delete(null)
+            .build()
+        requestUnit(request)
+    }
+
+    override suspend fun getShareAddress(serverUrl: String, deviceId: String): ShareAddressDto {
+        val request = signedRequest(apiUrl(serverUrl, "share-address").build(), deviceId).get().build()
+        return requestJson(apiClient, request, ShareAddressDto.serializer())
+    }
+
+    override suspend fun checkShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        url: String,
+    ): CheckShareAddressResponse {
+        val payload = apiJson.encodeToString(CheckShareAddressRequest.serializer(), CheckShareAddressRequest(url))
+        val request = signedRequest(apiUrl(serverUrl, "share-address", "check").build(), deviceId)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, CheckShareAddressResponse.serializer())
+    }
+
+    override suspend fun useDefaultShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        forgetCustom: Boolean,
+    ): ShareAddressDto = patchShareAddress(
+        serverUrl,
+        deviceId,
+        buildJsonObject {
+            put("mode", JsonPrimitive("default"))
+            if (forgetCustom) put("forgetCustom", JsonPrimitive(true))
+        },
+    )
+
+    override suspend fun useCustomShareAddress(
+        serverUrl: String,
+        deviceId: String,
+        url: String,
+        checkId: String?,
+    ): ShareAddressDto = patchShareAddress(
+        serverUrl,
+        deviceId,
+        buildJsonObject {
+            put("mode", JsonPrimitive("custom"))
+            put("url", JsonPrimitive(url))
+            if (checkId != null) put("checkId", JsonPrimitive(checkId))
+        },
+    )
+
+    private suspend fun patchShareAddress(serverUrl: String, deviceId: String, body: JsonObject): ShareAddressDto {
+        val request = signedRequest(apiUrl(serverUrl, "share-address").build(), deviceId)
+            .patch(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, ShareAddressDto.serializer())
     }
 
     override suspend fun listBundles(

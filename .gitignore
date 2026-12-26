@@ -22,6 +22,7 @@ node_modules/
 backend/dist/
 backend/.vitest/
 web/dist/
+web/dist-share/
 web/.vitest/
 playwright-report/
 test-results/

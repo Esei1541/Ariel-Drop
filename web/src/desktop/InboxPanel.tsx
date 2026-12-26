@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { fetchDirectTransferInbox } from '../api/client';
 import type { DialogueEntry } from '../assets/ariel';
 import { FileCard } from '../components/FileCard';
@@ -9,7 +9,11 @@ import { isPreviewableFile } from '../document/documentTypes';
 import { ListCenter } from '../components/ListCenter';
 import { PanelFrame } from '../components/PanelFrame';
 import type { PanelCommonProps } from '../components/panelTypes';
-import type { DirectTransferDto, DirectTransferStatus } from '../types/api';
+import type {
+  DirectTransferDto,
+  DirectTransferInboxResponse,
+  DirectTransferStatus,
+} from '../types/api';
 import {
   formatBytes,
   formatDateTime,
@@ -20,7 +24,12 @@ import { RoseNotice } from './DeskFrame';
 
 interface InboxPanelProps extends Pick<PanelCommonProps, 'onBackHome' | 'onAnnounceStatus'> {
   state: DesktopState;
+  /** Row with the tabs of the transfer list. */
+  tabs?: ReactNode;
+  /** Last answer, with which the inbox opens again at once. */
+  answerRef?: RefObject<DirectTransferInboxResponse | null>;
   onDialogueChange?: (line: DialogueEntry) => void;
+  onLoadingChange?: (loading: boolean) => void;
 }
 
 const STATUS_META: Record<
@@ -47,10 +56,10 @@ function inboxDialogueFor(
   historyCount: number,
 ): DialogueEntry {
   if (loading) {
-    return { expr: 'default', text: '잠깐만요, 수신함을 확인하고 있어요.' };
+    return { expr: 'default', text: '잠깐만요, 목록을 확인하고 있어요.' };
   }
   if (hasError && pendingCount === 0 && historyCount === 0) {
-    return { expr: 'surprised', text: '수신함을 불러오지 못했어요. 잠시 후 다시 시도해 봐요.' };
+    return { expr: 'surprised', text: '목록을 불러오지 못했어요. 잠시 후 다시 시도해 봐요.' };
   }
   if (pendingCount > 0) {
     return { expr: 'surprised', text: '아직 안 받은 파일이 있어요. 여기서 바로 받을 수 있어요.' };
@@ -72,11 +81,23 @@ function isTerminalTransferError(err: unknown): boolean {
   );
 }
 
-export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChange }: InboxPanelProps) {
+export function InboxPanel({
+  state,
+  tabs,
+  answerRef,
+  onBackHome,
+  onAnnounceStatus,
+  onDialogueChange,
+  onLoadingChange,
+}: InboxPanelProps) {
   const canLoad = state.status === 'APPROVED';
-  const [pending, setPending] = useState<DirectTransferDto[]>([]);
-  const [history, setHistory] = useState<DirectTransferDto[]>([]);
-  const [loading, setLoading] = useState<boolean>(canLoad);
+  const [pending, setPending] = useState<DirectTransferDto[]>(
+    () => (canLoad && answerRef?.current?.pending) || [],
+  );
+  const [history, setHistory] = useState<DirectTransferDto[]>(
+    () => (canLoad && answerRef?.current?.history) || [],
+  );
+  const [loading, setLoading] = useState<boolean>(canLoad && !answerRef?.current);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<{ id: string; kind: 'accept' | 'reject' } | null>(
@@ -91,7 +112,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
-  const loadedOnceRef = useRef(false);
+  const loadedOnceRef = useRef(Boolean(answerRef?.current));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -118,6 +139,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
         const res = await fetchDirectTransferInbox();
         if (!mountedRef.current || seq !== requestSeqRef.current) return null;
         loadedOnceRef.current = true;
+        if (answerRef) answerRef.current = res;
         setPending(res.pending);
         setHistory(res.history);
         return res;
@@ -132,7 +154,7 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
         }
       }
     },
-    [canLoad],
+    [answerRef, canLoad],
   );
 
   const pendingSignature = state.pending.map((item) => item.id).join(',');
@@ -149,6 +171,8 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
       inboxDialogueFor(loading, loadError !== null, pending.length, history.length),
     );
   }, [history.length, loadError, loading, onDialogueChange, pending.length]);
+
+  useEffect(() => onLoadingChange?.(loading), [loading, onLoadingChange]);
 
   const toggleHistory = (id: string) => {
     setOpenIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -216,11 +240,11 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
     <>
       <PanelFrame
         testId="desk-inbox-panel"
-        title="수신함"
-        badge={pending.length > 0 ? pending.length : undefined}
+        title="전송 목록"
         onBackHome={onBackHome}
         onRefresh={canLoad ? () => void loadInbox('refresh') : undefined}
         refreshing={refreshing}
+        beforeScroll={tabs}
         customBody={
           <div className="pc-panel-body">
             <div className="pc-panel-scroll inbox-list" data-testid="desk-inbox-list">
@@ -228,12 +252,12 @@ export function InboxPanel({ state, onBackHome, onAnnounceStatus, onDialogueChan
 
               {loading ? (
                 <ListCenter
-                  title="수신함을 불러오는 중이에요..."
+                  title="받은 전송을 불러오는 중이에요..."
                   loading
                   testId="desk-inbox-loading"
                 />
               ) : isEmpty ? (
-                <ListCenter title="수신함이 비어 있어요" testId="desk-inbox-empty" />
+                <ListCenter title="받은 전송이 없어요" testId="desk-inbox-empty" />
               ) : (
                 <>
                   {pending.length > 0 && (

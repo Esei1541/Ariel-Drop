@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react';
 import { isDesktop } from '../desktop/bridge';
-
-// A phone held sideways gets the PC layout. Below 600px the width alone decides, because an open
-// keyboard also makes a portrait phone wider than tall.
-export const MOBILE_MEDIA_QUERY = '(max-width: 599px), (max-width: 767px) and (orientation: portrait)';
+import { MOBILE_MEDIA_QUERY } from '../utils/viewport';
 
 /** The desktop app keeps the PC layout in a window of any size. */
 function readIsMobileViewport(): boolean {

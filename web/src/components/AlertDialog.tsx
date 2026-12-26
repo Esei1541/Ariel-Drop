@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { modalHost, useModal } from '../hooks/useModal';
 import { formatCapacity } from '../utils/format';
 import type { EvictionSummary } from '../types/api';
 import { Icon } from './Icon';
@@ -9,12 +10,13 @@ export function describeBundles({ bundleCount, totalBytes }: EvictionSummary): s
   return `${bundleCount}개, ${formatCapacity(totalBytes)}`;
 }
 
-/** Asks before bundles get deleted. */
+/** Asks before something gets deleted, or where a `link` needs a setting first. */
 export function AlertDialog({
   title,
   text,
   note,
   confirmLabel,
+  link = false,
   busy = false,
   onConfirm,
   onCancel,
@@ -24,26 +26,14 @@ export function AlertDialog({
   /** Line with a bookmark, for bundles the user wanted to keep. */
   note?: string;
   confirmLabel: string;
+  /** Golden with a link instead of the red warning. */
+  link?: boolean;
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-
-  useEffect(() => {
-    const previous = document.activeElement;
-    cancelRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancelRef.current();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
+  useModal(cancelRef, onCancel);
 
   return createPortal(
     <div
@@ -60,8 +50,8 @@ export function AlertDialog({
         aria-labelledby="alert-title"
         data-testid="alert-dialog"
       >
-        <div className="alert-icon">
-          <Icon name="circleAlert" size={24} />
+        <div className={`alert-icon ${link ? 'gold' : ''}`}>
+          <Icon name={link ? 'link' : 'circleAlert'} size={24} />
         </div>
         <div className="alert-title" id="alert-title">
           {title}
@@ -85,7 +75,7 @@ export function AlertDialog({
           </button>
           <button
             type="button"
-            className="ariel-btn rose-strong"
+            className={`ariel-btn ${link ? 'royal' : 'rose-strong'}`}
             data-testid="alert-confirm-btn"
             disabled={busy}
             onClick={onConfirm}
@@ -95,8 +85,7 @@ export function AlertDialog({
         </div>
       </div>
     </div>,
-    // Inside the screen, whose styles scale the panel on PC.
-    document.querySelector('.screen-pc, .screen-mobile') ?? document.body,
+    modalHost(),
   );
 }
 

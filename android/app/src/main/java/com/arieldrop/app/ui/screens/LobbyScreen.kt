@@ -507,16 +507,11 @@ private fun LobbyInboxButton(
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val count = if (state.deviceStatus == com.arieldrop.app.core.model.DeviceStatus.APPROVED) {
-        state.pendingIncomingTransfers.size
-    } else {
-        0
-    }
     LobbySideButton(
-        label = "수신함",
+        label = "전송 목록",
         icon = ArielIcon.INBOX,
         onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.INBOX)) },
-        countBadge = count,
+        countBadge = state.pendingTransferCount,
         countBadgeTag = "lobby_inbox_badge",
         modifier = modifier.testTag("lobby_inbox_button"),
     )

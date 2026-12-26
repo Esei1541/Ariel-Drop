@@ -4,7 +4,7 @@ import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
 import { BundleEditPanel } from '../src/components/BundleEditPanel';
 import { StorageSettingsCard } from '../src/components/StorageSettingsCard';
-import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type { BundleDto, StorageDto, StorageListResponse } from '../src/types/api';
 import { GB, makeStorage, storageList } from './storageFixtures';
 
@@ -144,7 +144,6 @@ describe('picking a storage', () => {
     expect(seen()).toEqual([]);
     fireEvent.click(screen.getByTestId('pc-nav-download'));
     await waitFor(() => expect(seen()).toEqual(['default']));
-    expect(screen.queryByTestId('panel-count-badge')).toBeNull();
     // Outside the lobby the card only tells which storage is shown.
     expect(card().tagName).toBe('DIV');
 

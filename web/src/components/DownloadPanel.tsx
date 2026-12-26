@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiClientError, batchDeleteBundles, toggleBundleBookmark } from '../api/client';
+import {
+  ApiClientError,
+  batchDeleteBundles,
+  fetchShareAddress,
+  toggleBundleBookmark,
+} from '../api/client';
 import type { ArielExpression } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
 import {
@@ -20,6 +25,7 @@ import {
 } from '../utils/bundleQuery';
 import { isPreviewableFile } from '../document/documentTypes';
 import { formatBytes, formatDateTime } from '../utils/format';
+import { AlertDialog } from './AlertDialog';
 import { DownloadSearchBar, type DownloadSearchBarHandle } from './DownloadSearchBar';
 import { FileCard } from './FileCard';
 import { FileRail } from './FileRail';
@@ -28,6 +34,7 @@ import { LightboxModal } from './LightboxModal';
 import { ListCenter } from './ListCenter';
 import { PanelFrame } from './PanelFrame';
 import type { DownloadPanelProps } from './panelTypes';
+import { CreateShareDialog } from './ShareDialog';
 import { StorageTitle } from './StoragePicker';
 
 const SAVE_ALL_INTERVAL_MS = 200;
@@ -49,6 +56,7 @@ interface BundleCardProps {
   onSearchTag: (tag: string) => void;
   onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
+  onOpenShareSettings?: () => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
   onAnnounceStatus?: (text: string, expr?: ArielExpression) => void;
 }
@@ -60,11 +68,14 @@ function BundleCard({
   onSearchTag,
   onEditBundle,
   onBundleUpdated,
+  onOpenShareSettings,
   onTriggerDialogue,
   onAnnounceStatus,
 }: BundleCardProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [bookmarking, setBookmarking] = useState(false);
+  /** `asking` for the address of the links, without which a link cannot be made. */
+  const [sharing, setSharing] = useState<'asking' | 'form' | 'no-address' | null>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
 
@@ -144,6 +155,19 @@ function BundleCard({
     }
   };
 
+  const openShare = async () => {
+    setSharing('asking');
+    setActionError(null);
+    try {
+      setSharing((await fetchShareAddress()).url === null ? 'no-address' : 'form');
+    } catch (err) {
+      setSharing(null);
+      setActionError(
+        err instanceof ApiClientError ? err.message : '외부 공유 주소를 확인하지 못했습니다.',
+      );
+    }
+  };
+
   const startFileDownload = (file: FileDto) => {
     if (isDesktop) {
       void saveInApp([appFile(file)]);
@@ -196,6 +220,17 @@ function BundleCard({
             )
           ) : (
             <span className="bundle-corner-actions">
+              <button
+                type="button"
+                className="icon-btn-frameless share-btn"
+                data-testid={`bundle-share-btn-${bundle.id}`}
+                aria-label="외부 공유"
+                title="외부 공유"
+                disabled={sharing === 'asking'}
+                onClick={() => void openShare()}
+              >
+                <Icon name="link" size={16} />
+              </button>
               <button
                 type="button"
                 className="icon-btn-frameless edit-btn"
@@ -336,6 +371,23 @@ function BundleCard({
           </div>
         )}
 
+        {sharing === 'form' && (
+          <CreateShareDialog
+            bundle={bundle}
+            onAddressMissing={() => setSharing('no-address')}
+            onClose={() => setSharing(null)}
+          />
+        )}
+        {sharing === 'no-address' && (
+          <AlertDialog
+            link
+            title="외부 공유 주소를 먼저 정해 주세요"
+            confirmLabel="설정"
+            onConfirm={() => onOpenShareSettings?.()}
+            onCancel={() => setSharing(null)}
+          />
+        )}
+
         {previewIndex >= 0 && (
           <LightboxModal
             files={mediaFiles}
@@ -381,6 +433,7 @@ export function DownloadPanel({
   onEditBundle,
   onBundleUpdated,
   onBundlesDeleted,
+  onOpenShareSettings,
   notice,
   downloads = [],
 }: DownloadPanelProps) {
@@ -661,6 +714,7 @@ export function DownloadPanel({
           onSearchTag={(tag) => searchBarRef.current?.searchTag(tag)}
           onEditBundle={onEditBundle}
           onBundleUpdated={onBundleUpdated}
+          onOpenShareSettings={onOpenShareSettings}
           onTriggerDialogue={onTriggerDialogue}
           onAnnounceStatus={onAnnounceStatus}
         />

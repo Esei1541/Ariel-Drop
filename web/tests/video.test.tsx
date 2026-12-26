@@ -6,7 +6,7 @@ import { DownloadPanel } from '../src/components/DownloadPanel';
 import { FileCard } from '../src/components/FileCard';
 import { LightboxModal } from '../src/components/LightboxModal';
 import { UploadPanel } from '../src/components/UploadPanel';
-import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type {
   BundleDto,
   FileDto,

@@ -67,6 +67,7 @@ import com.arieldrop.app.ui.state.DirectInboxUiState
 import com.arieldrop.app.ui.state.DirectReceiveUiState
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.TransferTab
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -886,7 +887,12 @@ class DocumentScreenTest {
 
     @Test
     fun theInboxOpensDocuments() {
-        render(state(ScreenRoute.INBOX).copy(directInbox = DirectInboxUiState(pending = listOf(transfer))))
+        render(
+            state(ScreenRoute.INBOX).copy(
+                transferTab = TransferTab.RECEIVE,
+                directInbox = DirectInboxUiState(pending = listOf(transfer)),
+            ),
+        )
         checkTransferFile("inbox_preview_f1")
     }
 }

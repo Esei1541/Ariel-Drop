@@ -23,15 +23,15 @@ import { DevicesPanel } from './components/DevicesPanel';
 import { DirectTransferPanel } from './components/DirectTransferPanel';
 import { DownloadPanel } from './components/DownloadPanel';
 import { MobileTitleBar, PcHeader } from './components/HeaderBar';
-import { MobileLobbyTop, PcLobbyPanel } from './components/LobbyView';
+import { MobileLobbyTop, PcLobbyCorner, PcLobbyPanel } from './components/LobbyView';
 import type { ActiveView } from './components/panelTypes';
+import { TransferPanel } from './components/TransferPanel';
 import { UploadPanel } from './components/UploadPanel';
 import { VideoSettingsContext } from './components/VideoControls';
 import { WebSettingsPanel } from './components/WebSettingsPanel';
 import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
-import { InboxPanel } from './desktop/InboxPanel';
 import { ReceivePanel } from './desktop/ReceivePanel';
 import { SettingsPanel } from './desktop/SettingsPanel';
 import { useDesktopState } from './desktop/useDesktop';
@@ -69,13 +69,24 @@ const WEB_SETTINGS_LINE: DialogueEntry = {
 const DESKTOP_VIEWS: Record<string, ActiveView> = {
   '/connection': 'connection',
   '/receive': 'receive',
-  '/inbox': 'inbox',
 };
 
 /** Screens of the desktop app with the narrower speech bubble of its design. */
-const DESK_ONLY_VIEWS = new Set<ActiveView>(['lobby', 'settings', 'connection', 'receive', 'inbox']);
+const DESK_ONLY_VIEWS = new Set<ActiveView>([
+  'lobby',
+  'settings',
+  'connection',
+  'receive',
+  'transfers',
+]);
 /** Screens a missed transfer does not replace: files may be getting picked, or one is shown. */
-const KEPT_ON_FOCUS = new Set<ActiveView>(['upload', 'edit', 'direct', 'receive', 'inbox']);
+const KEPT_ON_FOCUS = new Set<ActiveView>([
+  'upload',
+  'edit',
+  'direct',
+  'receive',
+  'transfers',
+]);
 
 function isDownloadOrEdit(view: ActiveView): boolean {
   return view === 'download' || view === 'edit';
@@ -106,6 +117,7 @@ function viewFromPathname(pathname: string): ActiveView {
   if (pathname === '/devices') return 'devices';
   if (pathname === '/direct') return 'direct';
   if (pathname === '/settings') return 'settings';
+  if (pathname === '/transfers') return 'transfers';
   return 'lobby';
 }
 
@@ -177,6 +189,8 @@ export function App() {
   /** What the download screen looks for right now. */
   const [downloadQuery, setDownloadQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
   const bundleQueryRef = useRef<BundleQuery>(EMPTY_BUNDLE_QUERY);
+  /** The settings open for the address of the links, which the download screen lacked. */
+  const [focusShareAddress, setFocusShareAddress] = useState(false);
   const [editingBundle, setEditingBundle] = useState<BundleDto | null>(null);
   /** What `bundles` is the answer to. */
   const [loadedQuery, setLoadedQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
@@ -1041,6 +1055,10 @@ export function App() {
     if (activeView === 'receive' && receiveId !== null) offeredRef.current.add(receiveId);
   }, [activeView, receiveId]);
 
+  useEffect(() => {
+    if (activeView !== 'settings') setFocusShareAddress(false);
+  }, [activeView]);
+
   const senderName = desktopState?.pending.find((item) => item.id === receiveId)?.senderName;
   const autoReceive = desktopState?.autoReceive;
   useEffect(() => {
@@ -1076,8 +1094,8 @@ export function App() {
     else navigateTo('lobby');
   };
 
-  const handleInboxDialogueChange = useCallback((line: DialogueEntry) => {
-    if (activeViewRef.current !== 'inbox') return;
+  const handleTransferDialogueChange = useCallback((line: DialogueEntry) => {
+    if (activeViewRef.current !== 'transfers') return;
     if (statusRevertTimerRef.current !== null) {
       fallbackDialogueRef.current = line;
       return;
@@ -1092,11 +1110,17 @@ export function App() {
 
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
+  const openShareSettings = () => {
+    setFocusShareAddress(true);
+    navigateTo('settings');
+  };
   const storageItems = storages?.items ?? [];
-  const storageSettings = {
+  const sharedSettings = {
     storages,
     failed: storagesFailed,
     onChanged: reloadStorages,
+    focusShareAddress,
+    onAnnounceStatus: announceStatus,
   };
   // Leaving the screen would drop picked files and unsaved changes.
   const openVideoSettings =
@@ -1152,13 +1176,13 @@ export function App() {
                     <MobileLobbyCharacter
                       dialogue={dialogue}
                       onTapCharacter={tapAmbient}
+                      onOpenTransfers={() => navigateTo('transfers')}
                       onOpenSettings={() => navigateTo('settings')}
                     />
                   </>
                 ) : (
                   <PcLobbyPanel
                     unseenCount={storage?.unseenCount ?? 0}
-                    pendingCount={pendingCount}
                     inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
                     updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                     onNavigate={navigateTo}
@@ -1166,14 +1190,13 @@ export function App() {
                 ))}
 
               {!isDesktop && activeView === 'settings' && (
-                <WebSettingsPanel onBackHome={goHome} {...storageSettings} />
+                <WebSettingsPanel onBackHome={goHome} {...sharedSettings} />
               )}
               {desktopState && activeView === 'settings' && (
                 <SettingsPanel
                   state={desktopState}
                   onBackHome={goHome}
-                  onAnnounceStatus={announceStatus}
-                  {...storageSettings}
+                  {...sharedSettings}
                 />
               )}
               {desktopState && activeView === 'connection' && (
@@ -1183,12 +1206,13 @@ export function App() {
                   onAnnounceStatus={announceStatus}
                 />
               )}
-              {desktopState && activeView === 'inbox' && (
-                <InboxPanel
-                  state={desktopState}
+              {(!isDesktop || desktopState !== null) && activeView === 'transfers' && (
+                <TransferPanel
+                  desktopState={desktopState}
                   onBackHome={goHome}
                   onAnnounceStatus={announceStatus}
-                  onDialogueChange={handleInboxDialogueChange}
+                  onDialogueChange={handleTransferDialogueChange}
+                  onTabChange={clearStatusRevert}
                 />
               )}
               {desktopState && activeView === 'receive' && receiveId !== null && (
@@ -1254,6 +1278,7 @@ export function App() {
                   onEditBundle={openBundleEdit}
                   onBundleUpdated={handleBundleUpdated}
                   onBundlesDeleted={handleBundlesDeleted}
+                  onOpenShareSettings={openShareSettings}
                   notice={unapproved || undefined}
                   downloads={desktopState?.downloads}
                 />
@@ -1299,6 +1324,9 @@ export function App() {
         </main>
       </div>
 
+      {!isMobile && !isDesktop && activeView === 'lobby' && (
+        <PcLobbyCorner pendingCount={pendingCount} onOpenDevices={() => navigateTo('devices')} />
+      )}
       {isMobile && activeView !== 'lobby' && !isDirect && (
         <MobilePortraitDock dialogue={dialogue} onTapCharacter={tapAmbient} />
       )}

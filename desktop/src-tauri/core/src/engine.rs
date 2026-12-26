@@ -573,7 +573,9 @@ impl Engine {
                 | "/api/v1/tags"
                 | "/api/v1/direct-transfers/inbox"
                 | "/api/v1/direct-transfers/targets"
-                | "/api/v1/direct-transfers/storage",
+                | "/api/v1/direct-transfers/storage"
+                | "/api/v1/shares"
+                | "/api/v1/share-address",
             ) => Method::GET,
             ("GET", route)
                 if matches!(
@@ -585,17 +587,30 @@ impl Engine {
             {
                 Method::GET
             }
+            ("PATCH", "/api/v1/share-address") => Method::PATCH,
             ("PATCH", route)
                 if matches!(
                     segments(route).as_slice(),
-                    ["bundles", _, "bookmark"] | ["storages", _]
+                    ["bundles", _, "bookmark"] | ["storages" | "shares", _]
                 ) =>
             {
                 Method::PATCH
             }
-            ("POST", "/api/v1/bundles/batch-delete" | "/api/v1/storages") => Method::POST,
-            ("POST", route) if matches!(segments(route).as_slice(), ["storages", _, "seen"]) => Method::POST,
-            ("DELETE", route) if matches!(segments(route).as_slice(), ["bundles" | "storages", _]) => {
+            (
+                "POST",
+                "/api/v1/bundles/batch-delete" | "/api/v1/storages" | "/api/v1/share-address/check",
+            ) => Method::POST,
+            ("POST", route)
+                if matches!(
+                    segments(route).as_slice(),
+                    ["storages", _, "seen"] | ["bundles", _, "shares"]
+                ) =>
+            {
+                Method::POST
+            }
+            ("DELETE", route)
+                if matches!(segments(route).as_slice(), ["bundles" | "storages" | "shares", _]) =>
+            {
                 Method::DELETE
             }
             _ => return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
@@ -1708,6 +1723,38 @@ mod tests {
                 let error = engine.request("GET", &format!("{owner}/{refused}"), None).await.unwrap_err();
                 assert_eq!(error.code, "FORBIDDEN", "{refused}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn lets_pages_manage_shares() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let code = |method: &'static str, path: &'static str| {
+            let engine = engine.clone();
+            async move { engine.request(method, path, None).await.unwrap_err().code }
+        };
+        for (method, path) in [
+            ("GET", "/api/v1/shares"),
+            ("POST", "/api/v1/bundles/b-1/shares"),
+            ("PATCH", "/api/v1/shares/s-1"),
+            ("DELETE", "/api/v1/shares/s-1"),
+            ("GET", "/api/v1/share-address"),
+            ("PATCH", "/api/v1/share-address"),
+            ("POST", "/api/v1/share-address/check"),
+        ] {
+            assert_eq!(code(method, path).await, "UNREGISTERED", "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/api/v1/shares"),
+            ("GET", "/api/v1/shares/s-1"),
+            ("PATCH", "/api/v1/shares/../devices"),
+            ("DELETE", "/api/v1/shares/s-1/x"),
+            ("DELETE", "/api/v1/share-address"),
+            ("GET", "/api/v1/share-address/check"),
+            ("POST", "/api/v1/bundles/b-1/shares/x"),
+        ] {
+            assert_eq!(code(method, path).await, "FORBIDDEN", "{method} {path}");
         }
     }
 

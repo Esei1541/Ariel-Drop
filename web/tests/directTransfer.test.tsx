@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../src/api/client';
 import { App } from '../src/App';
 import { DirectTransferPanel } from '../src/components/DirectTransferPanel';
-import { MobileLobbyTop, PcLobbyPanel } from '../src/components/LobbyView';
+import { MobileLobbyTop, PcLobbyCorner, PcLobbyPanel } from '../src/components/LobbyView';
 import { withRo } from '../src/utils/format';
 import { GB, makeStorage } from './storageFixtures';
 
@@ -50,20 +50,33 @@ describe('withRo Korean particle helper', () => {
 });
 
 describe('LobbyView direct transfer overhaul', () => {
-  it('renders PC lobby with Upload/Download major tiles and Direct/Devices equal-weight buttons', () => {
+  it('renders PC lobby with Upload/Download major tiles and Direct/Transfer/Settings equal-weight buttons, and devices in the corner', () => {
     const onNavigate = vi.fn();
-    render(<PcLobbyPanel unseenCount={4} pendingCount={2} onNavigate={onNavigate} />);
+    const onOpenDevices = vi.fn();
+    render(
+      <>
+        <PcLobbyPanel unseenCount={4} onNavigate={onNavigate} />
+        <PcLobbyCorner pendingCount={2} onOpenDevices={onOpenDevices} />
+      </>,
+    );
 
     expect(screen.getByTestId('pc-nav-upload')).toBeInTheDocument();
     expect(screen.getByTestId('pc-nav-download')).toBeInTheDocument();
     expect(screen.getByTestId('pc-nav-direct')).toHaveTextContent('DIRECT');
     expect(screen.getByTestId('pc-nav-direct')).toHaveTextContent('직접 전송');
-    expect(screen.getByTestId('pc-nav-devices')).toHaveTextContent('DEVICES');
+    expect(screen.getByTestId('pc-nav-transfers')).toHaveTextContent('TRANSFER');
+    expect(screen.getByTestId('pc-nav-transfers')).toHaveTextContent('전송 목록');
+    expect(screen.queryByTestId('pc-inbox-badge')).toBeNull();
+    expect(screen.getByTestId('pc-nav-devices')).toHaveClass('side-action-btn');
     expect(screen.getByTestId('pc-nav-devices')).toHaveTextContent('기기 관리');
     expect(screen.getByTestId('pc-pending-badge')).toHaveTextContent('2');
 
     fireEvent.click(screen.getByTestId('pc-nav-direct'));
     expect(onNavigate).toHaveBeenCalledWith('direct');
+    fireEvent.click(screen.getByTestId('pc-nav-transfers'));
+    expect(onNavigate).toHaveBeenCalledWith('transfers');
+    fireEvent.click(screen.getByTestId('pc-nav-devices'));
+    expect(onOpenDevices).toHaveBeenCalled();
   });
 
   it('renders mobile lobby STORAGE inside frosted card and the direct button under the tiles', () => {

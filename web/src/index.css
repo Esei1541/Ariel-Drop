@@ -133,19 +133,6 @@ a.ariel-btn {
   padding: 0 6px;
 }
 
-.header-badge {
-  height: 24px;
-  min-width: 24px;
-  padding: 0 7px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Mobile lobby */
 .ariel-titlebar {
   padding-top: calc(env(safe-area-inset-top) + 6px);
@@ -272,7 +259,8 @@ a.ariel-btn {
 
 /* Clear of the fade at the end of the scrolling body. */
 .edit-banners .notice-banner,
-.storage-form {
+.storage-form,
+.share-set {
   scroll-margin-block: 16px;
 }
 
@@ -969,4 +957,25 @@ ul.file-rail {
 
 .sheet-tiles .menu-tile .title {
   font-size: 18px;
+}
+
+/* Shares */
+.share-dialog {
+  outline: none;
+}
+
+.sheet-panel.share-dialog {
+  max-height: calc(100% - 48px - env(safe-area-inset-top));
+}
+
+.share-field-head.alone {
+  margin-bottom: 0;
+}
+
+.share-dialog .notice-banner {
+  margin-top: calc(18px * var(--ss));
+}
+
+.share-set .notice-banner {
+  margin-top: calc(10px * var(--ss));
 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -57,7 +58,6 @@ import com.arieldrop.app.ui.components.ArielRefreshIcon
 import com.arieldrop.app.ui.components.ArielSpinner
 import com.arieldrop.app.ui.components.CenteredStatus
 import com.arieldrop.app.ui.components.FileRail
-import com.arieldrop.app.ui.components.FloatingCountBadge
 import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.TransferProgressView
@@ -69,10 +69,12 @@ import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.DirectInboxUiState
+import com.arieldrop.app.ui.state.TransferTab
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
+import com.arieldrop.app.ui.theme.FilterTab
 import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.RoseNotice
 import com.arieldrop.app.ui.theme.SectionKicker
@@ -121,42 +123,50 @@ private fun DirectTransferFileDto.toInboxRailFile() = RailFile(
     extensionTag = "inbox_ext_$id",
 )
 
+/** Below the tabs of the transfer list. */
+internal val TransferListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
+
 private suspend fun decodeInboxThumbnail(bytes: ByteArray?): ImageBitmap? = bytes?.let {
     withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
 }
 
-private data class InboxStatusStyle(
+internal data class TransferStatusStyle(
     val label: String,
     val background: Color,
     val content: Color,
     val dot: Color,
 )
 
-private fun statusStyleFor(status: DirectTransferStatus): InboxStatusStyle = when (status) {
-    DirectTransferStatus.PENDING -> InboxStatusStyle(
+/** Something is over and can no longer be used. */
+internal fun endedStatusStyle(label: String) = TransferStatusStyle(
+    label = label,
+    background = Color(0x29948590),
+    content = ArielColors.InkSub,
+    dot = ArielColors.InkMuted,
+)
+
+internal fun activeStatusStyle(label: String) = TransferStatusStyle(
+    label = label,
+    background = Color(0x1F2F9E66),
+    content = Color(0xFF217A4D),
+    dot = Color(0xFF2F9E66),
+)
+
+private fun statusStyleFor(status: DirectTransferStatus): TransferStatusStyle = when (status) {
+    DirectTransferStatus.PENDING -> TransferStatusStyle(
         label = "대기 중",
         background = Color(0x29CEA24E),
         content = ArielColors.GoldDeep,
         dot = ArielColors.GoldRoyal,
     )
-    DirectTransferStatus.RECEIVED -> InboxStatusStyle(
-        label = "수신 완료",
-        background = Color(0x1F2F9E66),
-        content = Color(0xFF217A4D),
-        dot = Color(0xFF2F9E66),
-    )
-    DirectTransferStatus.REJECTED -> InboxStatusStyle(
+    DirectTransferStatus.RECEIVED -> activeStatusStyle("수신 완료")
+    DirectTransferStatus.REJECTED -> TransferStatusStyle(
         label = "거절됨",
         background = Color(0x1AC83E5D),
         content = ArielColors.Rose,
         dot = ArielColors.Rose,
     )
-    DirectTransferStatus.EXPIRED -> InboxStatusStyle(
-        label = "만료됨",
-        background = Color(0x29948590),
-        content = ArielColors.InkSub,
-        dot = ArielColors.InkMuted,
-    )
+    DirectTransferStatus.EXPIRED -> endedStatusStyle("만료됨")
 }
 
 @Composable
@@ -168,43 +178,44 @@ fun InboxScreen(
     modifier: Modifier = Modifier,
 ) {
     val inbox = state.directInbox
-    val pendingCount = inbox.pending.size
+    val shares = state.shares
     var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     InnerScreen(
-        title = "수신함",
+        title = "전송 목록",
         state = state,
         onIntent = onIntent,
         modifier = modifier,
-        besideTitle = pendingCount.takeIf { it > 0 }?.let { count ->
-            { FloatingCountBadge(count = count, tag = "inbox_count_badge", size = 24.dp, floating = false) }
-        },
         headerAction = {
             if (state.deviceStatus == DeviceStatus.APPROVED) {
                 ArielFramelessIconButton(
                     contentDescription = "새로고침",
-                    onClick = { onIntent(ArielIntent.RefreshInbox) },
-                    enabled = !inbox.isLoading && !inbox.isRefreshing,
+                    onClick = { onIntent(ArielIntent.RefreshTransfers) },
+                    enabled = !inbox.isLoading && !inbox.isRefreshing && !shares.isLoading && !shares.isRefreshing,
                     disabledAlpha = 1f,
                     modifier = Modifier.testTag("inbox_refresh_button"),
                 ) {
                     ArielRefreshIcon(
                         color = ArielColors.GoldDeep,
                         size = 19.dp,
-                        spinning = inbox.isRefreshing,
+                        spinning = inbox.isRefreshing || shares.isRefreshing,
                     )
                 }
             }
         },
+        keepHeaderBottomGap = true,
     ) { bodyModifier ->
-        Box(bodyModifier.testTag("inbox_screen")) {
+        Column(bodyModifier.testTag("inbox_screen")) {
+            TransferTabs(state, onIntent)
             when {
+                state.transferTab == TransferTab.SHARE ->
+                    ShareList(shares, onIntent, Modifier.fillMaxSize())
                 inbox.isLoading && inbox.pending.isEmpty() && inbox.history.isEmpty() -> {
                     CenteredStatus(
-                        text = "수신함을 불러오는 중이에요...",
+                        text = "받은 전송을 불러오는 중이에요...",
                         above = { ArielSpinner(size = 36.dp, strokeWidth = 3.5.dp) },
                         modifier = Modifier
-                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp)
+                            .padding(TransferListPadding)
                             .testTag("inbox_loading")
                             .fillMaxSize()
                             .innerCard()
@@ -215,7 +226,7 @@ fun InboxScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
+                            .padding(TransferListPadding),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val errorMsg = inbox.errorMessage
@@ -226,7 +237,7 @@ fun InboxScreen(
                             )
                         } else {
                             CenteredStatus(
-                                text = "수신함이 비어 있어요",
+                                text = "받은 전송이 없어요",
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
@@ -273,6 +284,36 @@ fun InboxScreen(
     }
 }
 
+/** Numbers of the links and of the transfers that are not received yet. A tab that is loading shows none. */
+@Composable
+private fun TransferTabs(state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    val shownTab = state.transferTab
+    Row(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp)
+            .fillMaxWidth()
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TransferTab.entries.forEach { tab ->
+            val isShare = tab == TransferTab.SHARE
+            val count = if (isShare) state.shares.items.size else state.pendingTransferCount
+            val isLoading = shownTab == tab && if (isShare) state.shares.isLoading else state.directInbox.isLoading
+            FilterTab(
+                text = if (isShare) "공유" else "수신",
+                active = shownTab == tab,
+                onClick = { onIntent(ArielIntent.SetTransferTab(tab)) },
+                role = Role.Tab,
+                fontSize = 13.5f,
+                count = count.takeIf { it > 0 && !isLoading },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(if (isShare) "transfer_tab_share" else "transfer_tab_receive"),
+            )
+        }
+    }
+}
+
 @Composable
 private fun InboxListBody(
     inbox: DirectInboxUiState,
@@ -289,7 +330,7 @@ private fun InboxListBody(
         modifier = modifier
             .verticalEdgeFade(listState)
             .testTag("inbox_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
+        contentPadding = TransferListPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         inbox.errorMessage?.let { errorMsg ->
@@ -384,8 +425,7 @@ private fun InboxListBody(
 }
 
 @Composable
-private fun InboxStatusPill(status: DirectTransferStatus) {
-    val style = statusStyleFor(status)
+internal fun TransferStatusPill(style: TransferStatusStyle) {
     Row(
         modifier = Modifier
             .height(24.dp)
@@ -461,7 +501,7 @@ private fun InboxPendingCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    InboxStatusPill(transfer.status)
+                    TransferStatusPill(statusStyleFor(transfer.status))
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -628,7 +668,7 @@ private fun InboxHistoryCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    InboxStatusPill(transfer.status)
+                    TransferStatusPill(statusStyleFor(transfer.status))
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
