@@ -59,11 +59,14 @@ fun StatusPill(
     text: String,
     dotColor: Color,
     modifier: Modifier = Modifier,
+    /** The small one beside the title of a settings card. */
+    compact: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
+    val textSize = if (compact) 11.5f else 12.5f
     Row(
         modifier = modifier
-            .height(34.dp)
+            .height(if (compact) 26.dp else 34.dp)
             .cssShadow(PillShape, 2.dp, 8.dp, ArielColors.ShadowGold.copy(alpha = 0.08f))
             .clip(PillShape)
             .background(ArielColors.PanelSurface)
@@ -75,7 +78,7 @@ fun StatusPill(
                     Modifier.semantics(mergeDescendants = true) {}
                 },
             )
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = if (compact) 11.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -86,9 +89,9 @@ fun StatusPill(
         )
         ArielText(
             text = text,
-            size = 12.5f,
+            size = textSize,
             weight = FontWeight.Bold,
-            lineHeight = 12.5f,
+            lineHeight = textSize,
             maxLines = 1,
             modifier = Modifier.offset(y = (-0.5).dp),
         )

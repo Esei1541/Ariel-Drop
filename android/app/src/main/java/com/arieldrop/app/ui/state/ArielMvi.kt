@@ -11,6 +11,7 @@ import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.ServerCapacityDto
+import com.arieldrop.app.core.model.ShareAddressMode
 import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
@@ -277,6 +278,9 @@ data class ArielUiState(
     val directTransfer: DirectTransferUiState = DirectTransferUiState(),
     val directReceive: DirectReceiveUiState = DirectReceiveUiState(),
     val directInbox: DirectInboxUiState = DirectInboxUiState(),
+    val transferTab: TransferTab = TransferTab.SHARE,
+    val shares: SharesUiState = SharesUiState(),
+    val shareAddress: ShareAddressUiState = ShareAddressUiState(),
     val pendingIncomingTransfers: List<DirectTransferDto> = emptyList(),
     val bundleEdit: BundleEditUiState = BundleEditUiState(),
 ) {
@@ -319,6 +323,10 @@ data class ArielUiState(
     /** Bundles of [storage] this device has not seen yet. */
     val unseenBundleCount: Int
         get() = if (deviceStatus == DeviceStatus.APPROVED) storage?.unseenCount ?: 0 else 0
+
+    /** Direct transfers this device has not received yet. */
+    val pendingTransferCount: Int
+        get() = if (deviceStatus == DeviceStatus.APPROVED) pendingIncomingTransfers.size else 0
 
     fun findStorage(id: String?): StorageDto? = storages.find { it.id == id }
 
@@ -642,10 +650,37 @@ sealed interface ArielIntent {
     data object RejectIncomingDirectTransfer : ArielIntent
     data object RefreshIncomingDirectTransfer : ArielIntent
 
-    data object RefreshInbox : ArielIntent
+    data class SetTransferTab(val tab: TransferTab) : ArielIntent
+    data object RefreshTransfers : ArielIntent
     data class AcceptInboxTransfer(val transferId: String) : ArielIntent
     data class RejectInboxTransfer(val transferId: String) : ArielIntent
     data class ToggleInboxHistoryExpand(val transferId: String) : ArielIntent
+
+    data class OpenShareForm(val bundle: BundleDto) : ArielIntent
+    data class EditShare(val shareId: String) : ArielIntent
+    data object CloseShareSheet : ArielIntent
+    data class SetShareExpiry(val expiry: ShareExpiry) : ArielIntent
+    data class ShareExpiryInputChanged(val value: String) : ArielIntent
+    data class SetShareExpiryUnit(val unit: ShareExpiryUnit) : ArielIntent
+    data class SetShareLimit(val limit: ShareLimit) : ArielIntent
+    data class ShareLimitInputChanged(val value: String) : ArielIntent
+    data object ToggleShareReset : ArielIntent
+    data class SetSharePasswordOn(val on: Boolean) : ArielIntent
+    data class SharePasswordChanged(val value: String) : ArielIntent
+    data object SubmitShareForm : ArielIntent
+    data class AskRevokeShare(val shareId: String) : ArielIntent
+    data object CancelRevokeShare : ArielIntent
+    data object ConfirmRevokeShare : ArielIntent
+    data object CloseShareAddressNotice : ArielIntent
+    data object OpenShareAddressSettings : ArielIntent
+
+    /** The address of the server is used right away, an own domain only once it is saved. */
+    data class SetShareAddressTab(val tab: ShareAddressMode) : ArielIntent
+    data class ShareAddressInputChanged(val value: String) : ArielIntent
+    data object SaveShareAddress : ArielIntent
+
+    /** Stores an address that could not be checked. */
+    data object KeepShareAddress : ArielIntent
 }
 
 sealed interface ArielEffect {

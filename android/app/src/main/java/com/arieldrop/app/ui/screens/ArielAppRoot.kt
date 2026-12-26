@@ -126,6 +126,11 @@ fun ArielAppRoot(
                     bottomInset = safeInsets.asPaddingValues().calculateBottomPadding(),
                 )
             }
+            ShareOverlays(
+                shares = state.shares,
+                onIntent = onIntent,
+                bottomInset = safeInsets.asPaddingValues().calculateBottomPadding(),
+            )
         }
     }
 }

@@ -54,6 +54,64 @@ export interface DeviceRecord {
   fcmTokenUpdatedAt: number | null;
 }
 
+export interface ShareRecord {
+  id: string;
+  code: string;
+  bundleId: string;
+  createdAt: number;
+  expiresAt: number;
+  /** Null for no limit. */
+  maxDownloads: number | null;
+  usedDownloads: number;
+  passwordHash: string | null;
+  passwordSalt: string | null;
+}
+
+export interface ShareDto {
+  id: string;
+  code: string;
+  /** Null while the server knows no address for links. */
+  url: string | null;
+  bundleId: string;
+  title: string | null;
+  bundleCreatedAt: number;
+  fileCount: number;
+  totalSize: number;
+  createdAt: number;
+  expiresAt: number;
+  maxDownloads: number | null;
+  usedDownloads: number;
+  hasPassword: boolean;
+}
+
+export interface ShareAddressDto {
+  /** Where the apps reach this server from outside. Null until one has. */
+  defaultUrl: string | null;
+  mode: 'default' | 'custom';
+  customUrl: string | null;
+  verified: boolean;
+  /** The address links start with now. */
+  url: string | null;
+  /** Where the owner's domain has to lead to. */
+  connectTarget: string;
+}
+
+/** What the public page of a link gets to know. */
+export type ShareInfoDto =
+  | { state: 'closed' }
+  | { state: 'locked' }
+  | {
+      state: 'open';
+      title: string | null;
+      bundleCreatedAt: number;
+      files: Array<{ name: string; size: number; mimeType: string }>;
+      totalSize: number;
+      expiresAt: number;
+      /** Null for no limit. */
+      remaining: number | null;
+      now: number;
+    };
+
 export interface PublicDeviceDto {
   id: string;
   name: string;

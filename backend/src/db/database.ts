@@ -8,6 +8,7 @@ import type {
   DirectTransferRecord,
   DirectTransferStatus,
   DirectTransferWithFiles,
+  ShareRecord,
   StorageRecord,
 } from '../types.js';
 import { type FileThumbnailMetadata, THUMBNAIL_METADATA_ASSIGNMENTS } from './bundleDatabase.js';
@@ -66,6 +67,18 @@ interface StorageRow {
   created_at: number;
 }
 
+interface ShareRow {
+  id: string;
+  code: string;
+  bundle_id: string;
+  created_at: number;
+  expires_at: number;
+  max_downloads: number | null;
+  used_downloads: number;
+  password_hash: string | null;
+  password_salt: string | null;
+}
+
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS devices (
     id TEXT PRIMARY KEY,
@@ -120,6 +133,25 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_direct_transfer_files_transfer
     ON direct_transfer_files(transfer_id, sort_order ASC);
+
+  -- Bundles are in the databases of their storages, so nothing here can refer to them.
+  CREATE TABLE IF NOT EXISTS shares (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    bundle_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    max_downloads INTEGER CHECK (max_downloads > 0),
+    used_downloads INTEGER NOT NULL DEFAULT 0,
+    password_hash TEXT,
+    password_salt TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_shares_bundle ON shares(bundle_id);
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 
   -- The bundles of a storage are in a database file of their own.
   CREATE TABLE IF NOT EXISTS storages (
@@ -192,7 +224,21 @@ function mapDirectTransferFile(row: DirectTransferFileRow): DirectTransferFileRe
   };
 }
 
-/** Devices, direct transfers and the list of storages, which all storages share. */
+function mapShare(row: ShareRow): ShareRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    bundleId: row.bundle_id,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    maxDownloads: row.max_downloads,
+    usedDownloads: row.used_downloads,
+    passwordHash: row.password_hash,
+    passwordSalt: row.password_salt,
+  };
+}
+
+/** Devices, direct transfers, share links and the list of storages, which all storages share. */
 export class ArielDatabase {
   private readonly db: DatabaseSync;
 
@@ -284,6 +330,111 @@ export class ArielDatabase {
   /** On disk when it returns, so that the database of the storage may be deleted. */
   deleteStorage(id: string): void {
     runDurably(this.db, () => this.db.prepare('DELETE FROM storages WHERE id = ?').run(id));
+  }
+
+  getSetting(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as unknown as
+      | { value: string }
+      | undefined;
+    return row?.value ?? null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
+  }
+
+  insertShare(share: ShareRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO shares
+           (id, code, bundle_id, created_at, expires_at, max_downloads, used_downloads,
+            password_hash, password_salt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        share.id,
+        share.code,
+        share.bundleId,
+        share.createdAt,
+        share.expiresAt,
+        share.maxDownloads,
+        share.usedDownloads,
+        share.passwordHash,
+        share.passwordSalt,
+      );
+  }
+
+  updateShare(share: ShareRecord): void {
+    this.db
+      .prepare(
+        `UPDATE shares
+         SET expires_at = ?, max_downloads = ?, used_downloads = ?, password_hash = ?, password_salt = ?
+         WHERE id = ?`,
+      )
+      .run(
+        share.expiresAt,
+        share.maxDownloads,
+        share.usedDownloads,
+        share.passwordHash,
+        share.passwordSalt,
+        share.id,
+      );
+  }
+
+  /** Links that expire after the given time, newest first. */
+  listShares(expiresAfter: number): ShareRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM shares WHERE expires_at > ? ORDER BY created_at DESC, rowid DESC')
+      .all(expiresAfter) as unknown as ShareRow[];
+    return rows.map(mapShare);
+  }
+
+  listShareIdsOfBundle(bundleId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT id FROM shares WHERE bundle_id = ?')
+      .all(bundleId) as unknown as Array<{ id: string }>;
+    return rows.map(({ id }) => id);
+  }
+
+  getShareById(id: string): ShareRecord | null {
+    const row = this.db.prepare('SELECT * FROM shares WHERE id = ?').get(id) as unknown as
+      | ShareRow
+      | undefined;
+    return row ? mapShare(row) : null;
+  }
+
+  getShareByCode(code: string): ShareRecord | null {
+    const row = this.db.prepare('SELECT * FROM shares WHERE code = ?').get(code) as unknown as
+      | ShareRow
+      | undefined;
+    return row ? mapShare(row) : null;
+  }
+
+  /** Counts a download unless the link has expired or is used up, in which case it returns null. */
+  countShareDownload(code: string, now: number): ShareRecord | null {
+    const row = this.db
+      .prepare(
+        `UPDATE shares
+         SET used_downloads = used_downloads + 1
+         WHERE code = ? AND expires_at > ?
+           AND (max_downloads IS NULL OR used_downloads < max_downloads)
+         RETURNING *`,
+      )
+      .get(code, now) as unknown as ShareRow | undefined;
+    return row ? mapShare(row) : null;
+  }
+
+  deleteShare(id: string): void {
+    this.db.prepare('DELETE FROM shares WHERE id = ?').run(id);
+  }
+
+  deleteExpiredShares(now: number): void {
+    this.db.prepare('DELETE FROM shares WHERE expires_at <= ?').run(now);
   }
 
   registerDevice(input: {

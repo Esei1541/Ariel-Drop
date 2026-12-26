@@ -38,6 +38,9 @@ import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.PublicDeviceDto
+import com.arieldrop.app.core.model.ShareAddressDto
+import com.arieldrop.app.core.model.ShareAddressMode
+import com.arieldrop.app.core.model.ShareDto
 import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StorageStatsDto
@@ -47,10 +50,14 @@ import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.core.model.formatWithKoreanRo
 import java.io.File
+import com.arieldrop.app.core.network.SHARE_ADDRESS_MISSING
+import com.arieldrop.app.core.network.SHARE_LIMIT_BELOW_USED
+import com.arieldrop.app.core.network.SHARE_NOT_FOUND
 import com.arieldrop.app.core.network.STORAGE_NOT_FOUND
 import com.arieldrop.app.core.network.apiErrorMessage
 import com.arieldrop.app.core.network.bundleEditErrorMessage
 import com.arieldrop.app.core.network.requiredEviction
+import com.arieldrop.app.core.network.shareAddressFailure
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
 import com.arieldrop.app.core.video.VideoNetworkType
 import kotlinx.coroutines.CancellationException
@@ -137,6 +144,9 @@ class ArielViewModel(
     private var directInboxActionJob: Job? = null
     private var directSyncJob: Job? = null
     private var directReceiveToggleJob: Job? = null
+    private var shareListJob: Job? = null
+    private var shareAddressJob: Job? = null
+    private var shareCheckJob: Job? = null
     private var statusDialogueRevertJob: Job? = null
     private var fallbackDialogue: DialogueLine? = null
     private var uploadToken = 0L
@@ -146,6 +156,7 @@ class ArielViewModel(
     private var downloadToken = 0L
     private var updateCheckGeneration = 0L
     private var updateDownloadToken = 0L
+    private var shareAddressVersion = 0L
     private var autoUpdateCheckedKey: String? = null
     private var pendingDownload: DownloadRequest? = null
     private var pendingEnableDirectReceiveAfterFolder = false
@@ -245,9 +256,7 @@ class ArielViewModel(
                 updatePolling()
                 if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
                     syncDirectTransferState()
-                    if (_state.value.route == ScreenRoute.INBOX) {
-                        loadDirectTransferInbox(isRefresh = true)
-                    }
+                    if (_state.value.route == ScreenRoute.INBOX) refreshTransfers()
                 }
             }
             ArielIntent.HostStopped -> {
@@ -543,10 +552,48 @@ class ArielViewModel(
             ArielIntent.RefreshIncomingDirectTransfer -> {
                 _state.value.directReceive.transferId?.let { openIncomingDirectTransfer(it) }
             }
-            ArielIntent.RefreshInbox -> loadDirectTransferInbox(isRefresh = true)
+            is ArielIntent.SetTransferTab -> setTransferTab(intent.tab)
+            ArielIntent.RefreshTransfers -> refreshTransfers()
             is ArielIntent.AcceptInboxTransfer -> acceptInboxTransfer(intent.transferId)
             is ArielIntent.RejectInboxTransfer -> rejectInboxTransfer(intent.transferId)
             is ArielIntent.ToggleInboxHistoryExpand -> toggleInboxHistoryExpand(intent.transferId)
+
+            is ArielIntent.OpenShareForm -> openShareForm(intent.bundle)
+            is ArielIntent.EditShare -> updateShares {
+                it.copy(form = it.items.find { share -> share.id == intent.shareId }?.toForm())
+            }
+            ArielIntent.CloseShareSheet -> updateShares { it.copy(form = null, created = null) }
+            is ArielIntent.SetShareExpiry -> updateShareForm { it.copy(expiry = intent.expiry) }
+            is ArielIntent.ShareExpiryInputChanged -> updateShareForm {
+                it.copy(expiryInput = shareNumber(intent.value))
+            }
+            is ArielIntent.SetShareExpiryUnit -> updateShareForm { it.copy(expiryUnit = intent.unit) }
+            is ArielIntent.SetShareLimit -> updateShareForm { it.copy(limit = intent.limit) }
+            is ArielIntent.ShareLimitInputChanged -> updateShareForm { it.copy(limitInput = shareNumber(intent.value)) }
+            ArielIntent.ToggleShareReset -> updateShareForm { it.copy(resetDownloads = !it.resetDownloads) }
+            is ArielIntent.SetSharePasswordOn -> updateShareForm { it.copy(passwordOn = intent.on) }
+            is ArielIntent.SharePasswordChanged -> updateShareForm {
+                it.copy(password = intent.value.takeWithoutHalfPair(SHARE_PASSWORD_MAX_LENGTH))
+            }
+            ArielIntent.SubmitShareForm -> submitShareForm()
+            is ArielIntent.AskRevokeShare -> updateShares {
+                it.copy(revokeTarget = it.items.find { share -> share.id == intent.shareId })
+            }
+            ArielIntent.CancelRevokeShare -> updateShares { it.copy(revokeTarget = null) }
+            ArielIntent.ConfirmRevokeShare -> revokeShare()
+            ArielIntent.CloseShareAddressNotice -> updateShares { it.copy(needsAddress = false) }
+            ArielIntent.OpenShareAddressSettings -> {
+                navigate(ScreenRoute.SETTINGS)
+                updateShareAddress { it.copy(pickedTab = ShareAddressMode.CUSTOM, focusInput = true) }
+            }
+            is ArielIntent.SetShareAddressTab -> setShareAddressTab(intent.tab)
+            is ArielIntent.ShareAddressInputChanged -> {
+                // What was being checked is no longer what is typed.
+                shareCheckJob?.cancel()
+                updateShareAddress { it.copy(input = intent.value, check = null, focusInput = false, errorMessage = null) }
+            }
+            ArielIntent.SaveShareAddress -> saveShareAddress()
+            ArielIntent.KeepShareAddress -> keepShareAddress()
         }
     }
 
@@ -725,8 +772,9 @@ class ArielViewModel(
     /** Every way out of the download screen also ends its delete mode. */
     private fun setRoute(route: ScreenRoute) {
         cancelEvictionCheck()
+        shareCheckJob?.cancel()
         updateShownStorage {
-            it.withoutDeleteMode().withoutStorageOverlays().copy(
+            it.withoutDeleteMode().withoutStorageOverlays().withoutShareOverlays().copy(
                 route = route,
                 viewStorageId = it.viewStorageId.takeIf { route in STORAGE_VIEW_ROUTES },
             )
@@ -743,6 +791,10 @@ class ArielViewModel(
         uploadEviction = null,
         bundleEdit = bundleEdit.copy(eviction = null),
     )
+
+    /** Closes whatever makes or changes a link and forgets an address that is not saved. */
+    private fun ArielUiState.withoutShareOverlays(): ArielUiState =
+        copy(shares = shares.withoutOverlays(), shareAddress = shareAddress.withoutEdits())
 
     /** Applies a change that can make another storage the shown one, whose bundles are not loaded yet. */
     private fun updateShownStorage(change: (ArielUiState) -> ArielUiState) {
@@ -813,6 +865,8 @@ class ArielViewModel(
         searchCategory = BundleSearchCategory.ALL,
         bookmarkOnly = false,
         bundleEdit = BundleEditUiState(),
+        shares = SharesUiState(),
+        shareAddress = ShareAddressUiState(),
     )
 
     /** Forgets selected bundles that are no longer stored. */
@@ -907,6 +961,11 @@ class ArielViewModel(
             return
         }
         clearStatusDialogueRevert()
+        if (route == ScreenRoute.INBOX) {
+            _state.update {
+                it.copy(transferTab = if (it.pendingTransferCount > 0) TransferTab.RECEIVE else TransferTab.SHARE)
+            }
+        }
         _state.update {
             it.copy(
                 dialogue = when (route) {
@@ -923,9 +982,9 @@ class ArielViewModel(
                         },
                     )
                     ScreenRoute.INBOX -> if (it.deviceStatus == DeviceStatus.APPROVED) {
-                        DialogueLine(ArielExpression.DEFAULT, "잠깐만요, 수신함을 확인하고 있어요.")
+                        TransfersLoadingLine
                     } else {
-                        DialogueLine(ArielExpression.DEFAULT, "아직 도착한 직접 전송이 없어요.")
+                        transferDialogue(TransferTab.SHARE, SharesUiState(), DirectInboxUiState())
                     }
                     else -> it.dialogue
                 },
@@ -945,14 +1004,20 @@ class ArielViewModel(
         setRoute(route)
         if (route == ScreenRoute.DOWNLOAD && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             loadData(allowStorageHighLine = false)
+            // The share button needs it to know what to open.
+            loadShareAddress()
         } else if (route == ScreenRoute.UPLOAD) {
             loadTagsForUpload()
         } else if (route == ScreenRoute.SETTINGS && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             loadData(allowStorageHighLine = false, quiet = true)
+            loadShareAddress(onFailure = { message ->
+                updateShareAddress { if (it.address == null) it.copy(errorMessage = message) else it }
+            })
         } else if (route == ScreenRoute.DIRECT_TRANSFER && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             refreshDirectTargets()
         } else if (route == ScreenRoute.INBOX) {
             if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+                loadShares(isRefresh = false)
                 loadDirectTransferInbox(isRefresh = false)
             } else {
                 _state.update {
@@ -960,6 +1025,7 @@ class ArielViewModel(
                         directInbox = DirectInboxUiState(
                             effectiveSaveLocationLabel = resolveEffectiveDirectReceiveLocationLabel(),
                         ),
+                        shares = SharesUiState(),
                     )
                 }
             }
@@ -1046,7 +1112,7 @@ class ArielViewModel(
             serverUrl,
             StoredDeviceRegistration(device.id, device.name, device.fingerprint, device.status),
         )
-        if (device.status != previous) closeStorageOverlays()
+        if (device.status != previous) closeOverlays()
         _state.update {
             val shouldSyncInput = previousRegisteredName == null || it.deviceNameInput == previousRegisteredName
             it.copy(
@@ -1107,7 +1173,7 @@ class ArielViewModel(
                     preferencesStore.saveDeviceRegistration(serverUrl, it.copy(status = DeviceStatus.PENDING))
                 }
             }
-            closeStorageOverlays()
+            closeOverlays()
             _state.update { it.copy(deviceStatus = DeviceStatus.PENDING) }
             updatePolling()
             return true
@@ -1134,6 +1200,7 @@ class ArielViewModel(
         }
         cancelLoad()
         cancelStorageRequests()
+        cancelShareRequests()
         pendingDownload = null
         abortEditSave()
         clearStatusDialogueRevert()
@@ -1181,9 +1248,10 @@ class ArielViewModel(
         }
     }
 
-    private fun closeStorageOverlays() {
+    private fun closeOverlays() {
         cancelEvictionCheck()
-        _state.update { it.withoutStorageOverlays() }
+        shareCheckJob?.cancel()
+        _state.update { it.withoutStorageOverlays().withoutShareOverlays() }
     }
 
     private fun cancelEvictionCheck() {
@@ -1569,6 +1637,7 @@ class ArielViewModel(
         }
         cancelLoad()
         cancelStorageRequests()
+        cancelShareRequests()
         pendingDownload = null
         abortEditSave()
         clearStatusDialogueRevert()
@@ -3802,7 +3871,49 @@ class ArielViewModel(
         }
     }
 
-    private fun loadDirectTransferInbox(isRefresh: Boolean, preserveTemporaryDialogue: Boolean = false) {
+    /** What Ariel says about [tab] of the transfer list. */
+    private fun transferDialogue(tab: TransferTab, shares: SharesUiState, inbox: DirectInboxUiState): DialogueLine {
+        val isShareTab = tab == TransferTab.SHARE
+        return when {
+            (if (isShareTab) shares.isLoading else inbox.isLoading) -> TransfersLoadingLine
+            (if (isShareTab) shares.errorMessage else inbox.errorMessage) != null -> DialogueLine(
+                ArielExpression.SURPRISED,
+                "전송 목록을 불러오지 못했어요. 잠시 후 다시 시도해 봐요.",
+            )
+            !isShareTab -> inboxDialogueFor(inbox.pending.size, inbox.history.size)
+            shares.items.isNotEmpty() -> DialogueLine(
+                ArielExpression.DEFAULT,
+                "지금 밖으로 열어 둔 링크예요. 다 썼으면 닫아요.",
+            )
+            else -> DialogueLine(ArielExpression.DEFAULT, "밖으로 열어 둔 링크가 없어요.")
+        }
+    }
+
+    /** Says what [tab] shows now, or keeps it for the end of a temporary line. Nothing while the other tab is open. */
+    private fun updateTransferDialogue(tab: TransferTab) {
+        val current = _state.value
+        if (current.route != ScreenRoute.INBOX || current.transferTab != tab) return
+        val dialogue = transferDialogue(tab, current.shares, current.directInbox)
+        if (statusDialogueRevertJob != null) {
+            fallbackDialogue = dialogue
+        } else {
+            _state.update { it.copy(dialogue = dialogue) }
+        }
+    }
+
+    private fun setTransferTab(tab: TransferTab) {
+        if (_state.value.transferTab == tab) return
+        clearStatusDialogueRevert()
+        _state.update { it.copy(transferTab = tab) }
+        updateTransferDialogue(tab)
+    }
+
+    private fun refreshTransfers() {
+        loadShares(isRefresh = true)
+        loadDirectTransferInbox(isRefresh = true)
+    }
+
+    private fun loadDirectTransferInbox(isRefresh: Boolean) {
         val snapshot = _state.value
         val deviceId = snapshot.deviceId ?: return
         if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
@@ -3830,15 +3941,8 @@ class ArielViewModel(
                 }
                 activeUrl = resolvedUrl
                 if (!isCurrent(activeUrl, deviceId)) return@launch
-                val nextDialogue = inboxDialogueFor(response.pending.size, response.history.size)
                 _state.update { cur ->
-                    val onInbox = cur.route == ScreenRoute.INBOX
                     cur.copy(
-                        dialogue = if (onInbox && !preserveTemporaryDialogue && statusDialogueRevertJob == null) {
-                            nextDialogue
-                        } else {
-                            cur.dialogue
-                        },
                         pendingIncomingTransfers = response.pending,
                         directInbox = cur.directInbox.copy(
                             pending = response.pending,
@@ -3850,24 +3954,13 @@ class ArielViewModel(
                         ),
                     )
                 }
-                if (_state.value.route == ScreenRoute.INBOX && statusDialogueRevertJob != null) {
-                    fallbackDialogue = nextDialogue
-                }
+                updateTransferDialogue(TransferTab.RECEIVE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return@launch
-                val errorDialogue = DialogueLine(
-                    ArielExpression.SURPRISED,
-                    "수신함을 불러오지 못했어요. 잠시 후 다시 시도해 봐요.",
-                )
                 _state.update { cur ->
                     cur.copy(
-                        dialogue = if (cur.route == ScreenRoute.INBOX && statusDialogueRevertJob == null) {
-                            errorDialogue
-                        } else {
-                            cur.dialogue
-                        },
                         directInbox = cur.directInbox.copy(
                             isLoading = false,
                             isRefreshing = false,
@@ -3875,6 +3968,7 @@ class ArielViewModel(
                         ),
                     )
                 }
+                updateTransferDialogue(TransferTab.RECEIVE)
             }
         }
     }
@@ -3954,7 +4048,7 @@ class ArielViewModel(
                         "${result.fileCount}개 파일 다 받아 뒀어요. 저장 폴더를 확인해 봐요.",
                         ArielExpression.SMILE,
                     )
-                    loadDirectTransferInbox(isRefresh = true, preserveTemporaryDialogue = true)
+                    loadDirectTransferInbox(isRefresh = true)
                 }
                 is DirectTransferReceiveResult.AlreadyFinished -> {
                     directTransferScheduler.cancelIncomingNotification(transferId)
@@ -4085,7 +4179,7 @@ class ArielViewModel(
                     )
                 }
                 showTemporaryStatusDialogue("거절하고 서버 임시 파일도 바로 지워 뒀어요.", ArielExpression.SMILE)
-                loadDirectTransferInbox(isRefresh = true, preserveTemporaryDialogue = true)
+                loadDirectTransferInbox(isRefresh = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -4129,6 +4223,396 @@ class ArielViewModel(
         }
     }
 
+    private fun updateShares(change: (SharesUiState) -> SharesUiState) = _state.update {
+        it.copy(shares = change(it.shares))
+    }
+
+    /** What is on its way to the server cannot be changed any more. */
+    private fun updateShareForm(change: (ShareFormUiState) -> ShareFormUiState) = updateShares {
+        if (it.form == null || it.form.isBusy) it else it.copy(form = change(it.form).copy(errorMessage = null))
+    }
+
+    private fun updateShareAddress(change: (ShareAddressUiState) -> ShareAddressUiState) = _state.update {
+        it.copy(shareAddress = change(it.shareAddress))
+    }
+
+    /** A request that has reached the server already goes on there, but its answer is dropped. */
+    private fun cancelShareRequests() {
+        shareListJob?.cancel()
+        shareAddressJob?.cancel()
+        shareCheckJob?.cancel()
+    }
+
+    private fun loadShares(isRefresh: Boolean) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        updateShares {
+            it.copy(
+                isLoading = it.items.isEmpty() && (it.isLoading || !isRefresh),
+                isRefreshing = isRefresh,
+                errorMessage = null,
+                changeError = null,
+            )
+        }
+        shareListJob?.cancel()
+        shareListJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, response) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) { backendClient.listShares(url, deviceId) }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                updateShares {
+                    it.copy(
+                        items = response.items,
+                        clockOffsetMs = response.now - System.currentTimeMillis(),
+                        isLoading = false,
+                        isRefreshing = false,
+                        // The open sheet is measured against the newest numbers of its link.
+                        form = it.form?.let { form ->
+                            val stored = response.items.find { share -> share.id == form.share?.id }
+                            if (stored == null) form else form.copy(share = stored)
+                        },
+                    )
+                }
+                updateTransferDialogue(TransferTab.SHARE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return@launch
+                handlePendingForbidden(e)
+                updateShares { it.copy(isLoading = false, isRefreshing = false, errorMessage = describeError(e)) }
+                updateTransferDialogue(TransferTab.SHARE)
+            }
+        }
+    }
+
+    /** Loads the address of the links. Without [onFailure] nobody waits for it. */
+    private fun loadShareAddress(onFailure: (String) -> Unit = {}, onLoaded: (ShareAddressDto) -> Unit = {}) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        shareAddressJob?.cancel()
+        val version = shareAddressVersion
+        shareAddressJob = viewModelScope.launch {
+            var activeUrl = snapshot.serverUrl
+            try {
+                val (resolvedUrl, loaded) = executeWithPortFallback(
+                    initialUrl = activeUrl,
+                    onSwitched = { activeUrl = it },
+                ) { url ->
+                    withContext(ioDispatcher) { backendClient.getShareAddress(url, deviceId) }
+                }
+                activeUrl = resolvedUrl
+                if (!isCurrent(activeUrl, deviceId)) return@launch
+                // A change that has been answered meanwhile is newer.
+                if (version == shareAddressVersion) updateShareAddress { it.copy(address = loaded) }
+                onLoaded(_state.value.shareAddress.address ?: loaded)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return@launch
+                handlePendingForbidden(e)
+                onFailure(describeError(e))
+            }
+        }
+    }
+
+    private fun openShareForm(bundle: BundleDto) {
+        val current = _state.value
+        if (current.deviceStatus != DeviceStatus.APPROVED || current.isDeleteMode) return
+        fun open(address: ShareAddressDto) = updateShares {
+            if (address.url == null) {
+                it.copy(needsAddress = true)
+            } else {
+                it.copy(
+                    form = ShareFormUiState(
+                        bundleId = bundle.id,
+                        title = bundle.title,
+                        bundleCreatedAt = bundle.createdAt,
+                        fileCount = bundle.fileCount,
+                        totalSize = bundle.totalSize,
+                    ),
+                )
+            }
+        }
+
+        val known = current.shareAddress.address
+        if (known?.url != null) {
+            open(known)
+            return
+        }
+        fun isStillWaiting() = _state.value.let { it.route == ScreenRoute.DOWNLOAD && !it.isDeleteMode }
+        _state.update { it.copy(errorMessage = null) }
+        loadShareAddress(
+            onFailure = { message -> if (isStillWaiting()) _state.update { it.copy(errorMessage = message) } },
+            onLoaded = { address -> if (isStillWaiting()) open(address) },
+        )
+    }
+
+    /**
+     * Sends one change of a link or of the address. It is not repeated on another port, because the first try may
+     * have reached the server. [onEnd] runs in every case.
+     */
+    private fun <T> changeShares(
+        request: suspend (url: String, deviceId: String) -> T,
+        onSuccess: (T) -> Unit,
+        onFailure: (Exception) -> Unit,
+        onEnd: () -> Unit,
+    ) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId
+        if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
+            onEnd()
+            return
+        }
+        viewModelScope.launch {
+            fun isWanted() = isCurrent(snapshot.serverUrl, deviceId) &&
+                _state.value.deviceStatus == DeviceStatus.APPROVED
+            try {
+                val response = withContext(ioDispatcher) { request(snapshot.serverUrl, deviceId) }
+                if (isWanted()) onSuccess(response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isWanted() && !handleRevoked(e) && !handlePendingForbidden(e)) onFailure(e)
+            } finally {
+                onEnd()
+            }
+        }
+    }
+
+    private fun submitShareForm() {
+        val form = _state.value.shares.form ?: return
+        if (!form.canSubmit) return
+        val share = form.share
+        if (share != null) {
+            saveShare(form, share)
+            return
+        }
+        sendShareForm(
+            form = form,
+            request = { url, deviceId ->
+                backendClient.createShare(
+                    serverUrl = url,
+                    deviceId = deviceId,
+                    bundleId = form.bundleId,
+                    expiresInSec = form.expiresInSec,
+                    maxDownloads = form.maxDownloads,
+                    password = form.password.takeIf { form.passwordOn },
+                )
+            },
+            onSuccess = { created -> updateSentForm(form) { it.copy(form = null, created = created) } },
+        )
+    }
+
+    private fun saveShare(form: ShareFormUiState, share: ShareDto) {
+        val change = form.change()
+        sendShareForm(
+            form = form,
+            request = { url, deviceId -> backendClient.updateShare(url, deviceId, share.id, change) },
+            onSuccess = { saved ->
+                updateShares {
+                    it.copy(items = it.items.map { old -> if (old.id == saved.id) saved else old })
+                }
+                updateSentForm(form) { it.copy(form = null) }
+                onShareChanged("바꿔 뒀어요. 링크는 그대로 쓰면 돼요.")
+            },
+        )
+    }
+
+    /** Leaves a sheet alone that was opened after the one that sent [form]. */
+    private fun updateSentForm(form: ShareFormUiState, change: (SharesUiState) -> SharesUiState) = updateShares {
+        val open = it.form
+        if (open?.isBusy == true && open.bundleId == form.bundleId && open.share?.id == form.share?.id) {
+            change(it)
+        } else {
+            it
+        }
+    }
+
+    private fun sendShareForm(
+        form: ShareFormUiState,
+        request: suspend (url: String, deviceId: String) -> ShareDto,
+        onSuccess: (ShareDto) -> Unit,
+    ) {
+        updateShareForm { it.copy(isBusy = true) }
+        changeShares(
+            request = request,
+            onSuccess = onSuccess,
+            onFailure = { e ->
+                val code = (e as? ArielApiException)?.code
+                when (code) {
+                    SHARE_ADDRESS_MISSING -> {
+                        updateShareAddress { it.copy(address = it.address?.copy(url = null)) }
+                        updateSentForm(form) { it.copy(form = null, needsAddress = true) }
+                    }
+                    SHARE_NOT_FOUND -> {
+                        updateSentForm(form) { it.copy(form = null) }
+                        updateShares {
+                            it.copy(
+                                items = it.items.filterNot { old -> old.id == form.share?.id },
+                                changeError = describeError(e),
+                            )
+                        }
+                    }
+                    else -> {
+                        updateSentForm(form) { it.copy(form = it.form?.copy(errorMessage = describeError(e))) }
+                        if (code == SHARE_LIMIT_BELOW_USED) loadShares(isRefresh = true)
+                    }
+                }
+            },
+            onEnd = { updateSentForm(form) { it.copy(form = it.form?.copy(isBusy = false)) } },
+        )
+    }
+
+    private fun revokeShare() {
+        val share = _state.value.shares.revokeTarget ?: return
+        updateShares { it.copy(revokeTarget = null, revokingIds = it.revokingIds + share.id, changeError = null) }
+        fun onRevoked() {
+            updateShares { it.copy(items = it.items.filterNot { old -> old.id == share.id }) }
+            onShareChanged("링크를 닫았어요. 이제 아무도 못 열어요.")
+        }
+        changeShares(
+            request = { url, deviceId -> backendClient.deleteShare(url, deviceId, share.id) },
+            onSuccess = { onRevoked() },
+            onFailure = { e ->
+                if (e is ArielApiException && e.code == SHARE_NOT_FOUND) {
+                    onRevoked()
+                } else {
+                    updateShares { it.copy(changeError = describeError(e)) }
+                }
+            },
+            onEnd = { updateShares { it.copy(revokingIds = it.revokingIds - share.id) } },
+        )
+    }
+
+    private fun onShareChanged(message: String) {
+        val current = _state.value
+        // A list that was asked for before the change does not know it.
+        if (shareListJob?.isActive == true) loadShares(isRefresh = true)
+        if (current.route != ScreenRoute.INBOX) return
+        showTemporaryStatusDialogue(message)
+        updateTransferDialogue(TransferTab.SHARE)
+    }
+
+    private fun setShareAddressTab(tab: ShareAddressMode) {
+        val current = _state.value.shareAddress
+        if (current.isSaving || current.tab == tab) return
+        shareCheckJob?.cancel()
+        updateShareAddress { it.withoutEdits().copy(pickedTab = tab) }
+        if (tab == ShareAddressMode.DEFAULT && current.address?.mode == ShareAddressMode.CUSTOM) {
+            changeShareAddress { url, deviceId ->
+                backendClient.useDefaultShareAddress(url, deviceId, forgetCustom = false)
+            }
+        }
+    }
+
+    /** Checks the typed domain and then stores it. An empty field forgets the stored one. */
+    private fun saveShareAddress() {
+        val snapshot = _state.value
+        val current = snapshot.shareAddress
+        val deviceId = snapshot.deviceId ?: return
+        if (!current.canSave) return
+        if (current.isEmpty) {
+            changeShareAddress { url, id -> backendClient.useDefaultShareAddress(url, id, forgetCustom = true) }
+            return
+        }
+        val typed = current.url ?: return
+        updateShareAddress { it.copy(input = typed, check = ShareAddressCheck.CHECKING, errorMessage = null) }
+        shareCheckJob?.cancel()
+        shareCheckJob = viewModelScope.launch {
+            try {
+                val checked = withContext(ioDispatcher) {
+                    backendClient.checkShareAddress(snapshot.serverUrl, deviceId, typed)
+                }
+                if (!isCurrent(snapshot.serverUrl, deviceId)) {
+                    updateShareAddress { it.copy(check = null) }
+                    return@launch
+                }
+                changeShareAddress { url, id ->
+                    backendClient.useCustomShareAddress(url, id, checked.url, checked.checkId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(snapshot.serverUrl, deviceId)) {
+                    updateShareAddress { it.copy(check = null) }
+                } else if (!handleRevoked(e) && !handlePendingForbidden(e)) {
+                    onShareAddressCheckFailed(e)
+                }
+            }
+        }
+    }
+
+    private fun onShareAddressCheckFailed(error: Exception) {
+        val failure = (error as? ArielApiException)?.shareAddressFailure()
+        if (failure == null) {
+            updateShareAddress { it.copy(check = null, errorMessage = describeError(error)) }
+            return
+        }
+        shareAddressVersion++
+        updateShareAddress {
+            it.copy(
+                address = failure.address,
+                check = if (failure.reason == "private") ShareAddressCheck.PRIVATE else ShareAddressCheck.OTHER,
+            )
+        }
+    }
+
+    private fun keepShareAddress() {
+        val current = _state.value.shareAddress
+        val typed = current.url ?: return
+        if (!current.hasFailed || current.isSaving) return
+        changeShareAddress { url, deviceId ->
+            backendClient.useCustomShareAddress(url, deviceId, typed, checkId = null)
+        }
+    }
+
+    /** Once it is sent the change is no longer given up, not even by leaving the screen. */
+    private fun changeShareAddress(request: suspend (url: String, deviceId: String) -> ShareAddressDto) {
+        updateShareAddress { it.copy(isSaving = true, errorMessage = null) }
+        changeShares(
+            request = request,
+            onSuccess = { address ->
+                shareAddressVersion++
+                updateShareAddress { ShareAddressUiState(address = address) }
+                if (_state.value.route == ScreenRoute.SETTINGS) {
+                    showTemporaryStatusDialogue(
+                        when {
+                            address.mode == ShareAddressMode.CUSTOM -> "바꿔 뒀어요. 이제 링크는 이 주소로 나가요."
+                            address.defaultUrl != null -> "기본 주소로 돌려놨어요. 링크도 그 주소로 나가요."
+                            else -> "기본 주소는 아직 몰라요. 정해질 때까지 공유는 못 해요."
+                        },
+                    )
+                }
+            },
+            onFailure = { e ->
+                updateShareAddress {
+                    it.copy(
+                        // The own domain is still in use.
+                        pickedTab = it.pickedTab.takeIf { tab -> tab != ShareAddressMode.DEFAULT },
+                        check = it.check.takeIf { check -> check != ShareAddressCheck.CHECKING },
+                        errorMessage = describeError(e),
+                    )
+                }
+            },
+            onEnd = {
+                updateShareAddress {
+                    it.copy(
+                        isSaving = false,
+                        check = it.check.takeIf { check -> check != ShareAddressCheck.CHECKING },
+                    )
+                }
+            },
+        )
+    }
+
     companion object {
         const val POLL_INTERVAL_MS = 5_000L
         const val STATUS_DIALOGUE_DURATION_MS = 4_000L
@@ -4142,6 +4626,8 @@ class ArielViewModel(
         const val STORAGE_NAME_MAX_LENGTH = 10
         private const val STORAGE_CAPACITY_MAX_DIGITS = 5
         private const val DEFAULT_STORAGE_CAPACITY_GB = 30L
+
+        private val TransfersLoadingLine = DialogueLine(ArielExpression.DEFAULT, "잠깐만요, 목록을 확인하고 있어요.")
 
         /** Screens that keep a storage picked on the upload or the download screen. */
         private val STORAGE_VIEW_ROUTES = setOf(ScreenRoute.UPLOAD, ScreenRoute.DOWNLOAD, ScreenRoute.BUNDLE_EDIT)
@@ -4236,6 +4722,9 @@ class ArielViewModel(
             if (value.trim().length <= maxLength) return value
             return value.trim().takeWithoutHalfPair(maxLength)
         }
+
+        private fun shareNumber(value: String): String =
+            value.filter { it in '0'..'9' }.take(SHARE_NUMBER_MAX_DIGITS)
 
         /** Like [take], but never ends inside a surrogate pair. */
         private fun String.takeWithoutHalfPair(maxLength: Int): String = when {

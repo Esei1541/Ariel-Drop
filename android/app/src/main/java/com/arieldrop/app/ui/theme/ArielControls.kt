@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +62,7 @@ fun ArielButton(
     height: Dp = 44.dp,
     fontSize: Float = 14f,
     horizontalPadding: Dp = 18.dp,
+    iconGap: Dp = 7.dp,
     icon: (@Composable (Color) -> Unit)? = null,
 ) {
     val background: Brush
@@ -109,7 +111,7 @@ fun ArielButton(
             .then(if (border != null) Modifier.border(1.dp, border, PillShape) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = horizontalPadding),
-        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(iconGap, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         icon?.invoke(content)
@@ -174,6 +176,7 @@ fun ArielTextField(
     height: Dp = 44.dp,
     isError: Boolean = false,
     suffix: String? = null,
+    tabular: Boolean = suffix != null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
@@ -197,7 +200,7 @@ fun ArielTextField(
         visualTransformation = visualTransformation,
         interactionSource = interaction,
         cursorBrush = SolidColor(ArielColors.GoldDeep),
-        textStyle = cssTextStyle(13.5f, tabular = suffix != null),
+        textStyle = cssTextStyle(13.5f, tabular = tabular),
         modifier = modifier.fillMaxWidth(),
         decorationBox = { field ->
             Box(
@@ -240,6 +243,53 @@ fun ArielTextField(
             }
         },
     )
+}
+
+/** Design `.filter-tab`: one chip of a row in which a single one is picked. */
+@Composable
+fun FilterTab(
+    text: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.RadioButton,
+    height: Dp = 38.dp,
+    fontSize: Float = 12.5f,
+    count: Int? = null,
+) {
+    Row(
+        modifier = modifier
+            .height(height)
+            .clip(PillShape)
+            .background(if (active) ArielBrushes.SelectedCard else SolidColor(ArielColors.FieldSurface))
+            .border(
+                width = if (active) 1.33f.dp else 1.dp,
+                color = if (active) ArielColors.GoldRoyal else ArielColors.GoldLine.copy(alpha = 0.36f),
+                shape = PillShape,
+            )
+            .selectable(selected = active, enabled = enabled, role = role, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArielText(
+            text = text,
+            size = fontSize,
+            weight = FontWeight.Bold,
+            color = if (active) ArielColors.Ink else ArielColors.InkSub,
+            maxLines = 1,
+        )
+        if (count != null) {
+            ArielText(
+                text = count.toString(),
+                size = fontSize,
+                weight = FontWeight.Bold,
+                color = if (active) ArielColors.GoldDeep else ArielColors.InkMuted,
+                tabular = true,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 /** Design `.toggle-switch`. */

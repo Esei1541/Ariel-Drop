@@ -85,6 +85,7 @@ const envSchema = z.object({
     .default(DEFAULT_DIRECT_TRANSFER_HISTORY_LIMIT),
   FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
   WEB_DIST_DIR: z.string().optional().default('../web/dist'),
+  SHARE_PAGE_DIR: z.string().optional().default('../web/dist-share'),
   AUTH_TIMESTAMP_WINDOW_SEC: z.coerce.number().int().positive().default(60),
   AUTH_NONCE_TTL_SEC: z.coerce.number().int().positive().default(180),
   REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
@@ -149,6 +150,7 @@ export interface AppConfig {
   directTransferHistoryLimit: number;
   fcmServiceAccountPath: string | null;
   webDistDir: string | null;
+  sharePageDir: string | null;
   authTimestampWindowSec: number;
   authNonceTtlSec: number;
   registerRateLimitMax: number;
@@ -188,6 +190,10 @@ export function loadConfig(
     parsed.WEB_DIST_DIR && parsed.WEB_DIST_DIR.trim().length > 0
       ? path.resolve(baseDir, parsed.WEB_DIST_DIR)
       : null;
+  const sharePageDir =
+    parsed.SHARE_PAGE_DIR && parsed.SHARE_PAGE_DIR.trim().length > 0
+      ? path.resolve(baseDir, parsed.SHARE_PAGE_DIR)
+      : null;
   const fcmServiceAccountPath =
     parsed.FCM_SERVICE_ACCOUNT_PATH && parsed.FCM_SERVICE_ACCOUNT_PATH.trim().length > 0
       ? path.resolve(baseDir, parsed.FCM_SERVICE_ACCOUNT_PATH.trim())
@@ -214,6 +220,7 @@ export function loadConfig(
     directTransferHistoryLimit: parsed.DIRECT_TRANSFER_HISTORY_LIMIT,
     fcmServiceAccountPath,
     webDistDir,
+    sharePageDir,
     authTimestampWindowSec: parsed.AUTH_TIMESTAMP_WINDOW_SEC,
     authNonceTtlSec,
     registerRateLimitMax: parsed.REGISTER_RATE_LIMIT_MAX,

@@ -13,6 +13,7 @@ import {
 import { type AppConfig, loadConfig } from '../src/config.js';
 import type { FcmSender } from '../src/push/fcmSender.js';
 import { type ArielDropServer, createArielDropServer } from '../src/server.js';
+import type { ReachabilityProbe } from '../src/share/reachability.js';
 import type { DiskUsageProvider } from '../src/storage/diskUsage.js';
 import type { DocumentServiceOptions } from '../src/storage/documentService.js';
 import type { VideoServiceOptions } from '../src/storage/videoService.js';
@@ -34,6 +35,7 @@ export async function createTestContext(
     video?: VideoServiceOptions;
     documents?: DocumentServiceOptions;
     readDisk?: DiskUsageProvider;
+    shareProbe?: ReachabilityProbe;
   },
 ): Promise<TestContext> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'arieldrop-test-'));
@@ -72,6 +74,7 @@ export async function createTestContext(
     video: options?.video,
     documents: options?.documents,
     readDisk: options?.readDisk,
+    shareProbe: options?.shareProbe,
   });
 
   return {

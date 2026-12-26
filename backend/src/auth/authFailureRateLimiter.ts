@@ -64,6 +64,14 @@ export class AuthFailureRateLimiter {
     this.records.set(key, { count: 1, resetAt: now + this.windowMs });
   }
 
+  /** Takes back one failure, for an attempt that was counted before its outcome was known. */
+  forgive(key: string): void {
+    const record = this.records.get(key);
+    if (record === undefined) return;
+    record.count -= 1;
+    if (record.count <= 0) this.records.delete(key);
+  }
+
   size(): number {
     return this.records.size;
   }

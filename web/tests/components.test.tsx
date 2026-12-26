@@ -8,10 +8,10 @@ import { MobilePortraitDock } from '../src/components/CharacterStage';
 import { DevicesPanel } from '../src/components/DevicesPanel';
 import { DownloadPanel } from '../src/components/DownloadPanel';
 import { MobileTitleBar } from '../src/components/HeaderBar';
-import { PcLobbyPanel } from '../src/components/LobbyView';
+import { PcLobbyCorner, PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
 import type { BundleDto, PublicDeviceDto, StorageDto, StorageStats } from '../src/types/api';
-import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import { makeStorage, storageList } from './storageFixtures';
 
 const sampleStorage = makeStorage({
@@ -269,7 +269,8 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel unseenCount={4} pendingCount={0} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} onNavigate={vi.fn()} />
+        <PcLobbyCorner pendingCount={0} onOpenDevices={vi.fn()} />
         <MobilePortraitDock
           dialogue={{ expr: 'smile', text: '잘 들어왔어요.' }}
           onTapCharacter={vi.fn()}
@@ -292,7 +293,8 @@ describe('ArielDrop Web UI Components', () => {
           onGoHome={vi.fn()}
           onOpenDevices={vi.fn()}
         />
-        <PcLobbyPanel unseenCount={4} pendingCount={2} onNavigate={vi.fn()} />
+        <PcLobbyPanel unseenCount={4} onNavigate={vi.fn()} />
+        <PcLobbyCorner pendingCount={2} onOpenDevices={vi.fn()} />
       </>,
     );
     expect(screen.getByTestId('pc-pending-badge')).toHaveTextContent(/^2$/);

@@ -545,7 +545,7 @@ await step('add a storage, use it, move a bundle there and delete it', async () 
   await openUpload();
 });
 
-await step('receive a direct transfer via inbox and check read-only history', async () => {
+await step('receive a direct transfer in the transfer list and check read-only history', async () => {
   const [device] = (await api('/api/v1/admin/devices')).items;
   const form = new FormData();
   form.append('targetDeviceId', device.id);
@@ -556,10 +556,11 @@ await step('receive a direct transfer via inbox and check read-only history', as
     return pending.length === 1 && pending;
   });
   await home();
-  await until('the inbox button and badge on lobby', async () =>
-    inPage(`return document.querySelector('[data-testid=pc-nav-inbox]') !== null && document.querySelector('[data-testid=pc-inbox-badge]')?.textContent === '1'`),
+  await until('the transfer list and its badge in the lobby', async () =>
+    inPage(`return document.querySelector('[data-testid=pc-nav-transfers]') !== null && document.querySelector('[data-testid=pc-inbox-badge]')?.textContent === '1'`),
   );
-  await click('[data-testid=pc-nav-inbox]');
+  await click('[data-testid=pc-nav-transfers]');
+  // A waiting transfer opens its tab first.
   await until('the pending inbox card', async () =>
     inPage(`return document.querySelector('[data-testid="inbox-pending-card-${transfer.id}"]') !== null`),
   );
@@ -574,6 +575,53 @@ await step('receive a direct transfer via inbox and check read-only history', as
     inPage(`return document.querySelector('[data-testid="inbox-history-card-${transfer.id}"].open .inbox-file-row')?.textContent?.includes('직접.txt')`),
   );
   screenshot('inbox-history');
+});
+
+await step('share a bundle, find its link in the transfer list and close it', async () => {
+  const has = (selector) => inPage(`return document.querySelector(${JSON.stringify(selector)}) !== null`);
+  const domain = 'https://files.example.com/share';
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundles', () => has('[data-testid^=bundle-share-btn-]'));
+  const [title] = await shownTitles();
+  await click('[data-testid^=bundle-share-btn-]');
+  // This server is only known by its http address, which links do not use.
+  await until('the question for an address', async () => (await text()).includes('외부 공유 주소를 먼저 정해 주세요'));
+  screenshot('share-no-address');
+  await click('[data-testid=alert-confirm-btn]');
+  await until('the domain field', () => has('[data-testid=share-address-input]'));
+  await typeInto('[data-testid=share-address-input]', domain);
+  await click('[data-testid=share-address-save]');
+  await until('the failed check', () => has('[data-testid=share-address-keep]'));
+  screenshot('share-address-failed');
+  await clickText('그대로 저장');
+  await until('the saved domain', async () => (await api('/api/v1/share-address')).url === domain);
+  await until('its state', async () => (await text()).includes('확인 불가'));
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundles', () => has('[data-testid^=bundle-share-btn-]'));
+  await click('[data-testid^=bundle-share-btn-]');
+  await until('the form', () => has('[data-testid=share-submit-btn]'));
+  await clickText('링크 만들기');
+  await until('the link', () => has('[data-testid=share-url]'));
+  screenshot('share-made');
+  const [share] = (await api('/api/v1/shares')).items;
+  assert.equal(await inPage(`return document.querySelector('[data-testid=share-url]').textContent`), share.url);
+  assert.equal(share.url, `${domain}/${share.code}`);
+  assert.equal(share.maxDownloads, 1);
+  await clickText('닫기');
+
+  await home();
+  await click('[data-testid=pc-nav-transfers]');
+  const card = `[data-testid="share-card-${share.id}"]`;
+  await until('the link in the list', () => has(card));
+  assert.ok((await inPage(`return document.querySelector(${JSON.stringify(card)}).textContent`)).includes(title));
+  screenshot('share-list');
+  await click(`[data-testid="share-revoke-${share.id}"]`);
+  await click('[data-testid=alert-confirm-btn]');
+  await until('the closed link', async () => (await api('/api/v1/shares')).items.length === 0);
+  await until('the empty list', async () => (await text()).includes('공유 중인 링크가 없어요'));
 });
 
 await step('recover connection automatically after network outage', async () => {

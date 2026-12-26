@@ -12,6 +12,9 @@ import type {
   DirectTransferStorageStats,
   DirectTransferTargetListResponse,
   EvictionSummary,
+  ShareAddressDto,
+  ShareDto,
+  ShareListResponse,
   StorageDto,
   StorageListResponse,
   TagListResponse,
@@ -79,6 +82,12 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   INVALID_STORAGE_CAPACITY: '용량은 1 GB 단위로 입력해 주세요.',
   STORAGE_EXCEEDS_DISK: '서버 용량보다 크게 저장할 수 없습니다.',
   STORAGE_BELOW_BOOKMARKS: '북마크된 묶음보다 작게 줄일 수 없습니다.',
+  SHARE_NOT_FOUND: '공유 링크를 찾을 수 없습니다.',
+  SHARE_LIMIT_BELOW_USED: '이미 받은 횟수보다 큰 횟수를 입력해 주세요.',
+  SHARE_ADDRESS_MISSING: '외부 공유 주소를 먼저 정해 주세요.',
+  INVALID_SHARE_ADDRESS: 'https 주소를 입력해 주세요.',
+  SHARE_ADDRESS_CHECK_LIMIT: '연결을 너무 자주 확인했습니다. 잠시 뒤에 다시 확인해 주세요.',
+  SHARE_ADDRESS_CHECK_EXPIRED: '연결을 확인한 지 오래됐습니다. 다시 확인해 주세요.',
   INCOMPLETE_UPLOAD: '업로드 전송이 중간에 끊어졌습니다.',
   REQUEST_ERROR: '요청 처리 중 오류가 발생했습니다.',
 };
@@ -263,6 +272,67 @@ export function fetchTags(
   if (options.bookmarked) search.set('bookmarked', 'true');
   const query = search.toString();
   return requestJson<TagListResponse>(`/api/v1/tags${query ? `?${query}` : ''}`, { signal });
+}
+
+export function fetchShares(): Promise<ShareListResponse> {
+  return requestJson<ShareListResponse>('/api/v1/shares');
+}
+
+export async function createShare(
+  bundleId: string,
+  input: { expiresInSec: number; maxDownloads: number | null; password: string | null },
+): Promise<ShareDto> {
+  return (
+    await requestJson<{ share: ShareDto }>(
+      `/api/v1/bundles/${encodeURIComponent(bundleId)}/shares`,
+      jsonRequest('POST', input),
+    )
+  ).share;
+}
+
+/** What a change of a link leaves out stays as it is. A null password removes it. */
+export interface ShareChanges {
+  /** Counted from now on. */
+  expiresInSec?: number;
+  maxDownloads?: number | null;
+  password?: string | null;
+  resetDownloads?: boolean;
+}
+
+export async function updateShare(id: string, changes: ShareChanges): Promise<ShareDto> {
+  return (
+    await requestJson<{ share: ShareDto }>(
+      `/api/v1/shares/${encodeURIComponent(id)}`,
+      jsonRequest('PATCH', changes),
+    )
+  ).share;
+}
+
+export function deleteShare(id: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson(`/api/v1/shares/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+const SHARE_ADDRESS_PATH = '/api/v1/share-address';
+
+export function fetchShareAddress(): Promise<ShareAddressDto> {
+  return requestJson<ShareAddressDto>(SHARE_ADDRESS_PATH);
+}
+
+/** Without the id of a check the domain is saved as one that nobody has reached yet. */
+export function updateShareAddress(
+  change:
+    | { mode: 'default'; forgetCustom?: boolean }
+    | { mode: 'custom'; url: string; checkId?: string },
+): Promise<ShareAddressDto> {
+  return requestJson<ShareAddressDto>(SHARE_ADDRESS_PATH, jsonRequest('PATCH', change));
+}
+
+/** Has the server reach itself through the domain, for up to 10 seconds. Saves nothing. */
+export function checkShareAddress(
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ url: string; checkId: string }> {
+  return requestJson(`${SHARE_ADDRESS_PATH}/check`, { ...jsonRequest('POST', { url }), signal });
 }
 
 export function toggleBundleBookmark(

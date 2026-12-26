@@ -11,17 +11,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -39,12 +35,12 @@ import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.SettingsUiState
-import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.ArielToggle
+import com.arieldrop.app.ui.theme.FilterTab
 import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.RoseNotice
 import com.arieldrop.app.ui.theme.SectionKicker
@@ -72,7 +68,10 @@ fun SettingsScreen(
         ) {
             DirectReceiveCard(state.settings, onIntent)
             VideoStreamingCard(state.settings, onIntent)
-            if (state.deviceStatus == DeviceStatus.APPROVED) StorageSettingsCard(state, onIntent)
+            if (state.deviceStatus == DeviceStatus.APPROVED) {
+                StorageSettingsCard(state, onIntent)
+                ShareAddressCard(state.shareAddress, onIntent)
+            }
             AppUpdateCard(
                 update = state.appUpdate,
                 canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
@@ -212,30 +211,15 @@ private fun QualityTabs(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         StreamQualityPreference.entries.forEach { quality ->
-            val active = quality == selected
-            Box(
+            FilterTab(
+                text = quality.label,
+                active = quality == selected,
+                onClick = { onSelect(quality) },
+                height = 34.dp,
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
-                    .clip(PillShape)
-                    .background(if (active) ArielBrushes.SelectedCard else SolidColor(ArielColors.FieldSurface))
-                    .border(
-                        width = if (active) 1.5.dp else 1.1.dp,
-                        color = if (active) ArielColors.GoldRoyal else ArielColors.GoldLine.copy(alpha = 0.36f),
-                        shape = PillShape,
-                    )
-                    .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(quality) })
                     .testTag("${tagPrefix}_${quality.id}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                ArielText(
-                    text = quality.label,
-                    size = 12.5f,
-                    weight = FontWeight.Bold,
-                    color = if (active) ArielColors.Ink else ArielColors.InkSub,
-                    maxLines = 1,
-                )
-            }
+            )
         }
     }
 }

@@ -13,7 +13,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.ui.theme.ArielBrushes
 import com.arieldrop.app.ui.theme.ArielColors
@@ -21,28 +20,19 @@ import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.cssShadow
 
-/** Dark medallion count: 26dp floating on the lobby tile, 24dp inline in the inbox header. */
+/** Dark medallion count floating on a lobby tile. */
 @Composable
 fun FloatingCountBadge(
     count: Int,
     modifier: Modifier = Modifier,
-    tag: String = "download_count_badge",
-    size: Dp = 26.dp,
-    floating: Boolean = true,
 ) {
     Box(
         modifier = modifier
-            .testTag(tag)
+            .testTag("download_count_badge")
             .semantics(mergeDescendants = true) {}
-            .height(size)
-            .widthIn(min = size)
-            .then(
-                if (floating) {
-                    Modifier.cssShadow(PillShape, 4.dp, 10.dp, ArielColors.Ink.copy(alpha = 0.24f))
-                } else {
-                    Modifier
-                },
-            )
+            .height(26.dp)
+            .widthIn(min = 26.dp)
+            .cssShadow(PillShape, 4.dp, 10.dp, ArielColors.Ink.copy(alpha = 0.24f))
             .background(ArielBrushes.Badge, PillShape)
             .border(1.dp, Color(0xFFE5C16D), PillShape)
             .padding(horizontal = 8.dp),

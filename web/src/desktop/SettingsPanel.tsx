@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
 import { QualityTabs } from '../components/QualityTabs';
+import { ShareSettingsCard, type ShareSettingsCardProps } from '../components/ShareSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
 import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
@@ -134,8 +135,9 @@ export function SettingsPanel({
   state,
   onBackHome,
   onAnnounceStatus,
+  focusShareAddress,
   ...storageProps
-}: SettingsPanelProps & StorageSettingsCardProps) {
+}: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
 
   const toggleAutoReceive = async (enabled: boolean) => {
@@ -227,8 +229,13 @@ export function SettingsPanel({
           </div>
         )}
       </div>
-      {/* Only an approved device gets an answer about the storages. */}
-      {state.status === 'APPROVED' && <StorageSettingsCard {...storageProps} />}
+      {/* Only an approved device gets an answer about these two. */}
+      {state.status === 'APPROVED' && (
+        <>
+          <StorageSettingsCard {...storageProps} />
+          <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
+        </>
+      )}
       <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
     </DeskFrame>
   );

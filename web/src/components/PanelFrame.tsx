@@ -8,7 +8,6 @@ interface PanelFrameProps
   title: string;
   /** After the title. */
   beside?: ReactNode;
-  badge?: number;
   onBackHome: () => void;
   onRefresh?: () => void;
   refreshing?: boolean;
@@ -26,6 +25,8 @@ interface PanelFrameProps
   /** Takes the place of the scrolling body on PC. */
   customBody?: ReactNode;
   tight?: boolean;
+  /** Class of the scrolling body. */
+  bodyClass?: string;
 }
 
 /** Title row and scrolling body shared by the upload, download and device screens. */
@@ -33,7 +34,6 @@ export function PanelFrame({
   testId,
   title,
   beside,
-  badge,
   onBackHome,
   onRefresh,
   refreshing = false,
@@ -45,6 +45,7 @@ export function PanelFrame({
   pcFooter,
   customBody,
   tight = false,
+  bodyClass = '',
   ...dropHandlers
 }: PanelFrameProps) {
   const isMobile = useIsMobileViewport();
@@ -60,11 +61,6 @@ export function PanelFrame({
     >
       <Icon name="arrowLeft" size={20} />
     </button>
-  );
-  const badgeView = badge !== undefined && (
-    <span className="badge-download header-badge" data-testid="panel-count-badge">
-      {badge}
-    </span>
   );
   const refreshButton = onRefresh && (
     <button
@@ -98,7 +94,6 @@ export function PanelFrame({
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <h1 className="inner-title shrink-0">{title}</h1>
                 {beside}
-                {badgeView}
               </div>
               {actions}
             </>
@@ -107,7 +102,7 @@ export function PanelFrame({
         {beforeScroll}
         {/* The same depth as on PC, so that turning a phone keeps an open preview playing. */}
         <div className="mobile-panel-body">
-          <div className="inner-scroll">{children}</div>
+          <div className={`inner-scroll ${bodyClass}`}>{children}</div>
         </div>
         {mobileFooter}
       </section>
@@ -123,7 +118,6 @@ export function PanelFrame({
               {backButton}
               <h1 className="pc-panel-title">{title}</h1>
               {beside}
-              {badgeView}
             </div>
             {actions}
           </>
@@ -132,7 +126,7 @@ export function PanelFrame({
       {beforeScroll}
       {customBody ?? (
         <div className="pc-panel-body">
-          <div className={`pc-panel-scroll ${tight ? 'tight' : ''}`}>{children}</div>
+          <div className={`pc-panel-scroll ${tight ? 'tight' : ''} ${bodyClass}`}>{children}</div>
         </div>
       )}
       {pcFooter}

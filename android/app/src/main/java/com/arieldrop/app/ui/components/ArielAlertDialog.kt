@@ -43,7 +43,7 @@ import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.cssShadow
 
-/** Design `.alert-panel`: asks before something is deleted. A touch beside the panel cancels. */
+/** Design `.alert-panel`: by default asks before something is deleted. A touch beside the panel cancels. */
 @Composable
 internal fun ArielAlertDialog(
     title: String,
@@ -54,6 +54,9 @@ internal fun ArielAlertDialog(
     tag: String,
     /** Bookmarked bundles among the deleted ones. */
     bookmarkedCount: Int = 0,
+    icon: ArielIcon = ArielIcon.CIRCLE_ALERT,
+    /** Gold instead of rose, for a question that is no warning. */
+    gold: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -98,10 +101,13 @@ internal fun ArielAlertDialog(
                     modifier = Modifier
                         .testTag("${tag}_icon")
                         .size(46.dp)
-                        .background(ArielColors.Rose.copy(alpha = 0.12f), CircleShape),
+                        .background(
+                            if (gold) ArielColors.GoldLine.copy(alpha = 0.16f) else ArielColors.Rose.copy(alpha = 0.12f),
+                            CircleShape,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ArielIconImage(ArielIcon.CIRCLE_ALERT, ArielColors.Rose, 24.dp)
+                    ArielIconImage(icon, if (gold) ArielColors.GoldDeep else ArielColors.Rose, 24.dp)
                 }
                 ArielText(
                     text = title,
@@ -151,7 +157,7 @@ internal fun ArielAlertDialog(
                     ArielButton(
                         text = confirmText,
                         onClick = onConfirm,
-                        style = ArielButtonStyle.ROSE_STRONG,
+                        style = if (gold) ArielButtonStyle.ROYAL else ArielButtonStyle.ROSE_STRONG,
                         horizontalPadding = 10.dp,
                         modifier = Modifier
                             .weight(1f)

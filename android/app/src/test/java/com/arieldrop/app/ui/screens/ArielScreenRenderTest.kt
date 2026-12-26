@@ -114,6 +114,7 @@ import com.arieldrop.app.ui.state.SettingsUiState
 import com.arieldrop.app.ui.state.StorageAlert
 import com.arieldrop.app.ui.state.StorageFormUiState
 import com.arieldrop.app.ui.state.StorageSettingsUiState
+import com.arieldrop.app.ui.state.TransferTab
 import com.arieldrop.app.ui.state.withBundleTagSearch
 import com.arieldrop.app.ui.state.withClearedSearch
 import com.arieldrop.app.ui.state.withCommittedSearchSlot
@@ -1151,7 +1152,9 @@ class ArielScreenRenderTest {
         val (_, intents) = renderChanging(storagesState(ScreenRoute.SETTINGS))
         composeRule.onNodeWithTag("settings_storage_card").performScrollTo()
         val card = bounds("settings_storage_card")
-        assertEquals(card.bottom.value + 12f, bounds("settings_update_card").top.value, 0.5f)
+        val shareCard = bounds("settings_share_card")
+        assertEquals(card.bottom.value + 12f, shareCard.top.value, 0.5f)
+        assertEquals(shareCard.bottom.value + 12f, bounds("settings_update_card").top.value, 0.5f)
         assertEquals(bounds("settings_video_card").bottom.value + 12f, card.top.value, 0.5f)
         composeRule.onNodeWithTag("server_free").assertTextEquals("서버 용량", "158 GB", "남음")
         composeRule.onNodeWithTag("server_assignable").assertTextEquals("배정 가능", "78 GB")
@@ -3223,6 +3226,7 @@ class ArielScreenRenderTest {
         composeRule.onNodeWithTag("lobby_inbox_button").assertIsDisplayed()
         composeRule.onNodeWithTag("lobby_inbox_badge").assertIsDisplayed()
         composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("전송 목록", useUnmergedTree = true).assertIsDisplayed()
         val inboxBounds = bounds("lobby_inbox_button")
         val settingsBounds = bounds("lobby_settings_button")
         assertTrue(
@@ -3281,6 +3285,8 @@ class ArielScreenRenderTest {
         val (state, intents) = renderChanging(
             baseState(ScreenRoute.INBOX).copy(
                 dialogue = DialogueLine(ArielExpression.SURPRISED, "아직 안 받은 파일이 있어요. 여기서 바로 받을 수 있어요."),
+                transferTab = TransferTab.RECEIVE,
+                pendingIncomingTransfers = listOf(pendingItem),
                 directInbox = DirectInboxUiState(
                     pending = listOf(pendingItem),
                     history = listOf(receivedItem, rejectedItem),
@@ -3289,7 +3295,9 @@ class ArielScreenRenderTest {
             ),
         )
         assertPortraitDock("아직 안 받은 파일이 있어요. 여기서 바로 받을 수 있어요.")
-        composeRule.onNodeWithTag("inbox_count_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("screen_title").assertTextEquals("전송 목록")
+        composeRule.onNodeWithTag("transfer_tab_receive").assertIsSelected().assertTextEquals("수신", "1")
+        composeRule.onNodeWithTag("transfer_tab_share").assertTextEquals("공유")
         composeRule.onNodeWithTag("inbox_pending_card_in-1").assertIsDisplayed()
         composeRule.onNodeWithTag("inbox_accept_btn_in-1").assertIsDisplayed()
         composeRule.onNodeWithTag("inbox_reject_btn_in-1").assertIsDisplayed()
@@ -3315,19 +3323,23 @@ class ArielScreenRenderTest {
 
         state.value = state.value.copy(
             dialogue = DialogueLine(ArielExpression.DEFAULT, "아직 도착한 직접 전송이 없어요."),
+            pendingIncomingTransfers = emptyList(),
             directInbox = DirectInboxUiState(),
         )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("inbox_empty").assertIsDisplayed()
+        composeRule.onNodeWithText("받은 전송이 없어요", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("transfer_tab_receive").assertTextEquals("수신")
         assertCleanText()
         capture("inbox_empty")
 
         state.value = state.value.copy(
-            dialogue = DialogueLine(ArielExpression.DEFAULT, "잠깐만요, 수신함을 확인하고 있어요."),
+            dialogue = DialogueLine(ArielExpression.DEFAULT, "잠깐만요, 목록을 확인하고 있어요."),
             directInbox = DirectInboxUiState(isLoading = true),
         )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("inbox_loading").assertIsDisplayed()
+        composeRule.onNodeWithText("받은 전송을 불러오는 중이에요...", useUnmergedTree = true).assertIsDisplayed()
         assertCleanText()
         capture("inbox_loading")
     }

@@ -2,13 +2,16 @@ import { DeskFrame } from '../desktop/DeskFrame';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { PanelFrame } from './PanelFrame';
 import { QualityTabs } from './QualityTabs';
+import { ShareSettingsCard, type ShareSettingsCardProps } from './ShareSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from './StorageSettingsCard';
 
 /** Settings of the web page. The desktop app has a screen of its own. */
 export function WebSettingsPanel({
   onBackHome,
+  onAnnounceStatus,
+  focusShareAddress,
   ...storageProps
-}: StorageSettingsCardProps & { onBackHome: () => void }) {
+}: StorageSettingsCardProps & ShareSettingsCardProps & { onBackHome: () => void }) {
   const isMobile = useIsMobileViewport();
   const cards = (
     <>
@@ -21,6 +24,7 @@ export function WebSettingsPanel({
         <QualityTabs scope="cellular" label="셀룰러 기본 화질" testIdPrefix="web-quality-cellular" />
       </div>
       <StorageSettingsCard {...storageProps} />
+      <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
     </>
   );
   return isMobile ? (

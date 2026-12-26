@@ -12,7 +12,7 @@ import type {
 import type { BundleQuery } from '../utils/bundleQuery';
 
 /** Screens only the desktop app has. */
-export type DesktopView = 'connection' | 'receive' | 'inbox';
+export type DesktopView = 'connection' | 'receive';
 export type ActiveView =
   | 'lobby'
   | 'upload'
@@ -21,6 +21,7 @@ export type ActiveView =
   | 'devices'
   | 'direct'
   | 'settings'
+  | 'transfers'
   | DesktopView;
 
 export type DialogueEvent =
@@ -99,6 +100,8 @@ export interface DownloadPanelProps extends PanelCommonProps, Partial<StorageScr
   onEditBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onBundlesDeleted: (bundleIds: string[], nextStorage: StorageStats) => void;
+  /** Opens the setting for the address of the links. */
+  onOpenShareSettings?: () => void;
 }
 
 export interface DevicesPanelProps extends PanelCommonProps {

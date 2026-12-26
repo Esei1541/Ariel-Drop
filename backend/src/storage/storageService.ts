@@ -219,6 +219,8 @@ export class StorageService {
     private readonly video: VideoService | null = null,
     private readonly documents: DocumentService | null = null,
     private readonly readDisk: DiskUsageProvider = readDiskUsage,
+    /** Hears of every bundle whose files were removed. */
+    private readonly onBundleRemoved: (bundleId: string) => void = () => {},
   ) {
     this.filesDir = path.resolve(config.dataDir, 'files');
     this.thumbsDir = path.resolve(config.dataDir, 'thumbs');
@@ -940,6 +942,7 @@ export class StorageService {
    * error. Anything left behind has no DB row and is removed by the startup orphan sweep.
    */
   private async removeBundleDirs(bundleId: string): Promise<void> {
+    this.onBundleRemoved(bundleId);
     await Promise.allSettled([
       this.video?.invalidateOwner('bundles', bundleId),
       this.documents?.invalidateOwner('bundles', bundleId),

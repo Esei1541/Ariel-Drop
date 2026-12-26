@@ -1,5 +1,4 @@
 import type { StorageDto } from '../types/api';
-import { isDesktop } from '../desktop/bridge';
 import { Filigree, TransferIcon } from './Decor';
 import { PrivatePill } from './HeaderBar';
 import { Icon, type IconName } from './Icon';
@@ -9,11 +8,10 @@ import { StorageCard } from './StoragePicker';
 interface LobbyViewProps {
   /** Bundles of the storage that were not on the download screen yet. */
   unseenCount: number;
-  pendingCount: number;
   storages: StorageDto[];
   storage: StorageDto | null;
   onPickStorage: (id: string) => void;
-  /** Desktop app: pending direct transfers waiting in the inbox. */
+  /** Desktop app: direct transfers that wait for an answer. */
   inboxPendingCount?: number;
   /** Desktop app: a new version can be installed. */
   updateAvailable?: boolean;
@@ -82,7 +80,6 @@ function UnseenBadge({ count, testId }: { count: number; testId: string }) {
 
 export function PcLobbyPanel({
   unseenCount,
-  pendingCount,
   inboxPendingCount = 0,
   updateAvailable = false,
   onNavigate,
@@ -129,44 +126,24 @@ export function PcLobbyPanel({
             onClick={() => onNavigate('direct')}
           />
         </div>
-        {isDesktop ? (
-          <div className="pc-rect-btn-wrap">
-            <PcRectButton
-              testId="pc-nav-inbox"
-              icon="inbox"
-              caption="INBOX"
-              title="수신함"
-              onClick={() => onNavigate('inbox')}
-            />
-            {inboxPendingCount > 0 && (
-              <span
-                className="badge-rose badge-float pc-rect-count pointer-events-none"
-                aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
-                data-testid="pc-inbox-badge"
-              >
-                {inboxPendingCount}
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="pc-rect-btn-wrap">
-            <PcRectButton
-              testId="pc-nav-devices"
-              icon="smartphone"
-              caption="DEVICES"
-              title="기기 관리"
-              onClick={() => onNavigate('devices')}
-            />
-            {pendingCount > 0 && (
-              <span
-                className="badge-rose badge-float pointer-events-none"
-                data-testid="pc-pending-badge"
-              >
-                {pendingCount}
-              </span>
-            )}
-          </div>
-        )}
+        <div className="pc-rect-btn-wrap">
+          <PcRectButton
+            testId="pc-nav-transfers"
+            icon="inbox"
+            caption="TRANSFER"
+            title="전송 목록"
+            onClick={() => onNavigate('transfers')}
+          />
+          {inboxPendingCount > 0 && (
+            <span
+              className="badge-rose badge-float pc-rect-count pointer-events-none"
+              aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
+              data-testid="pc-inbox-badge"
+            >
+              {inboxPendingCount}
+            </span>
+          )}
+        </div>
         <div className="pc-rect-btn-wrap">
           <PcRectButton
             testId="pc-nav-settings"
@@ -188,13 +165,73 @@ export function PcLobbyPanel({
   );
 }
 
+/** Round button in the lower right corner of a lobby. */
+export function SideActionButton({
+  testId,
+  icon,
+  iconSize = 20,
+  label,
+  pendingCount = 0,
+  onClick,
+}: {
+  testId: string;
+  icon: IconName;
+  iconSize?: number;
+  label: string;
+  /** Devices that wait for an approval. */
+  pendingCount?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="side-action-btn" data-testid={testId} onClick={onClick}>
+      <span className="side-action-circle">
+        <span className="side-action-icon-wrap">
+          <Icon name={icon} size={iconSize} />
+        </span>
+        {pendingCount > 0 && (
+          <span
+            className="side-action-count-badge badge-rose"
+            aria-label={`승인 대기 ${pendingCount}건`}
+            data-testid="pc-pending-badge"
+          >
+            {pendingCount}
+          </span>
+        )}
+      </span>
+      <span className="side-action-label">{label}</span>
+    </button>
+  );
+}
+
+/** Corner of the PC lobby in a browser. The desktop app does not manage devices. */
+export function PcLobbyCorner({
+  pendingCount,
+  onOpenDevices,
+}: {
+  pendingCount: number;
+  onOpenDevices: () => void;
+}) {
+  return (
+    <div className="lobby-side-actions">
+      <SideActionButton
+        testId="pc-nav-devices"
+        icon="smartphone"
+        iconSize={22}
+        label="기기 관리"
+        pendingCount={pendingCount}
+        onClick={onOpenDevices}
+      />
+    </div>
+  );
+}
+
 export function MobileLobbyTop({
   unseenCount,
   storages,
   storage,
   onPickStorage,
   onNavigate,
-}: Omit<LobbyViewProps, 'pendingCount'>) {
+}: LobbyViewProps) {
   return (
     <div className="contents" data-testid="mobile-lobby-top">
       <div className="relative z-10 flex items-center gap-[10px] px-4">

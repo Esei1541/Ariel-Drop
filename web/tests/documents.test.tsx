@@ -7,7 +7,7 @@ import { renderMarkdown } from '../src/document/markdown';
 import { TextLoader } from '../src/document/textLoader';
 import type { DocumentBytes } from '../src/document/source';
 import type { BundleDto, DocumentKind, FileDto } from '../src/types/api';
-import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobileViewport';
+import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import { makeStorage } from './storageFixtures';
 
 /** Stands in for pdf.js, which draws nothing in jsdom. A PDF starting with "locked" has a password. */

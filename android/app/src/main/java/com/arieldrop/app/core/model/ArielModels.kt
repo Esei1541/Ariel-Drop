@@ -150,6 +150,95 @@ data class EvictionDto(
     val totalBytes: Long,
 )
 
+/** One external link to a bundle. */
+@Serializable
+data class ShareDto(
+    val id: String,
+    val code: String,
+    /** The whole link. Null while the server knows no address for links. */
+    val url: String? = null,
+    val bundleId: String,
+    val title: String? = null,
+    val bundleCreatedAt: Long,
+    val fileCount: Int,
+    val totalSize: Long,
+    val createdAt: Long,
+    val expiresAt: Long,
+    /** Null for any number of downloads. */
+    val maxDownloads: Int? = null,
+    val usedDownloads: Int,
+    val hasPassword: Boolean,
+) {
+    /** Null for any number of downloads. */
+    val remainingDownloads: Int?
+        get() = maxDownloads?.let { (it - usedDownloads).coerceAtLeast(0) }
+}
+
+@Serializable
+data class ShareListResponse(
+    val items: List<ShareDto>,
+    /** Clock of the server. */
+    val now: Long,
+)
+
+@Serializable
+data class ShareResponse(
+    val share: ShareDto,
+)
+
+/** Something that is set to [value], which may be null, instead of staying as it is. */
+data class NewValue<T>(val value: T)
+
+/** What changes about a link. Null fields stay as they are. */
+data class ShareChange(
+    val expiresInSec: Long? = null,
+    val maxDownloads: NewValue<Int?>? = null,
+    val password: NewValue<String?>? = null,
+    val resetDownloads: Boolean = false,
+)
+
+@Serializable
+enum class ShareAddressMode {
+    @SerialName("default")
+    DEFAULT,
+
+    @SerialName("custom")
+    CUSTOM,
+}
+
+/** Address every external link begins with. */
+@Serializable
+data class ShareAddressDto(
+    /** Null until the server knows its own external address. */
+    val defaultUrl: String? = null,
+    val mode: ShareAddressMode,
+    /** Stays stored while [mode] is [ShareAddressMode.DEFAULT]. */
+    val customUrl: String? = null,
+    /** [customUrl] has been reached from outside. */
+    val verified: Boolean = false,
+    /** The address in use. */
+    val url: String? = null,
+    /** Where the own domain has to lead to. */
+    val connectTarget: String,
+)
+
+@Serializable
+data class CheckShareAddressRequest(val url: String)
+
+@Serializable
+data class CheckShareAddressResponse(
+    val url: String,
+    val checkId: String,
+)
+
+/** Details of a check that did not reach the server. */
+@Serializable
+data class ShareAddressFailureDto(
+    /** "private" when nothing outside can reach the address, "other" when it leads elsewhere. */
+    val reason: String,
+    val address: ShareAddressDto,
+)
+
 @Serializable
 data class FileDto(
     val id: String,
