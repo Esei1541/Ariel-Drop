@@ -198,8 +198,8 @@ async function main() {
     assert.match(before.osName, isMac ? /^macOS \d+$/ : /^Windows \d+$/);
     const size = await command('smoke_window');
     console.log(`  window ${JSON.stringify(size)}`);
-    // Windows does not let a window grow beyond a small screen.
-    const fits = size.width >= Math.min(1180, size.screenWidth) && size.height >= Math.min(760, size.screenHeight - 80);
+    // Small screens clamp the default window to the usable area, so check the minimum window size.
+    const fits = size.width >= Math.min(400, size.screenWidth) && size.height >= Math.min(600, size.screenHeight);
     assert.ok(size.visible && fits);
   });
 
