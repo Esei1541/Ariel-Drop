@@ -113,3 +113,11 @@ pub fn smoke_window(app: AppHandle) -> Value {
         "screenHeight": screen.height,
     })
 }
+
+/// Resizes the main window in smoke tests to verify layout switching across aspect ratios.
+#[tauri::command]
+pub fn smoke_resize(app: AppHandle, width: f64, height: f64) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    }
+}

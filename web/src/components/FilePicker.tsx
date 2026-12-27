@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { desktop, isDesktop, type DesktopFile } from '../desktop/bridge';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { Filigree } from './Decor';
 import { Icon } from './Icon';
 
@@ -22,6 +22,8 @@ interface FilePickerProps {
  */
 export function FilePicker({ ref, testIdPrefix, disabled, onFiles }: FilePickerProps) {
   const isMobile = useIsMobileViewport();
+  const hasFinePointer = useHasFinePointer();
+  const useSheet = isMobile && !hasFinePointer;
   const [sheetOpen, setSheetOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -33,14 +35,14 @@ export function FilePicker({ ref, testIdPrefix, disabled, onFiles }: FilePickerP
         void desktop.pickFiles().then((files) => {
           if (files.length > 0) onFiles(files);
         });
-      } else if (isMobile) setSheetOpen(true);
+      } else if (useSheet) setSheetOpen(true);
       else fileInputRef.current?.click();
     },
   }));
 
   useEffect(() => {
-    if (!isMobile || disabled) setSheetOpen(false);
-  }, [isMobile, disabled]);
+    if (!useSheet || disabled) setSheetOpen(false);
+  }, [useSheet, disabled]);
 
   useEffect(() => {
     if (!sheetOpen) return;

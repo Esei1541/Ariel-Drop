@@ -8,7 +8,7 @@ import {
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { EvictionSummary, FileDto } from '../types/api';
 import { isPreviewableFile } from '../document/documentTypes';
@@ -72,6 +72,7 @@ export function BundleEditPanel({
   existingTags = [],
 }: BundleEditPanelProps) {
   const isMobile = useIsMobileViewport();
+  const hasFinePointer = useHasFinePointer();
   const draft = useDraftFiles();
   const existingFiles = useMemo(
     () => [...bundle.files].sort((a, b) => a.sortOrder - b.sortOrder),
@@ -456,7 +457,9 @@ export function BundleEditPanel({
         <EmptyFileBox
           testId="edit-empty-file-placeholder"
           text={
-            isMobile ? '선택한 파일이 여기에 표시됩니다' : '클릭하거나 파일을 끌어다 놓으세요'
+            isMobile && !hasFinePointer
+              ? '선택한 파일이 여기에 표시됩니다'
+              : '클릭하거나 파일을 끌어다 놓으세요'
           }
           onPick={openPicker}
         />
@@ -629,16 +632,18 @@ export function BundleEditPanel({
     </>
   );
 
+  const dropOverlay = dragging && (
+    <div className="drop-overlay" data-testid="edit-drop-overlay">
+      <span className="empty-dashed-icon">
+        <Icon name="upload" size={22} />
+      </span>
+      <span>여기에 놓기</span>
+    </div>
+  );
+
   const pcBody = (
     <div className="pc-upload-body">
-      {dragging && (
-        <div className="drop-overlay" data-testid="edit-drop-overlay">
-          <span className="empty-dashed-icon">
-            <Icon name="upload" size={22} />
-          </span>
-          <span>여기에 놓기</span>
-        </div>
-      )}
+      {dropOverlay}
       <div className="pc-upload-form">{fields}</div>
       <div className="pc-upload-footer">
         {banners}
@@ -675,13 +680,16 @@ export function BundleEditPanel({
         customBody={isMobile ? undefined : pcBody}
       >
         {isMobile && (
-          <div className="inner-card upload-card">
-            {fields}
-            <div className="edit-banners" ref={bannersRef}>
-              {banners}
+          <>
+            {dropOverlay}
+            <div className="inner-card upload-card">
+              {fields}
+              <div className="edit-banners" ref={bannersRef}>
+                {banners}
+              </div>
+              {pickButton}
             </div>
-            {pickButton}
-          </div>
+          </>
         )}
       </PanelFrame>
 

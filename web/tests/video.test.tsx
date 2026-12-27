@@ -6,7 +6,7 @@ import { DownloadPanel } from '../src/components/DownloadPanel';
 import { FileCard } from '../src/components/FileCard';
 import { LightboxModal } from '../src/components/LightboxModal';
 import { UploadPanel } from '../src/components/UploadPanel';
-import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
+import { FINE_POINTER_MEDIA_QUERY, MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type {
   BundleDto,
   FileDto,
@@ -971,5 +971,26 @@ describe('video in full screen', () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('video-unlock-btn'));
     expect(screen.getByTestId('video-lock-btn')).toBeInTheDocument();
+  });
+
+  it('keeps PC volume slider on wide portrait fine-pointer screens and hides it on narrow windows', async () => {
+    const stubQueries = (active: string[]) =>
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: active.includes(query),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+
+    stubQueries([MOBILE_MEDIA_QUERY, FINE_POINTER_MEDIA_QUERY]);
+    const wide = await openLightbox();
+    expect(screen.getByTestId('video-player')).toHaveClass('wide');
+    expect(screen.getByTestId('video-volume')).toBeInTheDocument();
+    wide.unmount();
+
+    stubQueries([MOBILE_MEDIA_QUERY, FINE_POINTER_MEDIA_QUERY, '(max-width: 599px)']);
+    await openLightbox();
+    expect(screen.getByTestId('video-player')).toHaveClass('mobile');
+    expect(screen.queryByTestId('video-volume')).toBeNull();
   });
 });

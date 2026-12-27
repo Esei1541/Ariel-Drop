@@ -11,7 +11,7 @@ import { MobileTitleBar } from '../src/components/HeaderBar';
 import { PcLobbyCorner, PcLobbyPanel } from '../src/components/LobbyView';
 import { UploadPanel } from '../src/components/UploadPanel';
 import type { BundleDto, PublicDeviceDto, StorageDto, StorageStats } from '../src/types/api';
-import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
+import { FINE_POINTER_MEDIA_QUERY, MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import { makeStorage, storageList } from './storageFixtures';
 
 const sampleStorage = makeStorage({
@@ -1357,6 +1357,47 @@ describe('ArielDrop Web UI Components', () => {
       expect(screen.getByTestId('pc-speech-bubble').querySelector('p')?.textContent).toBe(tappedText);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('uses portrait orientation in MOBILE_MEDIA_QUERY and keeps PC picker UX on fine-pointer portrait web', async () => {
+    expect(MOBILE_MEDIA_QUERY).toBe('(max-width: 599px), (orientation: portrait)');
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === MOBILE_MEDIA_QUERY || query === FINE_POINTER_MEDIA_QUERY,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const fileClickSpy = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+      render(
+        <UploadPanel
+          storages={[sampleStorage]}
+          storage={sampleStorage}
+          onPickStorage={vi.fn()}
+          onBackHome={vi.fn()}
+          onTriggerDialogue={vi.fn()}
+          onTapAmbient={vi.fn()}
+          onUploadComplete={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId('upload-panel')).toHaveClass('mobile-panel');
+      expect(screen.getByTestId('upload-empty-file-placeholder')).toHaveTextContent(
+        '클릭하거나 파일을 끌어다 놓으세요',
+      );
+      fireEvent.click(screen.getByTestId('upload-dropzone'));
+      expect(screen.queryByTestId('upload-picker-sheet')).toBeNull();
+      expect(fileClickSpy).toHaveBeenCalledTimes(1);
+      fileClickSpy.mockRestore();
+    } finally {
+      window.matchMedia = originalMatchMedia;
     }
   });
 });

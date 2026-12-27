@@ -49,6 +49,7 @@ import {
   type DesktopDownload,
   type DesktopState,
 } from '../src/desktop/bridge';
+import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type { DirectTransferDto } from '../src/types/api';
 import { makeShare, makeShareAddress } from './shareFixtures';
 import { makeStorage, storageList } from './storageFixtures';
@@ -1021,5 +1022,90 @@ describe('desktop app transfer list', () => {
     await click(screen.getByTestId('inbox-reject-btn-p2'));
     await waitFor(() => expect(screen.queryByTestId('inbox-pending-card-p2')).toBeNull());
     expect(screen.getByTestId('inbox-history-card-p2')).toHaveTextContent('거절됨');
+  });
+
+  it('switches the desktop app to the mobile layout on portrait viewports and preserves DeskFrame state', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let portrait = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      get matches() {
+        return query === MOBILE_MEDIA_QUERY ? portrait : false;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (_event: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_event: string, listener: () => void) => listeners.delete(listener),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      await open(
+        makeState({
+          pending: [makeTransfer('p-portrait')],
+          update: {
+            phase: 'idle',
+            release: { version: '1.12.0', changelog: '세로 레이아웃', size: 1 },
+            moved: 0,
+            total: 0,
+            error: null,
+          },
+        }),
+      );
+      await click(screen.getByTestId('panel-back-home-btn'));
+
+      expect(screen.getByTestId('mobile-lobby-top')).toBeInTheDocument();
+      expect(screen.getByTestId('desk-status-pill')).toHaveTextContent('연결됨');
+      expect(screen.queryByTestId('mobile-private-badge')).toBeNull();
+      expect(screen.queryByTestId('mobile-header-devices-btn')).toBeNull();
+      expect(screen.getByTestId('mobile-inbox-badge')).toHaveTextContent('1');
+      expect(screen.getByTestId('mobile-update-dot')).toBeInTheDocument();
+
+      // Open connection screen, edit server address, then resize to landscape PC and back.
+      await click(screen.getByTestId('desk-status-pill'));
+      const panel = screen.getByTestId('desk-connection-panel');
+      expect(panel).toHaveClass('mobile-panel');
+      await click(screen.getByRole('button', { name: /고급 설정/ }));
+      const serverInput = screen.getByLabelText('서버 주소');
+      fireEvent.change(serverInput, { target: { value: 'https://edited.example.com:10000' } });
+
+      act(() => {
+        portrait = false;
+        listeners.forEach((fn) => fn());
+      });
+      expect(screen.getByTestId('desk-connection-panel')).toHaveClass('pc-panel-card');
+      expect(screen.getByLabelText('서버 주소')).toHaveValue('https://edited.example.com:10000');
+
+      act(() => {
+        portrait = true;
+        listeners.forEach((fn) => fn());
+      });
+      expect(screen.getByTestId('desk-connection-panel')).toHaveClass('mobile-panel');
+      expect(screen.getByLabelText('서버 주소')).toHaveValue('https://edited.example.com:10000');
+
+      // Open transfer list receive tab in portrait mode and verify inbox content renders.
+      const prevRequest = app.commands.request;
+      const pendingTransfer = makeTransfer('p-portrait');
+      app.commands.request = (args) => {
+        if (String(args.path).includes('/direct-transfers/inbox')) {
+          return {
+            pending: [pendingTransfer],
+            history: [{ ...makeTransfer('h-portrait'), status: 'RECEIVED', completedAt: 3 }],
+            historyLimit: 50,
+          };
+        }
+        return prevRequest?.(args);
+      };
+      await click(screen.getByTestId('panel-back-home-btn'));
+      await click(screen.getByTestId('mobile-nav-transfers'));
+      await waitFor(() => expect(screen.getByTestId('desk-inbox-panel')).toHaveClass('mobile-panel'));
+      expect(screen.getByTestId('desk-inbox-list')).toBeInTheDocument();
+      expect(screen.getByTestId('inbox-pending-card-p-portrait')).toBeInTheDocument();
+      expect(screen.getByTestId('inbox-history-card-h-portrait')).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

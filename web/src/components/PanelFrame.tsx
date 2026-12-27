@@ -27,6 +27,8 @@ interface PanelFrameProps
   tight?: boolean;
   /** Class of the scrolling body. */
   bodyClass?: string;
+  /** Test id placed on the scrolling body. */
+  bodyTestId?: string;
 }
 
 /** Title row and scrolling body shared by the upload, download and device screens. */
@@ -46,6 +48,7 @@ export function PanelFrame({
   customBody,
   tight = false,
   bodyClass = '',
+  bodyTestId,
   ...dropHandlers
 }: PanelFrameProps) {
   const isMobile = useIsMobileViewport();
@@ -102,7 +105,9 @@ export function PanelFrame({
         {beforeScroll}
         {/* The same depth as on PC, so that turning a phone keeps an open preview playing. */}
         <div className="mobile-panel-body">
-          <div className={`inner-scroll ${bodyClass}`}>{children}</div>
+          <div className={`inner-scroll ${bodyClass}`} data-testid={bodyTestId}>
+            {children}
+          </div>
         </div>
         {mobileFooter}
       </section>
@@ -126,7 +131,12 @@ export function PanelFrame({
       {beforeScroll}
       {customBody ?? (
         <div className="pc-panel-body">
-          <div className={`pc-panel-scroll ${tight ? 'tight' : ''} ${bodyClass}`}>{children}</div>
+          <div
+            className={`pc-panel-scroll ${tight ? 'tight' : ''} ${bodyClass}`}
+            data-testid={bodyTestId}
+          >
+            {children}
+          </div>
         </div>
       )}
       {pcFooter}

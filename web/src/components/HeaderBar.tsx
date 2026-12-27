@@ -62,35 +62,40 @@ export function MobileTitleBar({
   pendingCount,
   onGoHome,
   onOpenDevices,
+  right,
 }: {
   pendingCount: number;
   onGoHome: () => void;
   onOpenDevices: () => void;
+  /** Desktop app replaces the device management pill with its connection status pill. */
+  right?: ReactNode;
 }) {
   return (
     <header className="ariel-titlebar">
       <Logo onGoHome={onGoHome} />
-      <div className="relative">
-        <button
-          type="button"
-          className="status-pill"
-          data-testid="mobile-header-devices-btn"
-          onClick={onOpenDevices}
-        >
-          <span className="text-[#9e6d17]">
-            <Icon name="smartphone" size={14} />
-          </span>
-          <span className="status-pill-text">기기 관리</span>
-        </button>
-        {pendingCount > 0 && (
-          <span
-            className="badge-rose badge-float small pointer-events-none"
-            data-testid="mobile-pending-badge"
+      {right ?? (
+        <div className="relative">
+          <button
+            type="button"
+            className="status-pill"
+            data-testid="mobile-header-devices-btn"
+            onClick={onOpenDevices}
           >
-            {pendingCount}
-          </span>
-        )}
-      </div>
+            <span className="text-[#9e6d17]">
+              <Icon name="smartphone" size={14} />
+            </span>
+            <span className="status-pill-text">기기 관리</span>
+          </button>
+          {pendingCount > 0 && (
+            <span
+              className="badge-rose badge-float small pointer-events-none"
+              data-testid="mobile-pending-badge"
+            >
+              {pendingCount}
+            </span>
+          )}
+        </div>
+      )}
     </header>
   );
 }

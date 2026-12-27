@@ -1,25 +1,34 @@
 import { useEffect, useState } from 'react';
 import { isDesktop } from '../desktop/bridge';
-import { MOBILE_MEDIA_QUERY } from '../utils/viewport';
+import { FINE_POINTER_MEDIA_QUERY, MOBILE_MEDIA_QUERY } from '../utils/viewport';
 
-/** The desktop app keeps the PC layout in a window of any size. */
-function readIsMobileViewport(): boolean {
-  if (isDesktop) return false;
+function readMediaQuery(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+  return window.matchMedia(query).matches;
 }
 
-export function useIsMobileViewport(): boolean {
-  const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
+function useMediaQueryMatch(query: string, skip = false): boolean {
+  const [matches, setMatches] = useState<boolean>(() => (skip ? false : readMediaQuery(query)));
 
   useEffect(() => {
-    if (isDesktop || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia(MOBILE_MEDIA_QUERY);
-    const update = () => setIsMobile(mql.matches);
+    if (skip || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(query);
+    const update = () => setMatches(mql.matches);
     update();
     mql.addEventListener('change', update);
     return () => mql.removeEventListener('change', update);
-  }, []);
+  }, [query, skip]);
 
-  return isMobile;
+  return matches;
+}
+
+/** True when the current window should render the stacked mobile layout. */
+export function useIsMobileViewport(): boolean {
+  return useMediaQueryMatch(MOBILE_MEDIA_QUERY);
+}
+
+/** True on desktop app windows or browsers with a fine pointer (mouse/trackpad). */
+export function useHasFinePointer(): boolean {
+  const fine = useMediaQueryMatch(FINE_POINTER_MEDIA_QUERY, isDesktop);
+  return isDesktop || fine;
 }

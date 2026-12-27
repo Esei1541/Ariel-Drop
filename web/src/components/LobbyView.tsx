@@ -172,14 +172,20 @@ export function SideActionButton({
   iconSize = 20,
   label,
   pendingCount = 0,
+  badgeLabel,
+  badgeTestId = 'pc-pending-badge',
+  updateAvailable = false,
   onClick,
 }: {
   testId: string;
   icon: IconName;
   iconSize?: number;
   label: string;
-  /** Devices that wait for an approval. */
+  /** Devices waiting for approval, or transfers waiting for an answer. */
   pendingCount?: number;
+  badgeLabel?: string;
+  badgeTestId?: string;
+  updateAvailable?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -191,11 +197,18 @@ export function SideActionButton({
         {pendingCount > 0 && (
           <span
             className="side-action-count-badge badge-rose"
-            aria-label={`승인 대기 ${pendingCount}건`}
-            data-testid="pc-pending-badge"
+            aria-label={badgeLabel ?? `승인 대기 ${pendingCount}건`}
+            data-testid={badgeTestId}
           >
             {pendingCount}
           </span>
+        )}
+        {updateAvailable && (
+          <span
+            className="side-action-update-dot"
+            aria-label="새 업데이트 있음"
+            data-testid="mobile-update-dot"
+          />
         )}
       </span>
       <span className="side-action-label">{label}</span>
@@ -231,11 +244,12 @@ export function MobileLobbyTop({
   storage,
   onPickStorage,
   onNavigate,
-}: LobbyViewProps) {
+  showPrivate = true,
+}: LobbyViewProps & { showPrivate?: boolean }) {
   return (
     <div className="contents" data-testid="mobile-lobby-top">
-      <div className="relative z-10 flex items-center gap-[10px] px-4">
-        <PrivatePill testId="mobile-private-badge" />
+      <div className="mobile-lobby-storage relative z-10 flex items-center gap-[10px] px-4">
+        {showPrivate && <PrivatePill testId="mobile-private-badge" />}
         <div className="min-w-0 flex-1">
           <StorageCard
             className="frosted-panel storage-bar"
@@ -246,7 +260,7 @@ export function MobileLobbyTop({
           />
         </div>
       </div>
-      <div className="relative z-10 grid grid-cols-2 gap-3 px-4 pt-[14px]">
+      <div className="mobile-lobby-grid relative z-10 grid grid-cols-2 gap-3 px-4 pt-[14px]">
         <button
           type="button"
           className="menu-tile compact tile-royal"
