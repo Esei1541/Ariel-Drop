@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Icon } from '../components/Icon';
+import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { DesktopState } from './bridge';
 
 type ConnectionLabel = { label: string; dot: string };
@@ -54,7 +55,7 @@ export function RoseNotice({ children }: { children: ReactNode }) {
   );
 }
 
-/** Title row and body shared by the screens only the desktop app has. */
+/** Title row and scrolling body shared by settings and desktop-only screens. Keeps tree depth identical across layouts. */
 export function DeskFrame({
   testId,
   title,
@@ -66,9 +67,10 @@ export function DeskFrame({
   onBackHome: () => void;
   children: ReactNode;
 }) {
+  const isMobile = useIsMobileViewport();
   return (
-    <section className="pc-panel-card" data-testid={testId}>
-      <header className="desk-panel-head">
+    <section className={isMobile ? 'mobile-panel' : 'pc-panel-card'} data-testid={testId}>
+      <header className={isMobile ? 'inner-header' : 'desk-panel-head'}>
         <button
           type="button"
           className="icon-btn-frameless"
@@ -79,9 +81,13 @@ export function DeskFrame({
         >
           <Icon name="arrowLeft" size={20} />
         </button>
-        <h1>{title}</h1>
+        <h1 className={isMobile ? 'inner-title' : undefined}>{title}</h1>
       </header>
-      <div className="desk-panel-body">{children}</div>
+      <div className={isMobile ? 'mobile-panel-body' : 'desk-panel-body-wrap'}>
+        <div className={isMobile ? 'inner-scroll desk-mobile-scroll' : 'desk-panel-body'}>
+          {children}
+        </div>
+      </div>
     </section>
   );
 }

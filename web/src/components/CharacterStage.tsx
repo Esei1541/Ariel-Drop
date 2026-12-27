@@ -70,7 +70,14 @@ export function MobileLobbyCharacter({
   onTapCharacter,
   onOpenTransfers,
   onOpenSettings,
-}: CharacterStageProps & { onOpenTransfers: () => void; onOpenSettings: () => void }) {
+  inboxPendingCount = 0,
+  updateAvailable = false,
+}: CharacterStageProps & {
+  onOpenTransfers: () => void;
+  onOpenSettings: () => void;
+  inboxPendingCount?: number;
+  updateAvailable?: boolean;
+}) {
   return (
     <div className="mobile-lobby-stage">
       <div className="ariel-standing-anchor mobile-anchor">
@@ -102,12 +109,16 @@ export function MobileLobbyCharacter({
           testId="mobile-nav-transfers"
           icon="inbox"
           label="전송 목록"
+          pendingCount={inboxPendingCount}
+          badgeLabel={`아직 안 받은 전송 ${inboxPendingCount}건`}
+          badgeTestId="mobile-inbox-badge"
           onClick={onOpenTransfers}
         />
         <SideActionButton
           testId="mobile-nav-settings"
           icon="settings"
           label="설정"
+          updateAvailable={updateAvailable}
           onClick={onOpenSettings}
         />
       </div>
@@ -118,27 +129,29 @@ export function MobileLobbyCharacter({
 export function MobilePortraitDock({ dialogue, onTapCharacter }: CharacterStageProps) {
   return (
     <div className="portrait-dock" data-testid="mobile-portrait-dock">
-      <button
-        type="button"
-        className="portrait-circle"
-        data-testid="mobile-portrait-btn"
-        aria-label="아리엘과 대화하기"
-        onClick={onTapCharacter}
-      >
-        <img
-          src={PORTRAIT_ASSETS[dialogue.expr]}
-          alt="아리엘 프로필"
-          data-expr={dialogue.expr}
-          draggable={false}
-        />
-      </button>
-      <div
-        className="speech-bubble-dock"
-        data-testid="mobile-dock-bubble"
-        {...tapProps(onTapCharacter)}
-      >
-        <div className="speech-bubble-label">ARIEL</div>
-        <p className="speech-bubble-text">{dialogue.text}</p>
+      <div className="portrait-dock-inner">
+        <button
+          type="button"
+          className="portrait-circle"
+          data-testid="mobile-portrait-btn"
+          aria-label="아리엘과 대화하기"
+          onClick={onTapCharacter}
+        >
+          <img
+            src={PORTRAIT_ASSETS[dialogue.expr]}
+            alt="아리엘 프로필"
+            data-expr={dialogue.expr}
+            draggable={false}
+          />
+        </button>
+        <div
+          className="speech-bubble-dock"
+          data-testid="mobile-dock-bubble"
+          {...tapProps(onTapCharacter)}
+        >
+          <div className="speech-bubble-label">ARIEL</div>
+          <p className="speech-bubble-text">{dialogue.text}</p>
+        </div>
       </div>
     </div>
   );

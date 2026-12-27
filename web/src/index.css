@@ -21,6 +21,8 @@
   --gold-soft: #cea24e;
   --rose: #c83e5d;
   --green: #2f9e66;
+  --ms: 1;
+  --col-max: 100%;
 }
 
 .lightbox-overlay {
@@ -134,8 +136,75 @@ a.ariel-btn {
 }
 
 /* Mobile lobby */
+.screen-mobile {
+  --pc-scale: var(--ms);
+}
+
 .ariel-titlebar {
   padding-top: calc(env(safe-area-inset-top) + 6px);
+}
+
+.portrait-dock-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.desk-panel-body-wrap {
+  display: contents;
+}
+
+.side-action-update-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: calc(11px * var(--ms, 1));
+  height: calc(11px * var(--ms, 1));
+  border-radius: 50%;
+  background: var(--rose);
+  border: calc(2px * var(--ms, 1)) solid #fffdf8;
+  box-shadow: 0 2px 6px rgba(200, 62, 93, 0.5);
+}
+
+.screen-mobile .desk-mobile-scroll {
+  position: relative;
+}
+
+.screen-mobile .desk-mobile-scroll .ariel-btn.small {
+  height: calc(34px * var(--ms));
+  font-size: calc(12.5px * var(--ms));
+  padding: 0 calc(15px * var(--ms));
+}
+
+.screen-mobile .desk-mobile-scroll .ariel-btn.in-row {
+  height: calc(42px * var(--ms));
+  min-width: calc(76px * var(--ms));
+}
+
+.screen-mobile .desk-mobile-scroll .section-kicker.named {
+  margin-bottom: calc(4px * var(--ms));
+}
+
+.screen-mobile .desk-mobile-scroll .section-kicker.alone {
+  margin-bottom: 0;
+}
+
+.screen-mobile .desk-mobile-scroll .section-kicker.incoming {
+  margin: calc(4px * var(--ms)) 0 0;
+}
+
+.screen-mobile .desk-mobile-scroll .desk-title + .quality-tabs {
+  margin-top: calc(10px * var(--ms));
+}
+
+.screen-mobile .desk-mobile-scroll .status-pill {
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.screen-mobile .fingerprint-line {
+  overflow-wrap: anywhere;
 }
 
 .menu-tile.compact {
@@ -184,6 +253,7 @@ a.ariel-btn {
 
 /* Mobile screens behind the lobby: header, scrolling body and bottom bar above the portrait dock */
 .mobile-panel {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -495,6 +565,47 @@ a.ariel-btn {
 
   .pc-rect-btn {
     min-width: 0;
+  }
+
+  .lightbox-bottom {
+    flex-wrap: wrap;
+  }
+
+  .lightbox-bottom > .dl-status,
+  .lightbox-bottom > .dl-ended {
+    position: static;
+    transform: none;
+    order: -1;
+    flex: 0 0 100%;
+    width: 100%;
+    max-width: 560px;
+    margin: 0 auto 4px;
+    align-self: auto;
+  }
+}
+
+@media (max-width: 899px) and (orientation: landscape) {
+  .pc-secondary-three {
+    gap: 8px;
+  }
+
+  .pc-secondary-three .pc-rect-btn {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .pc-secondary-three .pc-rect-icon-card {
+    width: 32px;
+    height: 32px;
+  }
+
+  .pc-secondary-three .pc-rect-title {
+    font-size: 13px;
+  }
+
+  .pc-secondary-three .pc-rect-caption {
+    font-size: 8px;
+    letter-spacing: 0.05em;
   }
 }
 
@@ -908,7 +1019,7 @@ ul.file-rail {
   font-size: 13px;
 }
 
-@media (min-width: 768px), (min-width: 600px) and (orientation: landscape) {
+@media (min-width: 600px) and (orientation: landscape) {
   .lightbox-overlay .lightbox-top {
     padding: 24px 32px 14px;
   }
@@ -978,4 +1089,395 @@ ul.file-rail {
 
 .share-set .notice-banner {
   margin-top: calc(10px * var(--ss));
+}
+
+/* Wide portrait screens (vertical monitors, tall desktop and web windows): full-bleed backdrop,
+   centered max-width column, proportional scaling, and taller lobby tiles. */
+@media (min-width: 600px) and (orientation: portrait) {
+  :root {
+    --ms: 1.08;
+    --col-max: 640px;
+  }
+
+  .screen-mobile {
+    --pc-scale: var(--ms);
+  }
+
+  .screen-mobile :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel, .share-dialog, .transfer-tabs, .share-set),
+  .sheet-panel :is(.storage-options, .share-dialog) {
+    --ss: var(--ms);
+  }
+
+  .screen-mobile .inbox-list {
+    --inbox-scale: var(--ms);
+  }
+
+  .screen-mobile .ariel-titlebar,
+  .screen-mobile .mobile-lobby-storage,
+  .screen-mobile .mobile-lobby-grid,
+  .screen-mobile .mobile-secondary-row,
+  .screen-mobile .mobile-lobby-stage,
+  .screen-mobile .mobile-panel .inner-header,
+  .screen-mobile .mobile-panel .download-search-wrap,
+  .screen-mobile .mobile-panel .transfer-tabs,
+  .screen-mobile .mobile-panel .mobile-action-bar,
+  .screen-mobile .portrait-dock-inner {
+    width: 100%;
+    max-width: var(--col-max);
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .sheet-backdrop {
+    justify-content: center;
+  }
+
+  .sheet-panel {
+    --ss: var(--ms);
+    max-width: var(--col-max);
+  }
+
+  .screen-mobile .ariel-titlebar {
+    padding: calc(env(safe-area-inset-top) + 18px * var(--ms)) calc(18px * var(--ms)) calc(14px * var(--ms));
+  }
+
+  .screen-mobile .ariel-logo {
+    font-size: calc(24px * var(--ms));
+  }
+
+  .screen-mobile .status-pill {
+    height: calc(34px * var(--ms));
+    padding: 0 calc(13px * var(--ms));
+    font-size: calc(12.5px * var(--ms));
+    gap: calc(6px * var(--ms));
+  }
+
+  .screen-mobile .status-dot {
+    width: calc(8px * var(--ms));
+    height: calc(8px * var(--ms));
+  }
+
+  .screen-mobile .mobile-lobby-storage {
+    padding-left: calc(18px * var(--ms));
+    padding-right: calc(18px * var(--ms));
+    gap: calc(10px * var(--ms));
+  }
+
+  .screen-mobile .storage-bar {
+    padding: calc(10px * var(--ms)) calc(14px * var(--ms));
+    border-radius: calc(16px * var(--ms));
+  }
+
+  .screen-mobile .storage-row {
+    margin-bottom: calc(8px * var(--ms));
+  }
+
+  .screen-mobile .storage-label {
+    font-size: calc(10.5px * var(--ms));
+  }
+
+  .screen-mobile .storage-name,
+  .screen-mobile .storage-value {
+    font-size: calc(12px * var(--ms));
+  }
+
+  .screen-mobile .gauge-track {
+    height: calc(6px * var(--ms));
+  }
+
+  .screen-mobile .mobile-lobby-grid {
+    gap: calc(12px * var(--ms));
+    padding: calc(14px * var(--ms)) calc(18px * var(--ms)) 0;
+  }
+
+  :where(.screen-mobile) .badge-float {
+    min-width: calc(26px * var(--ms));
+    height: calc(26px * var(--ms));
+    padding: 0 calc(8px * var(--ms));
+    font-size: calc(12px * var(--ms));
+    top: calc(-8px * var(--ms));
+    right: calc(-6px * var(--ms));
+  }
+
+  .screen-mobile .badge-float.small {
+    min-width: calc(20px * var(--ms));
+    height: calc(20px * var(--ms));
+    padding: 0 calc(6px * var(--ms));
+    font-size: calc(10.5px * var(--ms));
+  }
+
+  .screen-mobile .mobile-secondary-row {
+    padding: calc(12px * var(--ms)) calc(18px * var(--ms)) 0;
+  }
+
+  .screen-mobile .mobile-secondary-row .pc-rect-btn {
+    width: auto;
+    min-width: calc(168px * var(--ms));
+    max-width: calc((100% - 12px * var(--ms)) / 2);
+    height: calc(64px * var(--ms));
+    padding: 0 calc(16px * var(--ms));
+    border-radius: calc(16px * var(--ms));
+    gap: calc(11px * var(--ms));
+  }
+
+  .screen-mobile .mobile-secondary-row .pc-rect-icon-card {
+    width: calc(38px * var(--ms));
+    height: calc(38px * var(--ms));
+    border-radius: calc(11px * var(--ms));
+  }
+
+  .screen-mobile .mobile-secondary-row .pc-rect-icon-card svg {
+    width: calc(19px * var(--ms));
+    height: calc(19px * var(--ms));
+  }
+
+  .screen-mobile .mobile-secondary-row .pc-rect-caption {
+    font-size: calc(9.5px * var(--ms));
+  }
+
+  .screen-mobile .mobile-secondary-row .pc-rect-title {
+    font-size: calc(14.5px * var(--ms));
+  }
+
+  .screen-mobile .mobile-lobby-stage .ariel-standing-anchor {
+    --standing-height: min(calc(100cqh - 130px * var(--ms)), 108cqw, calc(960px * var(--ms)));
+  }
+
+  .screen-mobile .mobile-lobby-stage .mobile-bubble-anchor {
+    bottom: calc(100% + 10px * var(--ms));
+    max-width: min(calc(348px * var(--ms)), calc(100cqw - 48px));
+  }
+
+  .screen-mobile .speech-bubble-lobby {
+    padding: calc(13px * var(--ms)) calc(16px * var(--ms));
+    border-radius: calc(18px * var(--ms));
+    min-width: calc(144px * var(--ms));
+  }
+
+  .screen-mobile .speech-bubble-label {
+    font-size: calc(10px * var(--ms));
+    margin-bottom: calc(4px * var(--ms));
+  }
+
+  .screen-mobile .speech-bubble-text {
+    font-size: calc(13.5px * var(--ms));
+  }
+
+  .screen-mobile .lobby-side-actions {
+    right: calc(18px * var(--ms));
+    bottom: calc(34px * var(--ms));
+    gap: calc(14px * var(--ms));
+  }
+
+  .screen-mobile .side-action-circle {
+    width: calc(44px * var(--ms));
+    height: calc(44px * var(--ms));
+  }
+
+  .screen-mobile .side-action-icon-wrap,
+  .screen-mobile .side-action-icon-wrap svg {
+    width: calc(20px * var(--ms));
+    height: calc(20px * var(--ms));
+  }
+
+  .screen-mobile .side-action-label {
+    font-size: calc(10.5px * var(--ms));
+  }
+
+  .screen-mobile .side-action-count-badge {
+    min-width: calc(18px * var(--ms));
+    height: calc(18px * var(--ms));
+    font-size: calc(10.5px * var(--ms));
+    top: calc(-5px * var(--ms));
+    right: calc(-6px * var(--ms));
+  }
+
+  .screen-mobile .mobile-panel .inner-header {
+    padding: calc(env(safe-area-inset-top) + 16px * var(--ms)) calc(18px * var(--ms)) calc(10px * var(--ms));
+    gap: calc(8px * var(--ms));
+  }
+
+  .screen-mobile .inner-title {
+    font-size: calc(20px * var(--ms));
+  }
+
+  :where(.screen-mobile) .icon-btn-frameless {
+    width: calc(36px * var(--ms));
+    height: calc(36px * var(--ms));
+  }
+
+  .screen-mobile .mobile-panel .download-search-wrap,
+  .screen-mobile .mobile-panel .transfer-tabs {
+    padding-left: calc(18px * var(--ms));
+    padding-right: calc(18px * var(--ms));
+  }
+
+  .screen-mobile .mobile-panel .inner-scroll {
+    width: 100%;
+    max-width: none;
+    padding: calc(10px * var(--ms)) max(calc(18px * var(--ms)), calc((100% - var(--col-max)) / 2 + 18px * var(--ms))) calc(16px * var(--ms));
+    gap: calc(12px * var(--ms));
+  }
+
+  .screen-mobile .mobile-panel .mobile-action-bar {
+    padding: calc(6px * var(--ms)) calc(18px * var(--ms)) calc(6px * var(--ms));
+  }
+
+  :where(.screen-mobile) .inner-card {
+    padding: calc(16px * var(--ms)) calc(18px * var(--ms));
+    border-radius: calc(18px * var(--ms));
+  }
+
+  :where(.screen-mobile) .ariel-btn {
+    height: calc(42px * var(--ms));
+    font-size: calc(14px * var(--ms));
+    padding: 0 calc(18px * var(--ms));
+  }
+
+  .screen-mobile .manage-actions .ariel-btn,
+  .screen-mobile .inline-confirm-actions .ariel-btn {
+    height: calc(34px * var(--ms));
+    font-size: calc(12.5px * var(--ms));
+    padding: 0 calc(14px * var(--ms));
+  }
+
+  .screen-mobile .mobile-action-bar > .submit,
+  .screen-mobile .mobile-action-bar .danger {
+    height: calc(48px * var(--ms));
+  }
+
+  .screen-mobile .bundle-actions .ariel-btn {
+    height: calc(40px * var(--ms));
+    font-size: calc(13px * var(--ms));
+  }
+
+  .screen-mobile .ariel-input {
+    height: calc(42px * var(--ms));
+    font-size: calc(13.5px * var(--ms));
+  }
+
+  .screen-mobile .file-block {
+    width: calc(136px * var(--ms));
+    height: calc(136px * var(--ms));
+    border-radius: calc(16px * var(--ms));
+  }
+
+  .screen-mobile .portrait-dock {
+    padding: calc(10px * var(--ms)) calc(18px * var(--ms)) max(calc(18px * var(--ms)), calc(env(safe-area-inset-bottom) + 4px));
+  }
+
+  .screen-mobile .portrait-dock-inner {
+    gap: calc(12px * var(--ms));
+  }
+
+  .screen-mobile .portrait-circle {
+    width: calc(58px * var(--ms));
+    height: calc(58px * var(--ms));
+  }
+
+  .screen-mobile .speech-bubble-dock {
+    min-height: calc(62px * var(--ms));
+    max-height: calc(120px * var(--ms));
+    padding: calc(10px * var(--ms)) calc(14px * var(--ms));
+    border-radius: calc(16px * var(--ms));
+  }
+
+  .screen-mobile .toggle-switch {
+    width: calc(46px * var(--ms));
+    height: calc(26px * var(--ms));
+  }
+
+  .screen-mobile .toggle-switch::after {
+    top: calc(3px * var(--ms));
+    left: calc(3px * var(--ms));
+    width: calc(20px * var(--ms));
+    height: calc(20px * var(--ms));
+  }
+
+  .screen-mobile .toggle-switch.on::after {
+    transform: translateX(calc(20px * var(--ms)));
+  }
+
+  /* Direct transfer on tall portrait screens */
+  .screen-mobile.direct {
+    --cloud-inner: max(430px, min(52dvh, calc(740px * var(--ms))));
+    --cloud: max(min(65dvh, calc(var(--cloud-inner) + 185px * var(--ms))), calc(var(--cloud-inner) + 60px));
+    --char: min(calc(100dvh - var(--cloud-inner) + 64px * var(--ms)), 76vw, calc(680px * var(--ms)));
+  }
+
+  .screen-mobile.direct .top-cloud-inner {
+    width: 100%;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    padding: calc(env(safe-area-inset-top) + 18px * var(--ms)) calc(20px * var(--ms)) calc(14px * var(--ms));
+  }
+
+  .screen-mobile.direct .direct-nav-title {
+    font-size: calc(18px * var(--ms));
+  }
+
+  .screen-mobile.direct .direct-result-title {
+    font-size: calc(20px * var(--ms));
+  }
+
+  .screen-mobile.direct .direct-char-img {
+    right: calc(-84px * var(--ms));
+    bottom: calc(-14px * var(--ms));
+  }
+
+  .screen-mobile.direct .thought-dots,
+  .screen-mobile.direct .thought-dots:not(:has(+ .direct-hand-text)) {
+    top: calc(var(--cloud) - 18px * var(--ms));
+    left: max(calc(114px * var(--ms)), calc(100vw - var(--char) * 0.66));
+    transform: scale(var(--ms));
+    transform-origin: top left;
+  }
+
+  .screen-mobile.direct .direct-hand-text {
+    top: max(calc(var(--cloud) + 28px * var(--ms)), calc(100% - var(--char) * 0.72));
+    left: max(calc(24px * var(--ms)), calc(100vw - var(--char) * 1.12));
+    transform: none;
+    font-size: calc(24px * var(--ms));
+  }
+}
+
+@media (min-width: 600px) and (min-height: 760px) and (orientation: portrait) {
+  .screen-mobile .menu-tile.compact {
+    min-height: clamp(114px, min(16.5dvh, calc(174px * var(--ms))), 265px);
+    padding: calc(20px * var(--ms)) calc(22px * var(--ms));
+    border-radius: calc(20px * var(--ms));
+  }
+
+  .screen-mobile .menu-tile.compact .tile-icon {
+    width: calc(40px * var(--ms));
+    height: calc(40px * var(--ms));
+    margin-bottom: calc(14px * var(--ms));
+  }
+
+  .screen-mobile .menu-tile.compact .caption {
+    font-size: calc(11.5px * var(--ms));
+  }
+
+  .screen-mobile .menu-tile.compact .title {
+    font-size: calc(22px * var(--ms));
+    margin-top: calc(4px * var(--ms));
+  }
+
+  .screen-mobile .mobile-lobby-stage .ariel-standing-anchor {
+    --standing-height: min(calc(100cqh - 155px * var(--ms)), 108cqw, calc(960px * var(--ms)));
+  }
+}
+
+@media (min-width: 900px) and (orientation: portrait) {
+  :root {
+    --ms: 1.25;
+    --col-max: 760px;
+  }
+}
+
+@media (min-width: 1280px) and (orientation: portrait) {
+  :root {
+    --ms: 1.48;
+    --col-max: 920px;
+  }
 }

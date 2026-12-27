@@ -14,8 +14,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("ArielDrop")
         .inner_size(1440.0, 940.0)
-        // The desktop layout does not fit into less.
-        .min_inner_size(1180.0, 760.0)
+        // Portrait and narrow windows switch to the mobile layout down to phone width.
+        .min_inner_size(400.0, 600.0)
         .center()
         .visible(false);
     // Runs before the page, which may show a video right away.

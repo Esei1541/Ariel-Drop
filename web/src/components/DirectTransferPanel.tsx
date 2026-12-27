@@ -15,7 +15,7 @@ import { DIRECT_PUSH_ASSETS } from '../assets/ariel';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, withRo } from '../utils/format';
@@ -149,6 +149,7 @@ export function DirectTransferPanel({
   onDraftChange,
 }: DirectTransferPanelProps) {
   const isMobile = useIsMobileViewport();
+  const hasFinePointer = useHasFinePointer();
   const draft = useDraftFiles(onDraftChange);
   const [step, setStep] = useState<1 | 2>(1);
   const [status, setStatus] = useState<DirectScreenStatus>('compose');
@@ -373,7 +374,7 @@ export function DirectTransferPanel({
           <EmptyFileBox
             testId="direct-empty-dropzone"
             text={
-              isMobile
+              isMobile && !hasFinePointer
                 ? '선택한 파일이 여기에 표시됩니다'
                 : '여기를 클릭해 보낼 파일을 선택하세요'
             }

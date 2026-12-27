@@ -1,6 +1,4 @@
 import { DeskFrame } from '../desktop/DeskFrame';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
-import { PanelFrame } from './PanelFrame';
 import { QualityTabs } from './QualityTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from './ShareSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from './StorageSettingsCard';
@@ -12,9 +10,8 @@ export function WebSettingsPanel({
   focusShareAddress,
   ...storageProps
 }: StorageSettingsCardProps & ShareSettingsCardProps & { onBackHome: () => void }) {
-  const isMobile = useIsMobileViewport();
-  const cards = (
-    <>
+  return (
+    <DeskFrame testId="web-settings-panel" title="설정" onBackHome={onBackHome}>
       <div className="inner-card" data-testid="web-video-card">
         <div className="section-kicker">VIDEO STREAMING</div>
         <div className="web-quality-title">Wi-Fi / 유선 기본 화질</div>
@@ -25,15 +22,6 @@ export function WebSettingsPanel({
       </div>
       <StorageSettingsCard {...storageProps} />
       <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
-    </>
-  );
-  return isMobile ? (
-    <PanelFrame testId="web-settings-panel" title="설정" onBackHome={onBackHome}>
-      {cards}
-    </PanelFrame>
-  ) : (
-    <DeskFrame testId="web-settings-panel" title="설정" onBackHome={onBackHome}>
-      {cards}
     </DeskFrame>
   );
 }

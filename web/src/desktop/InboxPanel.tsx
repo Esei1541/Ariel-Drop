@@ -245,10 +245,10 @@ export function InboxPanel({
         onRefresh={canLoad ? () => void loadInbox('refresh') : undefined}
         refreshing={refreshing}
         beforeScroll={tabs}
-        customBody={
-          <div className="pc-panel-body">
-            <div className="pc-panel-scroll inbox-list" data-testid="desk-inbox-list">
-              {loadError !== null && <RoseNotice>{loadError}</RoseNotice>}
+        bodyClass="inbox-list"
+        bodyTestId="desk-inbox-list"
+      >
+        {loadError !== null && <RoseNotice>{loadError}</RoseNotice>}
 
               {loading ? (
                 <ListCenter
@@ -474,11 +474,8 @@ export function InboxPanel({
                     </>
                   )}
                 </>
-              )}
-            </div>
-          </div>
-        }
-      />
+        )}
+      </PanelFrame>
 
       {previewIndex >= 0 && (
         <LightboxModal

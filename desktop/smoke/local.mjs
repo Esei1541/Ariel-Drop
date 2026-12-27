@@ -892,6 +892,41 @@ await step('open documents in the viewer', async () => {
   await assert.rejects(command('open_link', { url: 'file:///etc/passwd' }));
 });
 
+await step('switch to mobile layout when resized to portrait', async () => {
+  const has = (selector) => inPage(`return Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+  await home();
+  await command('smoke_resize', { width: 700, height: 960 });
+  await until('wide portrait mobile lobby', () => has('[data-testid=mobile-lobby-top]'));
+  const widePortraitWin = await command('smoke_window');
+  assert.ok(widePortraitWin.width >= 600 && widePortraitWin.width < widePortraitWin.height, `expected wide portrait window: ${JSON.stringify(widePortraitWin)}`);
+  const wideScale = await inPage(`return getComputedStyle(document.documentElement).getPropertyValue('--ms').trim()`);
+  assert.equal(wideScale, '1.08', `expected 600px+ portrait --ms scale: ${wideScale}`);
+  assert.equal(await has('[data-testid=desk-status-pill]'), true);
+  assert.equal(await has('[data-testid=mobile-private-badge]'), false);
+
+  await command('smoke_resize', { width: 500, height: 860 });
+  await until('narrow portrait mobile lobby', () => has('[data-testid=mobile-lobby-top]'));
+  const portraitWin = await command('smoke_window');
+  assert.ok(portraitWin.width < 600 && portraitWin.width < portraitWin.height, `expected narrow portrait window: ${JSON.stringify(portraitWin)}`);
+  screenshot('portrait-lobby');
+
+  await click('[data-testid=mobile-nav-settings]');
+  await until('portrait mobile settings', () => has('[data-testid=desk-settings-panel].mobile-panel'));
+  screenshot('portrait-settings');
+
+  await home();
+  await click('[data-testid=mobile-nav-transfers]');
+  await until('portrait mobile transfers', () => has('[data-testid=transfer-tab-receive]'));
+  await click('[data-testid=transfer-tab-receive]');
+  await until('portrait mobile inbox list', () => has('[data-testid=desk-inbox-panel].mobile-panel [data-testid=desk-inbox-list]'));
+  screenshot('portrait-inbox');
+
+  await command('smoke_resize', { width: 1440, height: 940 });
+  await until('landscape pc inbox', () => has('[data-testid=desk-inbox-panel].pc-panel-card'));
+  await home();
+  await until('landscape pc lobby', () => has('[data-testid=pc-lobby-panel]'));
+});
+
 const seconds = ((Date.now() - start) / 1000).toFixed(1);
 console.log(failures.length > 0 ? `failed: ${failures.join(', ')}` : `all steps passed in ${seconds}s`);
 app.kill();

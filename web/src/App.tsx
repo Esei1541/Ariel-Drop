@@ -1165,6 +1165,11 @@ export function App() {
                       pendingCount={pendingCount}
                       onGoHome={goHome}
                       onOpenDevices={() => navigateTo('devices')}
+                      right={
+                        isDesktop ? (
+                          <DesktopStatusPill state={desktopState} onOpen={openConnection} />
+                        ) : undefined
+                      }
                     />
                     <MobileLobbyTop
                       unseenCount={storage?.unseenCount ?? 0}
@@ -1172,12 +1177,15 @@ export function App() {
                       storage={storage}
                       onPickStorage={pickStorage}
                       onNavigate={navigateTo}
+                      showPrivate={!isDesktop}
                     />
                     <MobileLobbyCharacter
                       dialogue={dialogue}
                       onTapCharacter={tapAmbient}
                       onOpenTransfers={() => navigateTo('transfers')}
                       onOpenSettings={() => navigateTo('settings')}
+                      inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
+                      updateAvailable={canLoad && Boolean(desktopState?.update.release)}
                     />
                   </>
                 ) : (

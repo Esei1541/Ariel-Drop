@@ -7,7 +7,7 @@ import {
   type CSSProperties,
 } from 'react';
 import { imageSrc, isDesktop } from '../desktop/bridge';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { useVideoPlayback } from '../hooks/useVideoPlayback';
 import type { FileDto } from '../types/api';
 import { videoKeyOf } from '../utils/videoKeys';
@@ -61,7 +61,9 @@ export function VideoPlayer({ file }: { file: FileDto }) {
 
   const hasTouch = useMediaQuery('(pointer: coarse)');
   const isMobileViewport = useIsMobileViewport();
-  const mobile = !isDesktop && (hasTouch || isMobileViewport);
+  const hasFinePointer = useHasFinePointer();
+  const narrowVideo = useMediaQuery('(max-width: 599px)');
+  const mobile = !isDesktop && (hasTouch || (isMobileViewport && !hasFinePointer));
   const portrait = useMediaQuery('(orientation: portrait)');
   const upright = playback.portraitRatio !== null;
   const tallRatio = mobile ? playback.portraitRatio : null;
@@ -156,7 +158,7 @@ export function VideoPlayer({ file }: { file: FileDto }) {
 
   const rootClass = [
     full ? 'vid-player' : 'video-inline-stage',
-    mobile ? 'mobile' : 'wide',
+    mobile || (!full && narrowVideo) ? 'mobile' : 'wide',
     full && mobile && (portrait ? 'port' : 'land'),
     !full && tallRatio !== null && 'tall',
     cover && full && 'is-cover',
@@ -241,7 +243,7 @@ export function VideoPlayer({ file }: { file: FileDto }) {
                   testId="video-play-btn"
                 />
                 <VideoTime now={scrub ?? playback.time} duration={playback.duration} />
-                <VideoVolume playback={playback} slider={!mobile} />
+                <VideoVolume playback={playback} slider={!mobile && !narrowVideo} />
               </div>
               <div className="vid-group">
                 <button

@@ -466,5 +466,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_close,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_window,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_resize,
     ]
 }

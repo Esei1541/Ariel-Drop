@@ -9,7 +9,7 @@ import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
 import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
-import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
+import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
 import type { EvictionSummary } from '../types/api';
 import { formatBytes } from '../utils/format';
@@ -71,6 +71,7 @@ export function UploadPanel({
   existingTags = [],
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
+  const hasFinePointer = useHasFinePointer();
   const draft = useDraftFiles(onDraftChange);
   const [title, setTitle] = useState('');
   const [memo, setMemo] = useState('');
@@ -361,7 +362,9 @@ export function UploadPanel({
         <EmptyFileBox
           testId="upload-empty-file-placeholder"
           text={
-            isMobile ? '선택한 파일이 여기에 표시됩니다' : '클릭하거나 파일을 끌어다 놓으세요'
+            isMobile && !hasFinePointer
+              ? '선택한 파일이 여기에 표시됩니다'
+              : '클릭하거나 파일을 끌어다 놓으세요'
           }
           onPick={openPicker}
         />
@@ -427,16 +430,18 @@ export function UploadPanel({
     </>
   );
 
+  const dropOverlay = dragging && (
+    <div className="drop-overlay" data-testid="upload-drop-overlay">
+      <span className="empty-dashed-icon">
+        <Icon name="upload" size={22} />
+      </span>
+      <span>여기에 놓기</span>
+    </div>
+  );
+
   const pcBody = (
     <div className="pc-upload-body">
-      {dragging && (
-        <div className="drop-overlay" data-testid="upload-drop-overlay">
-          <span className="empty-dashed-icon">
-            <Icon name="upload" size={22} />
-          </span>
-          <span>여기에 놓기</span>
-        </div>
-      )}
+      {dropOverlay}
       <div className="pc-upload-form">{fields}</div>
       <div className="pc-upload-footer">
         {banners}
@@ -478,11 +483,14 @@ export function UploadPanel({
         customBody={isMobile ? undefined : pcBody}
       >
         {isMobile && (
-          <div className="inner-card upload-card">
-            {fields}
-            {banners}
-            {pickButton}
-          </div>
+          <>
+            {dropOverlay}
+            <div className="inner-card upload-card">
+              {fields}
+              {banners}
+              {pickButton}
+            </div>
+          </>
         )}
       </PanelFrame>
 

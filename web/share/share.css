@@ -228,3 +228,20 @@ body {
 .public-pass .ariel-input.over { border-color: var(--rose); }
 .public-pass-error { margin-top: calc(8px * var(--ps)); font-size: calc(13px * var(--ps)); font-weight: 600; color: var(--rose); }
 .public-pass .public-download { margin-top: calc(12px * var(--ps)); }
+
+@media (min-width: 600px) and (orientation: portrait) {
+  .screen-mobile.public-page { --ps: 1.08; }
+  .screen-mobile.public-page .public-head { padding: calc(36px * var(--ps)) 20px 0; }
+  .screen-mobile.public-page .public-head .ariel-logo { font-size: calc(28px * var(--ps)); }
+  .screen-mobile.public-page .public-body { padding: calc(24px * var(--ps)) calc(20px * var(--ps)) calc(64px * var(--ps)); }
+  .screen-mobile.public-page .public-card { max-width: calc(600px * var(--ps)); }
+  .screen-mobile.public-page .public-card.center { max-width: calc(440px * var(--ps)); }
+}
+
+@media (min-width: 900px) and (orientation: portrait) {
+  .screen-mobile.public-page { --ps: 1.25; }
+}
+
+@media (min-width: 1280px) and (orientation: portrait) {
+  .screen-mobile.public-page { --ps: 1.48; }
+}
