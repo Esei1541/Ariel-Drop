@@ -15,8 +15,11 @@ const REQUIRED = [
   ['com.arieldrop.app.core.direct.FcmTokenSyncWorker', WORKER_ARGS],
 ];
 
-// Broadcast action declared in the WorkManager manifest, not a class.
-const MANIFEST_ACTIONS = new Set(['androidx.work.impl.background.systemalarm.UpdateProxies']);
+// Non-class manifest strings (broadcast actions, activity-alias names whose targetActivity is checked separately).
+const MANIFEST_NON_CLASSES = new Set([
+  'androidx.work.impl.background.systemalarm.UpdateProxies',
+  'com.arieldrop.app.DirectTransferShareActivity',
+]);
 const ACC_INTERFACE = 0x200;
 
 function readZipEntries(buffer, matches) {
@@ -166,7 +169,7 @@ for (const [name, data] of entries) {
 
 const required = new Map(REQUIRED);
 for (const name of readManifestClassNames(entries.get('AndroidManifest.xml'))) {
-  if (!interfaces.has(name) && !MANIFEST_ACTIONS.has(name)) required.set(name, NO_ARGS);
+  if (!interfaces.has(name) && !MANIFEST_NON_CLASSES.has(name)) required.set(name, NO_ARGS);
 }
 
 const problems = [];
