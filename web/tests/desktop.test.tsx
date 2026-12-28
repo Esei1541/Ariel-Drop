@@ -49,6 +49,7 @@ import {
   type DesktopDownload,
   type DesktopState,
 } from '../src/desktop/bridge';
+import { eventToAccelerator, formatShortcutLabel } from '../src/desktop/shortcut';
 import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type { DirectTransferDto } from '../src/types/api';
 import { makeShare, makeShareAddress } from './shareFixtures';
@@ -1107,5 +1108,157 @@ describe('desktop app transfer list', () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  it('toggles OS menu, configures quick-send shortcut, and routes external intake files', async () => {
+    expect(
+      eventToAccelerator(
+        { code: 'KeyD', ctrlKey: true, metaKey: false, altKey: true, shiftKey: true },
+        'windows',
+      ),
+    ).toBe('CommandOrControl+Alt+Shift+D');
+    expect(
+      eventToAccelerator(
+        { code: 'KeyD', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+        'windows',
+      ),
+    ).toBeNull();
+    expect(formatShortcutLabel('CommandOrControl+Shift+Alt+D', 'macos')).toBe('⌘ + ⇧ + ⌥ + D');
+    expect(formatShortcutLabel('CommandOrControl+Shift+Alt+D', 'windows')).toBe(
+      'Ctrl + Shift + Alt + D',
+    );
+
+    const baseState = makeState({
+      osMenu: { supported: true, platform: 'windows', enabled: false },
+      quickSend: {
+        enabled: false,
+        shortcut: 'CommandOrControl+Shift+Alt+D',
+        targetDeviceId: null,
+        targetDeviceName: null,
+      },
+      quickSendError: null,
+    });
+    const prevRequest = app.commands.request;
+    app.commands.request = (args) => {
+      if (String(args.path).includes('/direct-transfers/targets')) {
+        return {
+          items: [
+            {
+              id: 'dev-phone',
+              name: '내 갤럭시',
+              deviceType: 'mobile',
+              model: 'SM-S928N',
+              directReceiveEnabled: true,
+            },
+          ],
+        };
+      }
+      return prevRequest?.(args);
+    };
+
+    let currentState = baseState;
+    app.commands.get_state = () => currentState;
+    app.commands.set_os_menu = ({ enabled }) => {
+      currentState = {
+        ...currentState,
+        osMenu: { supported: true, platform: 'windows', enabled: Boolean(enabled) },
+      };
+      app.emit('state', currentState);
+    };
+    app.commands.set_quick_send = (args) => {
+      currentState = {
+        ...currentState,
+        quickSend: {
+          enabled: Boolean(args.enabled),
+          shortcut: String(args.shortcut),
+          targetDeviceId: (args.targetDeviceId as string | null) ?? null,
+          targetDeviceName: (args.targetDeviceName as string | null) ?? null,
+        },
+      };
+      app.emit('state', currentState);
+    };
+
+    await open(currentState);
+    await click(screen.getByTestId('pc-nav-settings'));
+    await waitFor(() => expect(screen.getByTestId('desk-os-menu-row')).toBeInTheDocument());
+
+    await click(screen.getByRole('switch', { name: '탐색기 우클릭 메뉴 등록' }));
+    expect(app.calls.some(([cmd, args]) => cmd === 'set_os_menu' && args.enabled === true)).toBe(
+      true,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: '내 갤럭시' })).toBeInTheDocument(),
+    );
+    fireEvent.change(screen.getByTestId('desk-quick-send-target'), {
+      target: { value: 'dev-phone' },
+    });
+    await waitFor(() =>
+      expect(
+        app.calls.some(
+          ([cmd, args]) =>
+            cmd === 'set_quick_send' &&
+            args.targetDeviceId === 'dev-phone' &&
+            args.targetDeviceName === '내 갤럭시',
+        ),
+      ).toBe(true),
+    );
+
+    await click(screen.getByTestId('desk-quick-send-record'));
+    fireEvent.keyDown(screen.getByTestId('desk-quick-send-record'), {
+      code: 'KeyK',
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('Ctrl + Shift + K');
+      expect(
+        screen.getByRole('switch', { name: '전역 단축키로 클립보드 즉시 전송' }),
+      ).not.toBeDisabled();
+    });
+
+    await click(screen.getByRole('switch', { name: '전역 단축키로 클립보드 즉시 전송' }));
+    await waitFor(() =>
+      expect(
+        app.calls.some(([cmd, args]) => cmd === 'set_quick_send' && args.enabled === true),
+      ).toBe(true),
+    );
+
+    // External intake for upload opens UploadPanel with the handed-off file.
+    act(() => {
+      app.emit('external-files', {
+        mode: 'upload',
+        files: [{ id: 'ext-1', name: '우클릭파일.txt', mimeType: 'text/plain', size: 12 }],
+      });
+    });
+    await waitFor(() => expect(screen.getByText('우클릭파일.txt')).toBeInTheDocument());
+
+    // While UploadPanel holds an unsaved draft, a cross-mode direct intake does not discard it.
+    act(() => {
+      app.emit('external-files', {
+        mode: 'direct',
+        files: [{ id: 'ext-blocked', name: '무시될파일.png', mimeType: 'image/png', size: 10 }],
+      });
+    });
+    expect(screen.getByText('우클릭파일.txt')).toBeInTheDocument();
+    expect(
+      app.calls.some(
+        ([cmd, args]) => cmd === 'forget_files' && Array.isArray(args.ids) && args.ids.includes('ext-blocked'),
+      ),
+    ).toBe(true);
+
+    // Return home (clearing the upload draft), then external intake for direct opens step 2.
+    await click(screen.getByTestId('panel-back-home-btn'));
+    act(() => {
+      app.emit('external-files', {
+        mode: 'direct',
+        files: [{ id: 'ext-2', name: '직접전송사진.png', mimeType: 'image/png', size: 34 }],
+      });
+    });
+    await waitFor(() => expect(screen.getByTestId('direct-target-dev-phone')).toBeInTheDocument());
+
+    // Verify take_external_intake was called only once (no listener re-subscription across navigation).
+    const intakePollCount = app.calls.filter(([cmd]) => cmd === 'take_external_intake').length;
+    expect(intakePollCount).toBe(1);
   });
 });

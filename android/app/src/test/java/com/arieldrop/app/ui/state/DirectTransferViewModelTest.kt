@@ -4,8 +4,10 @@ import com.arieldrop.app.core.contracts.ArielBackendClient
 import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DialogueEnginePort
+import com.arieldrop.app.core.contracts.DirectShareShortcuts
 import com.arieldrop.app.core.contracts.DirectTransferWorkScheduler
 import com.arieldrop.app.core.contracts.DownloadDestination
+import com.arieldrop.app.core.contracts.NoOpDirectShareShortcuts
 import com.arieldrop.app.core.contracts.UploadSourceReader
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.ArielExpression
@@ -478,6 +480,7 @@ class DirectTransferViewModelTest {
         prefs: DevicePreferencesStore,
         backend: ArielBackendClient,
         needsLegacyStoragePermission: () -> Boolean = { false },
+        directShareShortcuts: DirectShareShortcuts = NoOpDirectShareShortcuts,
     ): ArielViewModel =
         ArielViewModel(
             keyStore = object : DeviceKeyStore {
@@ -504,12 +507,13 @@ class DirectTransferViewModelTest {
             },
             needsLegacyStoragePermission = needsLegacyStoragePermission,
             ioDispatcher = dispatcher,
+            directShareShortcuts = directShareShortcuts,
             directTransferScheduler = object : DirectTransferWorkScheduler {
                 override fun hasValidDirectReceiveFolder(treeUri: String?) = !treeUri.isNullOrBlank()
             },
         )
 
-    private class InMemoryPrefs(
+    internal class InMemoryPrefs(
         private var serverUrl: String,
         private var reg: StoredDeviceRegistration?,
     ) : DevicePreferencesStore {
@@ -538,8 +542,8 @@ class DirectTransferViewModelTest {
         }
     }
 
-    private class FakeDirectBackend(
-        private val me: PublicDeviceDto,
+    internal class FakeDirectBackend(
+        var me: PublicDeviceDto,
         var targets: List<DirectTransferTargetDto> = emptyList(),
         private val incoming: DirectTransferDto? = null,
         var inbox: DirectTransferInboxResponse = DirectTransferInboxResponse(),
@@ -791,5 +795,182 @@ class DirectTransferViewModelTest {
         assertTrue(vm.state.value.pendingIncomingTransfers.isEmpty())
         assertEquals(listOf("in-2", "in-1"), vm.state.value.directInbox.history.map { it.id })
         assertEquals(DirectTransferStatus.REJECTED, vm.state.value.directInbox.history.first().status)
+    }
+
+    private class RecordingShortcuts : DirectShareShortcuts {
+        val calls = mutableListOf<String>()
+        override fun publish(targets: List<DirectTransferTargetDto>) {
+            calls += "publish:" + targets.joinToString(",") { it.id }
+        }
+        override fun clear() {
+            calls += "clear"
+        }
+    }
+
+    private fun target(id: String) = DirectTransferTargetDto(id, id, null, directReceiveEnabled = true, hasFcmToken = true)
+
+    private fun registration(status: DeviceStatus = DeviceStatus.APPROVED) =
+        StoredDeviceRegistration("dev-1", "Galaxy S25", "fp-1", status)
+
+    private fun sharedDraft(name: String) = UploadFileDraft("content://test/$name", name, "image/jpeg", 100L)
+
+    @Test
+    fun approvedStartupPublishesShortcutsAndLosingApprovalRemovesThem() = runTest(dispatcher) {
+        for (lost in listOf(DeviceStatus.REVOKED, DeviceStatus.PENDING)) {
+            val shortcuts = RecordingShortcuts()
+            val backend = FakeDirectBackend(me = approvedDevice(), targets = listOf(target("dev-2")))
+            val prefs = InMemoryPrefs("https://drop.example.com", registration())
+            val vm = createViewModel(prefs, backend, directShareShortcuts = shortcuts)
+            advanceUntilIdle()
+            assertEquals("publish:dev-2", shortcuts.calls.last())
+            assertFalse("clear" in shortcuts.calls)
+
+            backend.me = approvedDevice().copy(status = lost)
+            vm.onIntent(ArielIntent.RefreshConnection)
+            advanceUntilIdle()
+            assertEquals("$lost", "clear", shortcuts.calls.last())
+        }
+    }
+
+    @Test
+    fun startupWithoutApprovalRemovesShortcuts() = runTest(dispatcher) {
+        for (status in listOf(DeviceStatus.PENDING, DeviceStatus.REVOKED, null)) {
+            val shortcuts = RecordingShortcuts()
+            val backend = FakeDirectBackend(
+                me = approvedDevice().copy(status = status ?: DeviceStatus.PENDING),
+                targets = listOf(target("dev-2")),
+            )
+            val prefs = InMemoryPrefs("https://drop.example.com", status?.let(::registration))
+            val vm = createViewModel(prefs, backend, directShareShortcuts = shortcuts)
+            vm.onIntent(ArielIntent.HostStopped)
+            runCurrent()
+            assertEquals("$status", listOf("clear"), shortcuts.calls)
+        }
+    }
+
+    @Test
+    fun serverChangeRemovesShortcutsAndTargetRefreshPublishesTheNewList() = runTest(dispatcher) {
+        val shortcuts = RecordingShortcuts()
+        val backend = FakeDirectBackend(me = approvedDevice(), targets = listOf(target("dev-2")))
+        val prefs = InMemoryPrefs("https://drop.example.com", registration())
+        val vm = createViewModel(prefs, backend, directShareShortcuts = shortcuts)
+        advanceUntilIdle()
+
+        shortcuts.calls.clear()
+        backend.targets = listOf(target("dev-3"))
+        vm.onIntent(ArielIntent.ServerUrlChanged("https://other.example.com"))
+        vm.onIntent(ArielIntent.SaveServerUrl)
+        advanceUntilIdle()
+        assertEquals(listOf("clear", "publish:dev-3"), shortcuts.calls)
+
+        backend.targets = emptyList()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        advanceUntilIdle()
+        assertEquals("publish:", shortcuts.calls.last())
+    }
+
+    @Test
+    fun directShareMergesWhileComposingAndReplacesAFinishedTransfer() = runTest(dispatcher) {
+        var fail = false
+        val backend = FakeDirectBackend(
+            me = approvedDevice(),
+            targets = listOf(target("dev-2"), target("dev-3")),
+            onSend = {
+                if (fail) throw ArielApiException(400, "BAD_REQUEST", "bad")
+                CreateDirectTransferResponse(
+                    transfer = DirectTransferDto(
+                        id = "tr-1",
+                        senderName = "Galaxy S25",
+                        targetDeviceId = "dev-3",
+                        totalSize = 100L,
+                        fileCount = 1,
+                        createdAt = 1L,
+                        expiresAt = 2L,
+                    ),
+                    pushStatus = "sent",
+                    directStorage = DirectStorageStatsDto(100L, 1000L, 900L, 1, 259200L),
+                )
+            },
+        )
+        val vm = createViewModel(InMemoryPrefs("https://drop.example.com", registration()), backend)
+        advanceUntilIdle()
+
+        vm.onIntent(ArielIntent.DirectFilesPicked(listOf(sharedDraft("picked"))))
+        vm.onIntent(ArielIntent.OnDirectSharedFilesReceived(listOf(sharedDraft("shared")), "dev-3"))
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.DIRECT_TRANSFER, vm.state.value.route)
+        assertEquals(listOf("picked", "shared"), vm.state.value.directTransfer.files.map { it.displayName })
+        assertEquals("dev-3", vm.state.value.directTransfer.selectedTargetId)
+
+        for (finished in listOf(DirectTransferPhase.SUCCESS, DirectTransferPhase.FAILED)) {
+            fail = finished == DirectTransferPhase.FAILED
+            vm.onIntent(ArielIntent.SubmitDirectTransfer)
+            advanceUntilIdle()
+            assertEquals(finished, vm.state.value.directTransfer.phase)
+
+            vm.onIntent(ArielIntent.OnDirectSharedFilesReceived(listOf(sharedDraft("next-$finished"))))
+            advanceUntilIdle()
+            with(vm.state.value.directTransfer) {
+                assertEquals(DirectTransferPhase.COMPOSE, phase)
+                assertEquals(2, step)
+                assertEquals(listOf("next-$finished"), files.map { it.displayName })
+                assertTrue(sentFiles.isEmpty())
+                assertEquals("dev-3", selectedTargetId)
+                assertEquals(null, errorMessage)
+            }
+        }
+    }
+
+    @Test
+    fun directShareDuringASendChangesNothing() = runTest(dispatcher) {
+        val transfer = HeldTransfer()
+        val vm = startSending(transfer)
+        val before = vm.state.value
+
+        vm.onIntent(ArielIntent.OnDirectSharedFilesReceived(listOf(sharedDraft("late")), "dev-2"))
+        vm.onIntent(ArielIntent.OnSharedFilesReceived(listOf(sharedDraft("upload-late"))))
+        advanceUntilIdle()
+
+        assertEquals(before.directTransfer, vm.state.value.directTransfer)
+        assertEquals(before.uploadFiles, vm.state.value.uploadFiles)
+        assertEquals(before.route, vm.state.value.route)
+        assertEquals(1, transfer.answers.size)
+        assertEquals(0, transfer.cancelled)
+        vm.onIntent(ArielIntent.CancelDirectTransfer)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun sharesWaitingForApprovalOpenTheScreenOfTheLatestOne() = runTest(dispatcher) {
+        for (directLast in listOf(true, false)) {
+            val backend = FakeDirectBackend(
+                me = approvedDevice().copy(status = DeviceStatus.PENDING),
+                targets = listOf(target("dev-2"), target("dev-3")),
+            )
+            val prefs = InMemoryPrefs("https://drop.example.com", registration(DeviceStatus.PENDING))
+            val vm = createViewModel(prefs, backend)
+            vm.onIntent(ArielIntent.HostStopped)
+            runCurrent()
+
+            val direct = ArielIntent.OnDirectSharedFilesReceived(listOf(sharedDraft("direct")), "dev-3")
+            val upload = ArielIntent.OnSharedFilesReceived(listOf(sharedDraft("upload")))
+            (if (directLast) listOf(upload, direct) else listOf(direct, upload)).forEach(vm::onIntent)
+            assertEquals(ScreenRoute.CONNECTION, vm.state.value.route)
+
+            backend.me = approvedDevice()
+            vm.onIntent(ArielIntent.RefreshConnection)
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            assertEquals(if (directLast) ScreenRoute.DIRECT_TRANSFER else ScreenRoute.UPLOAD, state.route)
+            // Neither share is lost, whichever screen opens first.
+            assertEquals(listOf("upload"), state.uploadFiles.map { it.displayName })
+            assertEquals(listOf("direct"), state.directTransfer.files.map { it.displayName })
+            assertEquals(2, state.directTransfer.step)
+            assertEquals("dev-3", state.directTransfer.selectedTargetId)
+            assertTrue(state.pendingDirectSharedFiles.isEmpty())
+            assertTrue(state.pendingSharedFiles.isEmpty())
+            assertEquals(null, state.pendingDirectTargetDeviceId)
+        }
     }
 }

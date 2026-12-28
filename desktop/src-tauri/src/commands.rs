@@ -8,7 +8,9 @@ use std::{
     time::SystemTime,
 };
 
-use ariel_core::{sanitize_name, ArielError, DownloadItem, DownloadTarget, Engine, Result, UploadFile};
+use ariel_core::{
+    sanitize_name, ArielError, DownloadItem, DownloadTarget, Engine, QuickSendSettings, Result, UploadFile,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{ipc::Invoke, AppHandle, Manager, State, WebviewWindow, Wry};
@@ -19,7 +21,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 use crate::{
     clipboard::{self, ClipboardContent},
-    system, window,
+    intake, os_menu, shortcut, system, window,
 };
 
 /// Left behind by an update so that the new version opens its window.
@@ -44,7 +46,7 @@ struct Entry {
     ephemeral: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickedFile {
     id: String,
@@ -127,6 +129,8 @@ fn register_ephemeral_file(app: &AppHandle, mut file: UploadFile) -> PickedFile 
 pub fn state(app: &AppHandle) -> Value {
     let mut state = app.try_state::<Arc<Engine>>().map_or(Value::Null, |engine| engine.snapshot());
     state["launchAtStartup"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    state["osMenu"] = json!(os_menu::status());
+    state["quickSendError"] = json!(app.try_state::<shortcut::ShortcutManager>().and_then(|m| m.error()));
     if let Some(proxy) = app.try_state::<MediaProxyBase>() {
         state["mediaProxyUrl"] = json!(proxy.inner().0);
     }
@@ -177,7 +181,7 @@ async fn pick_files(app: AppHandle) -> Result<Vec<PickedFile>> {
     Ok(register_files(&app, paths))
 }
 
-fn read_clipboard() -> ClipboardContent {
+pub fn read_clipboard() -> ClipboardContent {
     #[cfg(feature = "smoke")]
     if let Some(content) = crate::smoke::take_clipboard() {
         return content;
@@ -365,6 +369,34 @@ fn set_launch_at_startup(app: AppHandle, enabled: bool) -> Result<()> {
     result.map_err(failed)
 }
 
+#[tauri::command]
+fn set_os_menu(app: AppHandle, enabled: bool) -> Result<()> {
+    let result = os_menu::set_enabled(enabled).map_err(|message| ArielError::local("SYSTEM_ERROR", message));
+    window::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+async fn set_quick_send(
+    app: AppHandle,
+    engine: App<'_>,
+    enabled: bool,
+    shortcut: String,
+    target_device_id: Option<String>,
+    target_device_name: Option<String>,
+) -> Result<()> {
+    shortcut::update(
+        &app,
+        &engine,
+        QuickSendSettings { enabled, shortcut, target_device_id, target_device_name },
+    )
+}
+
+#[tauri::command]
+fn take_external_intake(app: AppHandle) -> Vec<intake::ExternalIntake> {
+    intake::take_queued(&app)
+}
+
 /// True when the user chose a folder.
 #[tauri::command]
 async fn pick_save_folder(app: AppHandle, engine: App<'_>) -> Result<bool> {
@@ -448,6 +480,9 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         cancel_download,
         set_auto_receive,
         set_launch_at_startup,
+        set_os_menu,
+        set_quick_send,
+        take_external_intake,
         pick_save_folder,
         accept_transfer,
         reject_transfer,
@@ -468,5 +503,11 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_window,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_resize,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_intake,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_quick_send,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_notifications,
     ]
 }

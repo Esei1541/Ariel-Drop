@@ -10,7 +10,16 @@ use ariel_core::{EngineHost, Transfer};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::{tray, window};
+use crate::{shortcut, tray, window};
+
+pub fn notify(app: &AppHandle, id: i32, title: &str, body: &str) {
+    #[cfg(feature = "smoke")]
+    crate::smoke::record_notification(title, body);
+    let shown = app.notification().builder().id(id).title(title).body(body).show();
+    if let Err(error) = shown {
+        eprintln!("could not show a notification: {error}");
+    }
+}
 
 /// Which transfer each shown notification is about.
 #[derive(Default)]
@@ -35,10 +44,7 @@ pub struct Host(pub AppHandle);
 
 impl Host {
     fn notify(&self, id: i32, title: &str, body: &str) {
-        let shown = self.0.notification().builder().id(id).title(title).body(body).show();
-        if let Err(error) = shown {
-            eprintln!("could not show a notification: {error}");
-        }
+        notify(&self.0, id, title, body);
     }
 }
 
@@ -60,6 +66,7 @@ fn sender(transfer: &Transfer) -> &str {
 
 impl EngineHost for Host {
     fn state_changed(&self) {
+        shortcut::sync_disabled(&self.0);
         tray::refresh(&self.0);
         window::state_changed(&self.0);
     }

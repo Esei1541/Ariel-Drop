@@ -243,6 +243,9 @@ data class ArielUiState(
     val isLoadingData: Boolean = false,
     val uploadFiles: List<UploadFileDraft> = emptyList(),
     val pendingSharedFiles: List<UploadFileDraft> = emptyList(),
+    /** Files shared for a direct transfer while the device is not approved, and the device picked for them. */
+    val pendingDirectSharedFiles: List<UploadFileDraft> = emptyList(),
+    val pendingDirectTargetDeviceId: String? = null,
     val titleInput: String = "",
     val memoInput: String = "",
     val uploadTags: List<String> = emptyList(),
@@ -530,6 +533,10 @@ sealed interface ArielIntent {
     data object PickMedia : ArielIntent
     data class FilesPicked(val files: List<UploadFileDraft>) : ArielIntent
     data class OnSharedFilesReceived(val files: List<UploadFileDraft>) : ArielIntent
+    data class OnDirectSharedFilesReceived(
+        val files: List<UploadFileDraft>,
+        val targetDeviceId: String? = null,
+    ) : ArielIntent
     data class RemoveFile(val uriString: String) : ArielIntent
     data object ClearUploadFiles : ArielIntent
     data class TitleChanged(val value: String) : ArielIntent

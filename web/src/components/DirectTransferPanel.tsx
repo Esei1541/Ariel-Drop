@@ -147,6 +147,8 @@ export function DirectTransferPanel({
   online = true,
   notice,
   onDraftChange,
+  incomingFiles,
+  onConsumeIncomingFiles,
 }: DirectTransferPanelProps) {
   const isMobile = useIsMobileViewport();
   const hasFinePointer = useHasFinePointer();
@@ -248,6 +250,23 @@ export function DirectTransferPanel({
     addFiles,
     () => draft.items.map((item) => item.file.name),
   );
+
+  const consumedIncomingRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!incomingFiles || sending) return;
+    if (consumedIncomingRef.current === incomingFiles.id) return;
+    consumedIncomingRef.current = incomingFiles.id;
+    if (status !== 'compose') {
+      draft.clear();
+      setStatus('compose');
+      setFailureMessage(null);
+      // Success cleared App's draft flag while items stayed listed; restore it for the new draft.
+      onDraftChange?.(true);
+    }
+    draft.add(incomingFiles.files);
+    setStep(2);
+    onConsumeIncomingFiles?.(incomingFiles.id);
+  }, [incomingFiles, sending, status, onConsumeIncomingFiles, onDraftChange]);
 
   const startSend = async () => {
     if (controllerRef.current || draft.items.length === 0 || !selectedDevice) return;

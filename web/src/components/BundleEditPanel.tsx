@@ -69,6 +69,7 @@ export function BundleEditPanel({
   onSaveComplete,
   notice,
   onDraftChange,
+  onUploadingChange,
   existingTags = [],
 }: BundleEditPanelProps) {
   const isMobile = useIsMobileViewport();
@@ -111,6 +112,11 @@ export function BundleEditPanel({
   }, [onDraftChange]);
 
   const saving = progress !== null;
+
+  useEffect(() => {
+    onUploadingChange?.(saving);
+    return () => onUploadingChange?.(false);
+  }, [saving, onUploadingChange]);
   const keptExistingFiles = useMemo(
     () => existingFiles.filter((file) => !markedForDeleteIds.has(file.id)),
     [existingFiles, markedForDeleteIds],

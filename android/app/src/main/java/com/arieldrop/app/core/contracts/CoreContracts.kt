@@ -498,6 +498,14 @@ interface DirectTransferWorkScheduler {
 
 object NoOpDirectTransferWorkScheduler : DirectTransferWorkScheduler
 
+/** The per-device entries of the system share sheet. */
+interface DirectShareShortcuts {
+    fun publish(targets: List<DirectTransferTargetDto>) = Unit
+    fun clear() = Unit
+}
+
+object NoOpDirectShareShortcuts : DirectShareShortcuts
+
 /** What the document viewer needs from the server. Everything throws when it does not succeed. */
 interface DocumentLoader {
     suspend fun download(documentPath: String, destinationFile: File)
@@ -522,6 +530,7 @@ data class ArielAppDependencies(
     val fcmTokenProvider: FcmTokenProvider = NoOpFcmTokenProvider,
     val directTransferScheduler: DirectTransferWorkScheduler = NoOpDirectTransferWorkScheduler,
     val videoHttpClientFactory: VideoHttpClientFactory? = null,
+    val directShareShortcuts: DirectShareShortcuts = NoOpDirectShareShortcuts,
 )
 
 object ArielDependenciesRegistry {

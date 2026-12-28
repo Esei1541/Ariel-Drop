@@ -29,7 +29,16 @@ import { TransferPanel } from './components/TransferPanel';
 import { UploadPanel } from './components/UploadPanel';
 import { VideoSettingsContext } from './components/VideoControls';
 import { WebSettingsPanel } from './components/WebSettingsPanel';
-import { isChoosingPlace, isDesktop, onDesktopEvent, type DesktopState } from './desktop/bridge';
+import {
+  desktop,
+  isChoosingPlace,
+  isDesktop,
+  onDesktopEvent,
+  type DesktopFile,
+  type DesktopState,
+  type ExternalIntakeBatch,
+  type ExternalIntakeMode,
+} from './desktop/bridge';
 import { ConnectionPanel } from './desktop/ConnectionPanel';
 import { DesktopStatusPill, UnapprovedCard } from './desktop/DeskFrame';
 import { ReceivePanel } from './desktop/ReceivePanel';
@@ -149,6 +158,8 @@ export function App() {
   );
   /** Picked files are on the screen, which leaving it would drop. */
   const [hasDraft, setHasDraft] = useState(false);
+  const hasDraftRef = useRef(hasDraft);
+  hasDraftRef.current = hasDraft;
   const [activeView, setActiveView] = useState<ActiveView>(() =>
     typeof window !== 'undefined' ? viewFromPathname(window.location.pathname) : 'lobby',
   );
@@ -156,6 +167,19 @@ export function App() {
   activeViewRef.current = activeView;
   /** While a direct transfer runs, only its cancel button may leave the screen. */
   const directSendingRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const externalIntakeSeqRef = useRef(0);
+  const [externalUpload, setExternalUpload] = useState<{
+    id: number;
+    files: DesktopFile[];
+  } | null>(null);
+  const [externalDirect, setExternalDirect] = useState<{
+    id: number;
+    files: DesktopFile[];
+  } | null>(null);
+  const latestExternalModeRef = useRef<ExternalIntakeMode | null>(null);
+  const hasPendingExternalRef = useRef(false);
+  hasPendingExternalRef.current = externalUpload !== null || externalDirect !== null;
   /** Place of the current entry in the session history, so that a blocked move can be undone. */
   const historyIndexRef = useRef(historyIndex());
   /** Skips the synthetic popstate emitted when UI cancel/save pops the edit history entry. */
@@ -982,6 +1006,56 @@ export function App() {
     directSendingRef.current = sending;
   }, []);
 
+  const handleUploadingChange = useCallback((uploading: boolean) => {
+    uploadingRef.current = uploading;
+  }, []);
+
+  const consumeExternalUpload = useCallback((id: number) => {
+    setExternalUpload((current) => (current && current.id === id ? null : current));
+  }, []);
+
+  const consumeExternalDirect = useCallback((id: number) => {
+    setExternalDirect((current) => (current && current.id === id ? null : current));
+  }, []);
+
+  const receiveExternalBatch = useCallback(
+    (batch: ExternalIntakeBatch) => {
+      if (batch.files.length === 0) return;
+      if (directSendingRef.current || uploadingRef.current) {
+        void Promise.resolve(desktop.forgetFiles(batch.files)).catch(() => {});
+        announceStatus('전송이 끝난 뒤 다시 시도해 주세요.', 'default');
+        return;
+      }
+      const targetView: ActiveView = batch.mode === 'direct' ? 'direct' : 'upload';
+      if (hasDraftRef.current && activeViewRef.current !== targetView) {
+        void Promise.resolve(desktop.forgetFiles(batch.files)).catch(() => {});
+        announceStatus('작성 중인 내용을 먼저 마친 뒤 다시 시도해 주세요.', 'default');
+        return;
+      }
+      externalIntakeSeqRef.current += 1;
+      const nextId = externalIntakeSeqRef.current;
+      latestExternalModeRef.current = batch.mode;
+      const append = (current: { id: number; files: DesktopFile[] } | null) =>
+        current
+          ? { id: nextId, files: [...current.files, ...batch.files] }
+          : { id: nextId, files: batch.files };
+      if (batch.mode === 'direct') {
+        setExternalDirect(append);
+      } else {
+        setExternalUpload(append);
+      }
+      setReceiveRequest(null);
+      if (desktopRef.current?.status === 'APPROVED') {
+        navigateTo(targetView);
+      } else if (desktopRef.current !== null) {
+        navigateTo('connection');
+      }
+    },
+    [announceStatus, navigateTo],
+  );
+  const receiveExternalBatchRef = useRef(receiveExternalBatch);
+  receiveExternalBatchRef.current = receiveExternalBatch;
+
   useDownloadLines(desktopState?.downloads, triggerDialogue, announceStatus);
 
   const deviceStatus = desktopState?.status;
@@ -993,6 +1067,10 @@ export function App() {
     if (deviceStatus === 'PENDING') triggerDialogue('androidPending');
     else if (deviceStatus === 'APPROVED' && previous !== undefined) {
       triggerDialogue('androidApproved');
+    }
+    if (deviceStatus === 'APPROVED' && hasPendingExternalRef.current) {
+      const nextMode = latestExternalModeRef.current ?? (externalDirect ? 'direct' : 'upload');
+      navigateTo(nextMode === 'direct' ? 'direct' : 'upload');
     }
     // Without an approval there is nothing to do but connect.
     if (deviceStatus === 'REVOKED' || (previous === undefined && deviceStatus !== 'APPROVED')) {
@@ -1017,8 +1095,11 @@ export function App() {
 
   useEffect(() => {
     if (!isDesktop) return undefined;
+    let active = true;
+    const externalSub = desktop.onExternalFiles((batch) => receiveExternalBatchRef.current(batch));
     const stops = [
       onDesktopEvent<string | null>('window-opened', (id) => setReceiveRequest({ id })),
+      externalSub.stop,
       // Coming back to a window that stayed open only brings up what was not shown yet.
       onDesktopEvent('window-focused', () => {
         const { autoReceive: automatic, pending = [] } = desktopRef.current ?? {};
@@ -1029,7 +1110,17 @@ export function App() {
         }
       }),
     ];
-    return () => stops.forEach((stop) => stop());
+    // Drain cold-start batches only after the live listener is registered so no event falls in between.
+    void externalSub.ready
+      .then(() => desktop.takeExternalIntake())
+      .then((batches) => {
+        if (!active) return;
+        for (const batch of batches) receiveExternalBatchRef.current(batch);
+      });
+    return () => {
+      active = false;
+      stops.forEach((stop) => stop());
+    };
   }, []);
 
   const openConnection = () => navigateTo('connection');
@@ -1242,6 +1333,8 @@ export function App() {
                   online={desktopState?.online ?? true}
                   notice={unapproved || undefined}
                   onDraftChange={setHasDraft}
+                  incomingFiles={externalDirect}
+                  onConsumeIncomingFiles={consumeExternalDirect}
                 />
               )}
 
@@ -1259,6 +1352,9 @@ export function App() {
                   existingTags={allTagCounts}
                   notice={unapproved || undefined}
                   onDraftChange={setHasDraft}
+                  onUploadingChange={handleUploadingChange}
+                  incomingFiles={externalUpload}
+                  onConsumeIncomingFiles={consumeExternalUpload}
                 />
               )}
 
@@ -1308,6 +1404,7 @@ export function App() {
                   existingTags={allTagCounts}
                   notice={unapproved || undefined}
                   onDraftChange={setHasDraft}
+                  onUploadingChange={handleUploadingChange}
                 />
               )}
 

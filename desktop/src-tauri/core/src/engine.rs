@@ -24,7 +24,7 @@ use crate::{
     names,
     receive::{self, Ledger, Receipts, Transfer},
     server_url,
-    store::{DeviceStatus, Registration, Saved, SavedReceipt},
+    store::{DeviceStatus, QuickSendSettings, Registration, Saved, SavedReceipt},
     update::{is_newer, DesktopRelease},
     ArielError, Result,
 };
@@ -284,7 +284,20 @@ impl Engine {
             "receiving": inner.receiving,
             "update": inner.update,
             "downloads": inner.downloads,
+            "quickSend": inner.saved.quick_send,
         })
+    }
+
+    pub fn is_approved(&self) -> bool {
+        self.status() == Some(DeviceStatus::Approved)
+    }
+
+    pub fn quick_send(&self) -> QuickSendSettings {
+        self.lock().saved.quick_send.clone()
+    }
+
+    pub fn set_quick_send(&self, settings: QuickSendSettings) {
+        self.change(|inner| inner.saved.quick_send = settings);
     }
 
     fn status(&self) -> Option<DeviceStatus> {
@@ -466,6 +479,9 @@ impl Engine {
         self.change(|inner| {
             inner.saved.server_url = url.to_owned();
             inner.online = true;
+            inner.saved.quick_send.enabled = false;
+            inner.saved.quick_send.target_device_id = None;
+            inner.saved.quick_send.target_device_name = None;
             forget_session(inner);
         });
         self.reconnect();

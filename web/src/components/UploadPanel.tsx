@@ -68,6 +68,9 @@ export function UploadPanel({
   onUploadComplete,
   notice,
   onDraftChange,
+  onUploadingChange,
+  incomingFiles,
+  onConsumeIncomingFiles,
   existingTags = [],
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
@@ -98,6 +101,11 @@ export function UploadPanel({
   }, []);
 
   const uploading = progress !== null;
+
+  useEffect(() => {
+    onUploadingChange?.(uploading);
+    return () => onUploadingChange?.(false);
+  }, [uploading, onUploadingChange]);
   const isEmpty = draft.items.length === 0;
   const totalSelectedBytes = draft.totalBytes;
   const exceedsMax = storage !== null && totalSelectedBytes > storage.maxBytes;
@@ -150,6 +158,15 @@ export function UploadPanel({
     addFiles,
     () => draft.items.map((item) => item.file.name),
   );
+
+  const consumedIncomingRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!incomingFiles || uploading) return;
+    if (consumedIncomingRef.current === incomingFiles.id) return;
+    consumedIncomingRef.current = incomingFiles.id;
+    addFiles(incomingFiles.files);
+    onConsumeIncomingFiles?.(incomingFiles.id);
+  }, [incomingFiles, uploading, onConsumeIncomingFiles]);
 
   const removeFile = (id: number) => {
     draft.remove(id);

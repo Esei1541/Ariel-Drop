@@ -35,6 +35,37 @@ pub struct SavedReceipt {
     pub path: PathBuf,
 }
 
+pub const DEFAULT_QUICK_SEND_SHORTCUT: &str = "CommandOrControl+Shift+Alt+D";
+
+fn default_quick_send_shortcut() -> String {
+    DEFAULT_QUICK_SEND_SHORTCUT.to_owned()
+}
+
+/// Global shortcut settings for sending clipboard files or captured images to a fixed device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickSendSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_quick_send_shortcut")]
+    pub shortcut: String,
+    #[serde(default)]
+    pub target_device_id: Option<String>,
+    #[serde(default)]
+    pub target_device_name: Option<String>,
+}
+
+impl Default for QuickSendSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shortcut: default_quick_send_shortcut(),
+            target_device_id: None,
+            target_device_name: None,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -50,6 +81,8 @@ pub struct Saved {
     pub partial_downloads: BTreeSet<PathBuf>,
     /// Files already saved of transfers the server still holds, by transfer and file id.
     pub receipts: BTreeMap<String, BTreeMap<String, SavedReceipt>>,
+    /// Global shortcut clipboard direct transfer settings.
+    pub quick_send: QuickSendSettings,
 }
 
 impl Saved {
