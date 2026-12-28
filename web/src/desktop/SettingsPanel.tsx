@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchDirectTransferTargets } from '../api/client';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
@@ -151,6 +151,7 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
   const [recording, setRecording] = useState(false);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const recordBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const loadTargets = useCallback(async () => {
     setLoadingTargets(true);
@@ -204,22 +205,52 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
     );
   };
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (!recording) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.code === 'Escape') {
+  const recordContextRef = useRef({ quickSend, platform, applyQuickSend });
+  recordContextRef.current = { quickSend, platform, applyQuickSend };
+
+  useEffect(() => {
+    if (!recording || saving) return;
+    let handled = false;
+    const cancel = () => setRecording(false);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (handled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (event.code === 'Escape' || event.key === 'Escape') {
+        handled = true;
+        setRecording(false);
+        return;
+      }
+      const {
+        quickSend: current,
+        platform: currentPlatform,
+        applyQuickSend: save,
+      } = recordContextRef.current;
+      const accel = eventToAccelerator(event, currentPlatform);
+      if (!accel) return;
+      handled = true;
       setRecording(false);
-      return;
-    }
-    const accel = eventToAccelerator(event.nativeEvent, platform);
-    if (!accel) return;
-    setRecording(false);
-    void applyQuickSend(
-      { ...quickSend, shortcut: accel },
-      `단축키를 ${formatShortcutLabel(accel, platform)}로 바꿨어요.`,
-    );
-  };
+      void save(
+        { ...current, shortcut: accel },
+        `단축키를 ${formatShortcutLabel(accel, currentPlatform)}로 바꿨어요.`,
+      );
+    };
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && recordBtnRef.current?.contains(event.target)) {
+        return;
+      }
+      setRecording(false);
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('blur', cancel);
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('blur', cancel);
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+    };
+  }, [recording, saving]);
 
   const hasSavedMissingTarget =
     quickSend.targetDeviceId !== null &&
@@ -285,6 +316,7 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
           </div>
         </div>
         <button
+          ref={recordBtnRef}
           type="button"
           className={`ariel-btn small ${recording ? 'royal' : 'pearl'}`}
           data-testid="desk-quick-send-record"
@@ -293,8 +325,6 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
             setLocalError(null);
             setRecording((prev) => !prev);
           }}
-          onBlur={() => setRecording(false)}
-          onKeyDown={handleKeyDown}
         >
           {recording ? '입력 대기' : '변경'}
         </button>
