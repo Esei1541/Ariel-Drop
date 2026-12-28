@@ -1261,4 +1261,134 @@ describe('desktop app transfer list', () => {
     const intakePollCount = app.calls.filter(([cmd]) => cmd === 'take_external_intake').length;
     expect(intakePollCount).toBe(1);
   });
+
+  it('records and cancels quick-send shortcut without button focus (macOS WebKit)', async () => {
+    let currentState = makeState({
+      osMenu: { supported: true, platform: 'macos', enabled: false },
+      quickSend: {
+        enabled: false,
+        shortcut: 'CommandOrControl+Shift+Alt+D',
+        targetDeviceId: 'dev-phone',
+        targetDeviceName: '내 갤럭시',
+      },
+      quickSendError: null,
+    });
+    const prevRequest = app.commands.request;
+    app.commands.request = (args) => {
+      if (String(args.path).includes('/direct-transfers/targets')) {
+        return {
+          items: [
+            {
+              id: 'dev-phone',
+              name: '내 갤럭시',
+              deviceType: 'mobile',
+              model: 'SM-S928N',
+              directReceiveEnabled: true,
+            },
+          ],
+        };
+      }
+      return prevRequest?.(args);
+    };
+    app.commands.get_state = () => currentState;
+    app.commands.set_quick_send = (args) => {
+      currentState = {
+        ...currentState,
+        quickSend: {
+          enabled: Boolean(args.enabled),
+          shortcut: String(args.shortcut),
+          targetDeviceId: (args.targetDeviceId as string | null) ?? null,
+          targetDeviceName: (args.targetDeviceName as string | null) ?? null,
+        },
+      };
+      app.emit('state', currentState);
+    };
+
+    await open(currentState);
+    await click(screen.getByTestId('pc-nav-settings'));
+    await waitFor(() =>
+      expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('⌘ + ⇧ + ⌥ + D'),
+    );
+
+    const recordBtn = () => screen.getByTestId('desk-quick-send-record');
+    const clearFocus = () => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    };
+
+    // Enter recording mode without button focus (simulates macOS WKWebView button click).
+    await click(recordBtn());
+    clearFocus();
+    expect(recordBtn()).toHaveTextContent('입력 대기');
+    expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent(
+      '조합 키와 일반 키를 누르세요 (Esc 취소)',
+    );
+
+    // Modifier-only, plain keys, Enter/Space, and repeated keys keep recording active and do not save.
+    fireEvent.keyDown(window, { code: 'MetaLeft', key: 'Meta', metaKey: true });
+    fireEvent.keyDown(window, { code: 'KeyK', key: 'k' });
+    const enterEvent = new KeyboardEvent('keydown', {
+      code: 'Enter',
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    const spaceEvent = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(enterEvent);
+      window.dispatchEvent(spaceEvent);
+    });
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(spaceEvent.defaultPrevented).toBe(true);
+    fireEvent.keyDown(window, { code: 'KeyK', key: 'k', metaKey: true, shiftKey: true, repeat: true });
+    expect(recordBtn()).toHaveTextContent('입력 대기');
+    expect(app.calls.some(([cmd]) => cmd === 'set_quick_send')).toBe(false);
+
+    // Escape cancels recording by code or by key even when the button does not have focus.
+    fireEvent.keyDown(window, { code: 'Escape', key: 'Escape' });
+    expect(recordBtn()).toHaveTextContent('변경');
+    expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('⌘ + ⇧ + ⌥ + D');
+
+    await click(recordBtn());
+    clearFocus();
+    fireEvent.keyDown(window, { code: '', key: 'Escape' });
+    expect(recordBtn()).toHaveTextContent('변경');
+
+    // Clicking outside cancels recording.
+    await click(recordBtn());
+    clearFocus();
+    expect(recordBtn()).toHaveTextContent('입력 대기');
+    fireEvent.pointerDown(document.body);
+    expect(recordBtn()).toHaveTextContent('변경');
+
+    // Window blur cancels recording.
+    await click(recordBtn());
+    clearFocus();
+    expect(recordBtn()).toHaveTextContent('입력 대기');
+    fireEvent.blur(window);
+    expect(recordBtn()).toHaveTextContent('변경');
+
+    // Clicking the button itself toggles recording off cleanly (pointerDown inside button does not double-toggle).
+    await click(recordBtn());
+    expect(recordBtn()).toHaveTextContent('입력 대기');
+    fireEvent.pointerDown(recordBtn());
+    await click(recordBtn());
+    expect(recordBtn()).toHaveTextContent('변경');
+
+    // Valid macOS shortcut combo is captured via window keydown (including Korean IME key) and saved once.
+    await click(recordBtn());
+    clearFocus();
+    fireEvent.keyDown(window, { code: 'KeyK', key: 'ㅏ', metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(recordBtn()).toHaveTextContent('변경');
+      expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('⌘ + ⇧ + K');
+    });
+    const quickSendCalls = app.calls.filter(([cmd]) => cmd === 'set_quick_send');
+    expect(quickSendCalls).toHaveLength(1);
+    expect(quickSendCalls[0]?.[1]).toMatchObject({ shortcut: 'CommandOrControl+Shift+K' });
+  });
 });
