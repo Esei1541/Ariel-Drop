@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,6 +38,7 @@ import androidx.lifecycle.viewModelScope
 import com.arieldrop.app.core.contracts.ArielAppDependencies
 import com.arieldrop.app.core.createArielCoreDependencies
 import com.arieldrop.app.core.contracts.ArielDependenciesRegistry
+import com.arieldrop.app.core.direct.DirectShareShortcutManager
 import com.arieldrop.app.core.direct.DirectTransferNotifier
 import com.arieldrop.app.core.direct.DirectTransferSafHelper
 import com.arieldrop.app.core.direct.MediaStoreDirectFileSaver
@@ -314,7 +316,20 @@ class MainActivity : ComponentActivity() {
         // Only content from other apps' providers is accepted. A file:// URI or our own
         // authority could point this app at its private data and stage it for upload.
         val external = uris.filter { isExternalContentUri(it) }
-        resolveDrafts(vm, external) { vm.onSharedFilesReceived(it) }
+        val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+        val targetDeviceId = shortcutId
+            ?.takeIf { it.startsWith(DirectShareShortcutManager.SHORTCUT_ID_PREFIX) }
+            ?.removePrefix(DirectShareShortcutManager.SHORTCUT_ID_PREFIX)
+        val isDirectShare = targetDeviceId != null ||
+            intent.component?.className == DirectShareShortcutManager.SHARE_ACTIVITY_CLASS
+        resolveDrafts(vm, external) { drafts ->
+            if (isDirectShare) {
+                val target = targetDeviceId?.takeIf { it.isNotEmpty() }
+                vm.onIntent(ArielIntent.OnDirectSharedFilesReceived(drafts, target))
+            } else {
+                vm.onSharedFilesReceived(drafts)
+            }
+        }
     }
 
     private fun isExternalContentUri(uri: Uri): Boolean {

@@ -86,6 +86,22 @@ pub fn open(app: &AppHandle, transfer: Option<String>) {
     }
 }
 
+/// Shows the window for external file intake without switching to the incoming-receive screen.
+pub fn open_for_intake(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else { return };
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    if let Some(engine) = app.try_state::<Arc<Engine>>() {
+        let engine = Arc::clone(&engine);
+        tauri::async_runtime::spawn(async move {
+            engine.nudge();
+        });
+    }
+}
+
 /// On macOS a hidden app lives in the menu bar only.
 pub fn leave_dock(_app: &AppHandle) {
     #[cfg(target_os = "macos")]

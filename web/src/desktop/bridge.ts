@@ -40,6 +40,26 @@ export interface DesktopDownload {
   error: string | null;
 }
 
+export interface DesktopOsMenu {
+  supported: boolean;
+  platform: 'windows' | 'macos' | 'other';
+  enabled: boolean;
+}
+
+export interface DesktopQuickSend {
+  enabled: boolean;
+  shortcut: string;
+  targetDeviceId: string | null;
+  targetDeviceName: string | null;
+}
+
+export type ExternalIntakeMode = 'upload' | 'direct';
+
+export interface ExternalIntakeBatch {
+  mode: ExternalIntakeMode;
+  files: DesktopFile[];
+}
+
 export interface DesktopState {
   appVersion: string;
   serverUrl: string;
@@ -53,6 +73,9 @@ export interface DesktopState {
   saveFolder: string;
   settingsError: string | null;
   launchAtStartup: boolean;
+  osMenu?: DesktopOsMenu;
+  quickSend?: DesktopQuickSend;
+  quickSendError?: string | null;
   /** Transfers waiting for this computer, oldest first. */
   pending: DirectTransferDto[];
   pendingKnown: boolean;
@@ -265,6 +288,17 @@ export const desktop = {
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
+  setOsMenu: (enabled: boolean) => invoke<void>('set_os_menu', { enabled }),
+  setQuickSend: (input: DesktopQuickSend) => invoke<void>('set_quick_send', { ...input }),
+  takeExternalIntake: async (): Promise<ExternalIntakeBatch[]> => {
+    const batches = await invoke<{ mode: ExternalIntakeMode; files: PickedFile[] }[]>(
+      'take_external_intake',
+    );
+    return (batches ?? []).map((batch) => ({
+      mode: batch.mode,
+      files: batch.files.map(toDesktopFile),
+    }));
+  },
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
   /**
    * Has the server make a PDF of a document that is locked or not uploaded yet, and keeps it for this
@@ -286,4 +320,14 @@ export const desktop = {
   installUpdate: () => invoke<void>('install_update'),
   onFilesDropped: (handler: (files: DesktopFile[]) => void) =>
     onDesktopEvent<PickedFile[]>('files-dropped', (files) => handler(files.map(toDesktopFile))),
+  onExternalFiles: (handler: (batch: ExternalIntakeBatch) => void) => {
+    const listening = listen<{ mode: ExternalIntakeMode; files: PickedFile[] }>(
+      'external-files',
+      ({ payload }) => handler({ mode: payload.mode, files: payload.files.map(toDesktopFile) }),
+    );
+    return {
+      ready: listening.then(() => undefined),
+      stop: () => void listening.then((unlisten) => unlisten()),
+    };
+  },
 };

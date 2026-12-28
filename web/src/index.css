@@ -207,6 +207,20 @@ a.ariel-btn {
   overflow-wrap: anywhere;
 }
 
+.desk-select {
+  margin-top: 6px;
+  width: 100%;
+  cursor: pointer;
+}
+
+.desk-shortcut-value {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+
 .menu-tile.compact {
   min-height: 112px;
   padding: 15px;

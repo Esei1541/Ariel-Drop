@@ -121,3 +121,27 @@ pub fn smoke_resize(app: AppHandle, width: f64, height: f64) {
         let _ = window.set_size(tauri::LogicalSize::new(width, height));
     }
 }
+
+static NOTIFICATIONS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+pub fn record_notification(title: &str, body: &str) {
+    NOTIFICATIONS.lock().unwrap().push(json!({ "title": title, "body": body }));
+}
+
+#[tauri::command]
+pub fn smoke_notifications() -> Vec<Value> {
+    std::mem::take(&mut *NOTIFICATIONS.lock().unwrap())
+}
+
+/// Simulates OS context menu / Quick Action file intake.
+#[tauri::command]
+pub fn smoke_intake(app: AppHandle, mode: String, paths: Vec<PathBuf>) -> bool {
+    let mode = if mode == "direct" { crate::intake::IntakeMode::Direct } else { crate::intake::IntakeMode::Upload };
+    crate::intake::submit_paths(&app, mode, paths)
+}
+
+/// Triggers the global shortcut background clipboard direct transfer path.
+#[tauri::command]
+pub async fn smoke_quick_send(app: AppHandle) {
+    crate::shortcut::run_quick_send(&app).await;
+}

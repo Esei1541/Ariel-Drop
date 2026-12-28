@@ -113,6 +113,15 @@ async function startBackend() {
   return { child, ...JSON.parse(line) };
 }
 
+const APP_ENV = {
+  ...process.env,
+  HOME,
+  TMPDIR: path.join(WORK, 'tmp'),
+  XDG_CONFIG_HOME: path.join(HOME, '.config'),
+  XDG_DATA_HOME: path.join(HOME, '.local/share'),
+  WEBKIT_DISABLE_COMPOSITING_MODE: '1',
+};
+
 /** Starts the app with a home of its own. */
 function startApp() {
   for (const folder of [path.join(HOME, '.config'), path.join(HOME, 'Downloads'), SCRIPTS, OTHER]) {
@@ -120,15 +129,7 @@ function startApp() {
   }
   fs.writeFileSync(path.join(HOME, '.config/user-dirs.dirs'), 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n');
   const log = fs.openSync(path.join(OUT, 'app.log'), 'w');
-  const env = {
-    ...process.env,
-    HOME,
-    TMPDIR: path.join(WORK, 'tmp'),
-    XDG_CONFIG_HOME: path.join(HOME, '.config'),
-    XDG_DATA_HOME: path.join(HOME, '.local/share'),
-    WEBKIT_DISABLE_COMPOSITING_MODE: '1',
-  };
-  return spawn(APP, [], { env, stdio: ['ignore', log, log] });
+  return spawn(APP, [], { env: APP_ENV, stdio: ['ignore', log, log] });
 }
 
 async function startProxy(upstreamUrl) {
@@ -925,6 +926,104 @@ await step('switch to mobile layout when resized to portrait', async () => {
   await until('landscape pc inbox', () => has('[data-testid=desk-inbox-panel].pc-panel-card'));
   await home();
   await until('landscape pc lobby', () => has('[data-testid=pc-lobby-panel]'));
+});
+
+await step('receive external context-menu intake and run global shortcut clipboard quick send', async () => {
+  const f1 = path.join(WORK, '우클릭1.txt');
+  const f2 = path.join(WORK, '우클릭2.txt');
+  const f3 = path.join(WORK, '직접1.txt');
+  fs.writeFileSync(f1, 'one');
+  fs.writeFileSync(f2, 'two');
+  fs.writeFileSync(f3, 'three');
+
+  // Register a second approved peer device so quick-send has a real direct-transfer target.
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pubBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const registered = await (
+    await fetch(`${backend.external}/api/v1/devices/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '테스트 폰', model: 'Android', publicKey: pubBase64 }),
+    })
+  ).json();
+  const peerId = registered.device.id;
+  await api(`/api/v1/admin/devices/${peerId}/approve`, {
+    method: 'POST',
+    headers: { 'X-Ariel-Admin': '1' },
+  });
+
+  // Hide the window, then invoke the real binary with a folder-only arg: window must stay hidden.
+  await command('smoke_close');
+  await until('window hidden', async () => (await command('smoke_window')).visible === false);
+  spawnSync(APP, ['--upload', WORK], { env: APP_ENV, cwd: OTHER, timeout: 10_000 });
+  await sleep(400);
+  assert.equal((await command('smoke_window')).visible, false, 'folder-only intake must not open the window');
+
+  // Invoke the real binary twice (absolute + relative path from caller cwd) via single-instance handoff.
+  const first = spawn(APP, ['--upload', f1], { env: APP_ENV, cwd: OTHER, stdio: 'ignore' });
+  const second = spawn(APP, ['--upload', './우클릭2.txt'], { env: APP_ENV, cwd: WORK, stdio: 'ignore' });
+  await Promise.all([
+    new Promise((resolve) => first.once('exit', resolve)),
+    new Promise((resolve) => second.once('exit', resolve)),
+  ]);
+  await until('batched upload intake', async () => {
+    const win = await command('smoke_window');
+    const body = await text();
+    return win.visible && body.includes('우클릭1.txt') && body.includes('우클릭2.txt');
+  });
+
+  // Clear the upload draft by returning home, then invoke the real binary in --direct mode.
+  await home();
+  await until('lobby before direct intake', () =>
+    inPage(`return Boolean(document.querySelector('[data-testid=pc-lobby-panel]'))`),
+  );
+  spawnSync(APP, ['--direct', f3], { env: APP_ENV, cwd: OTHER, timeout: 10_000 });
+  await until('direct intake target step', () =>
+    inPage(`return Boolean(document.querySelector('[data-testid="direct-target-${peerId}"]'))`),
+  );
+
+  // Configure quick-send target in Settings (disabled OS hotkey registration under headless Xvfb is safe).
+  await command('set_quick_send', {
+    enabled: false,
+    shortcut: 'CommandOrControl+Shift+Alt+D',
+    targetDeviceId: peerId,
+    targetDeviceName: '테스트 폰',
+  });
+  await command('smoke_notifications');
+
+  // 1) Empty clipboard notifies without sending.
+  await command('smoke_clipboard', { paths: [] });
+  await command('smoke_quick_send');
+  const emptyNotices = await command('smoke_notifications');
+  assert.ok(
+    emptyNotices.some((n) => n.body.includes('파일이나 캡처 이미지가 클립보드에 없어요')),
+    `unexpected empty-clipboard notices: ${JSON.stringify(emptyNotices)}`,
+  );
+
+  // 2) Clipboard file sends immediately in the background and notifies completion.
+  await command('smoke_clipboard', { paths: [f1] });
+  await command('smoke_quick_send');
+  const fileNotices = await command('smoke_notifications');
+  assert.ok(
+    fileNotices.some((n) => n.title === '클립보드 직접 전송 완료' && n.body.includes('테스트 폰')),
+    `unexpected file quick-send notices: ${JSON.stringify(fileNotices)}`,
+  );
+
+  // 3) Captured image encodes to PNG, sends, and removes the temporary PNG afterward.
+  await command('smoke_clipboard', {
+    image: { width: 2, height: 2, rgba: [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255] },
+  });
+  await command('smoke_quick_send');
+  const imgNotices = await command('smoke_notifications');
+  assert.ok(
+    imgNotices.some((n) => n.title === '클립보드 직접 전송 완료'),
+    `unexpected image quick-send notices: ${JSON.stringify(imgNotices)}`,
+  );
+  const leftovers = fs.existsSync(PASTED) ? fs.readdirSync(PASTED) : [];
+  assert.deepEqual(leftovers, [], `temporary quick-send PNG was not cleaned up: ${JSON.stringify(leftovers)}`);
+
+  await click('[data-testid=direct-pc-back-home-btn]');
+  await until('back in lobby', () => inPage(`return Boolean(document.querySelector('[data-testid=pc-lobby-panel]'))`));
 });
 
 const seconds = ((Date.now() - start) / 1000).toFixed(1);

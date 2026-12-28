@@ -1,12 +1,19 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { fetchDirectTransferTargets } from '../api/client';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
 import { QualityTabs } from '../components/QualityTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from '../components/ShareSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
+import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, getStoragePercent } from '../utils/format';
-import { desktop, desktopErrorMessage, type DesktopState } from './bridge';
+import { desktop, desktopErrorMessage, type DesktopQuickSend, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
+import {
+  DEFAULT_QUICK_SEND_SHORTCUT,
+  eventToAccelerator,
+  formatShortcutLabel,
+} from './shortcut';
 
 interface SettingsPanelProps extends Pick<PanelCommonProps, 'onBackHome' | 'onAnnounceStatus'> {
   state: DesktopState;
@@ -131,6 +138,176 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
   );
 }
 
+function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBackHome'>) {
+  const quickSend: DesktopQuickSend = state.quickSend ?? {
+    enabled: false,
+    shortcut: DEFAULT_QUICK_SEND_SHORTCUT,
+    targetDeviceId: null,
+    targetDeviceName: null,
+  };
+  const platform = state.osMenu?.platform ?? 'other';
+  const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
+  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const loadTargets = useCallback(async () => {
+    setLoadingTargets(true);
+    try {
+      const res = await fetchDirectTransferTargets();
+      setTargets(res.items);
+    } catch {
+      // Keep the saved target name visible if the device list could not be fetched yet.
+    } finally {
+      setLoadingTargets(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (state.status === 'APPROVED') void loadTargets();
+  }, [state.status, state.online, loadTargets]);
+
+  const applyQuickSend = async (next: DesktopQuickSend, announce?: string) => {
+    setSaving(true);
+    setLocalError(null);
+    try {
+      await desktop.setQuickSend(next);
+      if (announce) onAnnounceStatus?.(announce, 'smile');
+    } catch (err) {
+      setLocalError(desktopErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggle = (enabled: boolean) => {
+    void applyQuickSend(
+      { ...quickSend, enabled },
+      enabled
+        ? '전역 단축키로 클립보드 바로 전송을 켜 뒀어요.'
+        : '전역 단축키 바로 전송을 꺼 뒀어요.',
+    );
+  };
+
+  const handleTargetChange = (deviceId: string) => {
+    const picked = targets.find((device) => device.id === deviceId) ?? null;
+    const next: DesktopQuickSend = {
+      ...quickSend,
+      enabled: picked ? quickSend.enabled : false,
+      targetDeviceId: picked?.id ?? null,
+      targetDeviceName: picked?.name ?? null,
+    };
+    void applyQuickSend(
+      next,
+      picked ? `단축키 전송 대상을 ${picked.name}으로 맞춰 뒀어요.` : undefined,
+    );
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!recording) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.code === 'Escape') {
+      setRecording(false);
+      return;
+    }
+    const accel = eventToAccelerator(event.nativeEvent, platform);
+    if (!accel) return;
+    setRecording(false);
+    void applyQuickSend(
+      { ...quickSend, shortcut: accel },
+      `단축키를 ${formatShortcutLabel(accel, platform)}로 바꿨어요.`,
+    );
+  };
+
+  const hasSavedMissingTarget =
+    quickSend.targetDeviceId !== null &&
+    !targets.some((device) => device.id === quickSend.targetDeviceId);
+  const error = localError ?? state.quickSendError ?? null;
+
+  return (
+    <div className="inner-card" data-testid="desk-quick-send-card">
+      <div className="section-kicker">QUICK SEND</div>
+      <div className="desk-row">
+        <div>
+          <div className="desk-title">전역 단축키로 클립보드 즉시 전송</div>
+          <div className="desk-sub">트레이 상주 상태에서 복사한 파일이나 캡처 이미지를 바로 전송</div>
+        </div>
+        <Toggle
+          label="전역 단축키로 클립보드 즉시 전송"
+          checked={quickSend.enabled}
+          disabled={saving}
+          onChange={handleToggle}
+        />
+      </div>
+      <div className="desk-divider" />
+      <div className="desk-row">
+        <div className="desk-grow">
+          <label className="desk-sub flush" htmlFor="desk-quick-send-target">
+            전송할 기기
+          </label>
+          <select
+            id="desk-quick-send-target"
+            aria-label="전송할 기기"
+            data-testid="desk-quick-send-target"
+            className="ariel-input desk-select"
+            value={quickSend.targetDeviceId ?? ''}
+            disabled={saving}
+            onChange={(event) => handleTargetChange(event.target.value)}
+          >
+            <option value="">
+              {loadingTargets && targets.length === 0
+                ? '기기 목록 불러오는 중...'
+                : '전송할 기기 선택'}
+            </option>
+            {hasSavedMissingTarget && (
+              <option value={quickSend.targetDeviceId ?? ''}>
+                {quickSend.targetDeviceName ?? quickSend.targetDeviceId}
+              </option>
+            )}
+            {targets.map((device) => (
+              <option key={device.id} value={device.id}>
+                {device.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="desk-divider" />
+      <div className="desk-row">
+        <div className="desk-grow">
+          <div className="desk-sub flush">단축키</div>
+          <div className="desk-shortcut-value" data-testid="desk-quick-send-shortcut">
+            {recording
+              ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
+              : formatShortcutLabel(quickSend.shortcut, platform)}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`ariel-btn small ${recording ? 'royal' : 'pearl'}`}
+          data-testid="desk-quick-send-record"
+          disabled={saving}
+          onClick={() => {
+            setLocalError(null);
+            setRecording((prev) => !prev);
+          }}
+          onBlur={() => setRecording(false)}
+          onKeyDown={handleKeyDown}
+        >
+          {recording ? '입력 대기' : '변경'}
+        </button>
+      </div>
+      {error !== null && (
+        <div className="desk-notice">
+          <RoseNotice>{error}</RoseNotice>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPanel({
   state,
   onBackHome,
@@ -139,6 +316,7 @@ export function SettingsPanel({
   ...storageProps
 }: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
+  const [osMenuError, setOsMenuError] = useState<string | null>(null);
 
   const toggleAutoReceive = async (enabled: boolean) => {
     try {
@@ -163,10 +341,35 @@ export function SettingsPanel({
     }
   };
 
+  const toggleOsMenu = async (enabled: boolean) => {
+    setOsMenuError(null);
+    try {
+      await desktop.setOsMenu(enabled);
+      onAnnounceStatus?.(
+        enabled
+          ? state.osMenu?.platform === 'macos'
+            ? 'Finder 빠른 동작에 업로드와 직접 전송을 넣어 뒀어요.'
+            : '탐색기 우클릭 메뉴에 업로드와 직접 전송을 넣어 뒀어요.'
+          : '우클릭 메뉴 연동을 해제했어요.',
+        'smile',
+      );
+    } catch (err) {
+      setOsMenuError(desktopErrorMessage(err));
+    }
+  };
+
   const changeFolder = async () => {
     if (!(await desktop.pickSaveFolder())) return;
     onAnnounceStatus?.(`${(await desktop.state()).saveFolder}에 담아 둘게요.`, 'smile');
   };
+
+  const osMenu = state.osMenu;
+  const osMenuTitle =
+    osMenu?.platform === 'macos' ? 'Finder 빠른 동작 등록' : '탐색기 우클릭 메뉴 등록';
+  const osMenuSub =
+    osMenu?.platform === 'macos'
+      ? 'Finder 빠른 동작에 업로드와 직접 전송 추가'
+      : '파일 우클릭 메뉴(Windows 11은 더 많은 옵션 표시)에 업로드와 직접 전송 추가';
 
   return (
     <DeskFrame testId="desk-settings-panel" title="설정" onBackHome={onBackHome}>
@@ -228,10 +431,32 @@ export function SettingsPanel({
             <RoseNotice>{startupError}</RoseNotice>
           </div>
         )}
+        {osMenu?.supported && (
+          <>
+            <div className="desk-divider" />
+            <div className="desk-row" data-testid="desk-os-menu-row">
+              <div>
+                <div className="desk-title">{osMenuTitle}</div>
+                <div className="desk-sub">{osMenuSub}</div>
+              </div>
+              <Toggle
+                label={osMenuTitle}
+                checked={osMenu.enabled}
+                onChange={(enabled) => void toggleOsMenu(enabled)}
+              />
+            </div>
+            {osMenuError !== null && (
+              <div className="desk-notice">
+                <RoseNotice>{osMenuError}</RoseNotice>
+              </div>
+            )}
+          </>
+        )}
       </div>
-      {/* Only an approved device gets an answer about these two. */}
+      {/* Only an approved device gets an answer about these settings. */}
       {state.status === 'APPROVED' && (
         <>
+          <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} />
           <StorageSettingsCard {...storageProps} />
           <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
         </>

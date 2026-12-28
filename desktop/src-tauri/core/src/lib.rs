@@ -21,4 +21,5 @@ pub use media::{is_document_type, is_media_type, local_media, MediaInfo, MediaRe
 pub use media_proxy::{start as start_media_proxy, LocalFiles};
 pub use names::sanitize as sanitize_name;
 pub use receive::Transfer;
+pub use store::{QuickSendSettings, DEFAULT_QUICK_SEND_SHORTCUT};
 pub use update::DesktopRelease;

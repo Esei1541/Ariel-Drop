@@ -151,3 +151,8 @@ SectionEnd
     ${EndIf}
   ${EndIf}
 !macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey HKCU "Software\Classes\*\shell\ArielDropUpload"
+  DeleteRegKey HKCU "Software\Classes\*\shell\ArielDropDirect"
+!macroend

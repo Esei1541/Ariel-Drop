@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ArielExpression, DialogueEntry } from '../assets/ariel';
 import type { WebDialogueAction } from '../character/dialogueEngine';
-import type { DesktopDownload } from '../desktop/bridge';
+import type { DesktopDownload, DesktopFile } from '../desktop/bridge';
 import type {
   BundleDto,
   PublicDeviceDto,
@@ -49,6 +49,10 @@ export interface UploadPanelProps extends PanelCommonProps, StorageScreenProps {
   /** Shown above the form. */
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  onUploadingChange?: (uploading: boolean) => void;
+  /** Files handed to this screen from the OS context menu or Quick Action. */
+  incomingFiles?: { id: number; files: DesktopFile[] } | null;
+  onConsumeIncomingFiles?: (id: number) => void;
   /** All tags of the server, to suggest while a tag is typed. */
   existingTags?: TagCountDto[];
   onUploadComplete: (input: {
@@ -62,6 +66,10 @@ export interface BundleEditPanelProps extends PanelCommonProps, StorageScreenPro
   bundle: BundleDto;
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  onUploadingChange?: (uploading: boolean) => void;
+  /** Files handed to this screen from the OS context menu or Quick Action. */
+  incomingFiles?: { id: number; files: DesktopFile[] } | null;
+  onConsumeIncomingFiles?: (id: number) => void;
   /** All tags of the server, to suggest while a tag is typed. */
   existingTags?: TagCountDto[];
   onCancel: () => void;
@@ -121,6 +129,9 @@ export interface DirectTransferPanelProps
   /** Shown instead of the device list. */
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  /** Files handed to this screen from the OS context menu or Quick Action. */
+  incomingFiles?: { id: number; files: DesktopFile[] } | null;
+  onConsumeIncomingFiles?: (id: number) => void;
 }
 
 export interface CharacterStageProps {

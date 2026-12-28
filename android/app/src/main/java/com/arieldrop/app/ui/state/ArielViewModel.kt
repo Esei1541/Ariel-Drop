@@ -13,11 +13,13 @@ import com.arieldrop.app.core.contracts.ArielBackendClient
 import com.arieldrop.app.core.contracts.DeviceKeyStore
 import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DialogueEnginePort
+import com.arieldrop.app.core.contracts.DirectShareShortcuts
 import com.arieldrop.app.core.contracts.DirectTransferWorkScheduler
 import com.arieldrop.app.core.contracts.DocumentLoader
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.contracts.FcmTokenProvider
 import com.arieldrop.app.core.contracts.NoOpAppUpdateInstaller
+import com.arieldrop.app.core.contracts.NoOpDirectShareShortcuts
 import com.arieldrop.app.core.contracts.NoOpDirectTransferWorkScheduler
 import com.arieldrop.app.core.contracts.NoOpFcmTokenProvider
 import com.arieldrop.app.core.contracts.UploadSourceReader
@@ -34,6 +36,7 @@ import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DialogueAction
 import com.arieldrop.app.core.model.DialogueLine
 import com.arieldrop.app.core.model.DirectTransferStatus
+import com.arieldrop.app.core.model.DirectTransferTargetDto
 import com.arieldrop.app.core.model.EvictionDto
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
@@ -111,6 +114,7 @@ class ArielViewModel(
     private val directReceiveCacheDir: File = File(System.getProperty("java.io.tmpdir", "."), "ariel_direct_cache"),
     private val directReceiveFileSaverFactory: ((isAutoReceive: Boolean, treeUri: String?, folderLabel: String?) -> DirectFileSaver?)? = null,
     private val needsNotificationPermission: () -> Boolean = { false },
+    private val directShareShortcuts: DirectShareShortcuts = NoOpDirectShareShortcuts,
 ) : ViewModel() {
 
     private sealed interface DownloadRequest {
@@ -164,6 +168,10 @@ class ArielViewModel(
     private var pendingLegacyInboxTransferId: String? = null
     private var pendingAcceptDirectReceiveAfterFolder = false
     private var pendingIncomingTransferIdToOpen: String? = null
+    /** Which of the two kinds of shared files that wait for approval came last, and so opens then. */
+    private var isLatestPendingShareDirect = false
+    /** True when the user picked a specific Direct Share device shortcut whose presence must be verified. */
+    private var explicitDirectTargetRequested = false
     private var hostActive = true
 
     init {
@@ -213,6 +221,12 @@ class ArielViewModel(
                 if (message != null && _state.value.route == ScreenRoute.SETTINGS) {
                     showTemporaryStatusDialogue(message)
                 }
+            }
+        }
+        // A device that may not send must not stay listed in the share sheet.
+        viewModelScope.launch {
+            _state.map { it.deviceStatus }.distinctUntilChanged().collect { status ->
+                if (status != DeviceStatus.APPROVED) directShareShortcuts.clear()
             }
         }
         updatePolling()
@@ -277,6 +291,8 @@ class ArielViewModel(
             }
             is ArielIntent.FilesPicked -> onFilesPicked(intent.files)
             is ArielIntent.OnSharedFilesReceived -> onSharedFilesReceived(intent.files)
+            is ArielIntent.OnDirectSharedFilesReceived ->
+                onDirectSharedFilesReceived(intent.files, intent.targetDeviceId)
             is ArielIntent.RemoveFile -> removeUploadFiles { it.uriString == intent.uriString }
             ArielIntent.ClearUploadFiles -> removeUploadFiles { true }
             is ArielIntent.TitleChanged -> _state.update {
@@ -517,8 +533,11 @@ class ArielViewModel(
                 _state.update { it.copy(directTransfer = it.directTransfer.copy(step = targetStep, errorMessage = null)) }
                 if (targetStep == 2) refreshDirectTargets()
             }
-            is ArielIntent.SelectDirectTarget -> _state.update {
-                it.copy(directTransfer = it.directTransfer.copy(selectedTargetId = intent.deviceId, errorMessage = null))
+            is ArielIntent.SelectDirectTarget -> {
+                explicitDirectTargetRequested = false
+                _state.update {
+                    it.copy(directTransfer = it.directTransfer.copy(selectedTargetId = intent.deviceId, errorMessage = null))
+                }
             }
             ArielIntent.SubmitDirectTransfer -> submitDirectTransfer()
             ArielIntent.RetryDirectTransfer -> submitDirectTransfer()
@@ -536,6 +555,7 @@ class ArielViewModel(
                 }
             }
             ArielIntent.FinishDirectTransfer -> {
+                explicitDirectTargetRequested = false
                 _state.update {
                     it.copy(
                         directTransfer = DirectTransferUiState(
@@ -597,8 +617,11 @@ class ArielViewModel(
         }
     }
 
+    private fun isTransferInProgress(state: ArielUiState = _state.value): Boolean =
+        state.isUploading || state.bundleEdit.isSaving || state.directTransfer.isSending
+
     fun onSharedFilesReceived(files: List<UploadFileDraft>) {
-        if (files.isEmpty()) return
+        if (files.isEmpty() || _state.value.directTransfer.isSending) return
         if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
             clearStatusDialogueRevert()
             updateShownStorage { it.copy(viewStorageId = null) }
@@ -620,8 +643,48 @@ class ArielViewModel(
             setRoute(ScreenRoute.UPLOAD)
             loadTagsForUpload()
         } else {
+            isLatestPendingShareDirect = false
             _state.update { it.copy(pendingSharedFiles = mergeDrafts(it.pendingSharedFiles, files)) }
             setRoute(ScreenRoute.CONNECTION)
+        }
+    }
+
+    private fun onDirectSharedFilesReceived(files: List<UploadFileDraft>, targetDeviceId: String?) {
+        // A running upload, bundle edit save, or direct transfer must not be interrupted.
+        if (files.isEmpty() || isTransferInProgress()) return
+        if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+            stageDirectShare(files, targetDeviceId)
+            navigate(ScreenRoute.DIRECT_TRANSFER)
+        } else {
+            isLatestPendingShareDirect = true
+            _state.update {
+                it.copy(
+                    pendingDirectSharedFiles = mergeDrafts(it.pendingDirectSharedFiles, files),
+                    pendingDirectTargetDeviceId = targetDeviceId,
+                )
+            }
+            setRoute(ScreenRoute.CONNECTION)
+        }
+    }
+
+    /** Attaches shared files to the direct transfer at its device step. A finished transfer is replaced. */
+    private fun stageDirectShare(files: List<UploadFileDraft>, targetDeviceId: String?) {
+        explicitDirectTargetRequested = targetDeviceId != null
+        _state.update {
+            val held = it.directTransfer
+            val draft = if (held.phase == DirectTransferPhase.COMPOSE) {
+                held
+            } else {
+                DirectTransferUiState(targets = held.targets, selectedTargetId = held.selectedTargetId)
+            }
+            it.copy(
+                directTransfer = draft.copy(
+                    step = 2,
+                    files = mergeDrafts(draft.files, files),
+                    selectedTargetId = targetDeviceId ?: draft.selectedTargetId,
+                    errorMessage = null,
+                ),
+            )
         }
     }
 
@@ -1139,14 +1202,24 @@ class ArielViewModel(
     private fun onApproved() {
         clearStatusDialogueRevert()
         val hasShared = _state.value.pendingSharedFiles.isNotEmpty()
+        val directFiles = _state.value.pendingDirectSharedFiles
+        val directTargetId = _state.value.pendingDirectTargetDeviceId
         _state.update {
             it.copy(
                 dialogue = line(DialogueAction.ANDROID_APPROVED),
                 uploadFiles = mergeDrafts(it.uploadFiles, it.pendingSharedFiles),
                 pendingSharedFiles = emptyList(),
+                pendingDirectSharedFiles = emptyList(),
+                pendingDirectTargetDeviceId = null,
             )
         }
-        if (hasShared) setRoute(ScreenRoute.UPLOAD)
+        val opensDirect = directFiles.isNotEmpty() && (isLatestPendingShareDirect || !hasShared)
+        if (directFiles.isNotEmpty()) stageDirectShare(directFiles, directTargetId)
+        if (opensDirect) {
+            navigate(ScreenRoute.DIRECT_TRANSFER)
+        } else if (hasShared) {
+            setRoute(ScreenRoute.UPLOAD)
+        }
         loadData(allowStorageHighLine = false)
         maybeAutoCheckAppUpdate()
         syncDirectTransferState()
@@ -1217,6 +1290,7 @@ class ArielViewModel(
     }
 
     private fun cancelAndClearDirectTransferState() {
+        explicitDirectTargetRequested = false
         directTargetsJob?.cancel()
         directTargetsJob = null
         directSendJob?.cancel()
@@ -1643,6 +1717,8 @@ class ArielViewModel(
         clearStatusDialogueRevert()
         resetAppUpdate()
         cancelAndClearDirectTransferState()
+        // The devices of the previous server say nothing about this one.
+        directShareShortcuts.clear()
         val registration = preferencesStore.getDeviceRegistration(serverUrl)
         _state.update {
             it.withoutBundles().copy(
@@ -1876,6 +1952,8 @@ class ArielViewModel(
                     ) {
                         loadData(allowStorageHighLine = false)
                         maybeAutoCheckAppUpdate()
+                        // Switching to an approved server removed the shortcuts and changes no status.
+                        viewModelScope.launch { syncDirectShareShortcuts() }
                     }
                 } finally {
                     statusMutex.unlock()
@@ -3363,7 +3441,35 @@ class ArielViewModel(
                 // Silent best-effort sync; next HostStarted or worker will retry.
             }
             syncPendingDirectTransfers()
+            syncDirectShareShortcuts()
         }
+    }
+
+    private suspend fun syncDirectShareShortcuts() {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        var activeUrl = snapshot.serverUrl
+        try {
+            val (resolvedUrl, targets) = executeWithPortFallback(
+                initialUrl = activeUrl,
+                onSwitched = { activeUrl = it },
+            ) { url ->
+                withContext(ioDispatcher) { backendClient.listDirectTransferTargets(url, deviceId) }
+            }
+            activeUrl = resolvedUrl
+            publishDirectShareShortcuts(activeUrl, deviceId, targets)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(activeUrl, deviceId)) handleRevoked(e)
+        }
+    }
+
+    private fun publishDirectShareShortcuts(serverUrl: String, deviceId: String, targets: List<DirectTransferTargetDto>) {
+        // The answer may arrive after the server or the approval changed.
+        if (!isCurrent(serverUrl, deviceId) || _state.value.deviceStatus != DeviceStatus.APPROVED) return
+        directShareShortcuts.publish(targets)
     }
 
     private suspend fun syncPendingDirectTransfers() {
@@ -3433,10 +3539,15 @@ class ArielViewModel(
                 }
                 activeUrl = resolvedUrl
                 if (!isCurrent(activeUrl, deviceId)) return@launch
+                publishDirectShareShortcuts(activeUrl, deviceId, targets)
                 _state.update { current ->
                     val existingSelected = current.directTransfer.selectedTargetId
                     val nextSelected = if (existingSelected != null && targets.any { it.id == existingSelected }) {
+                        explicitDirectTargetRequested = false
                         existingSelected
+                    } else if (explicitDirectTargetRequested) {
+                        // Keep unselected across step revisits until the user picks a device explicitly.
+                        null
                     } else {
                         targets.firstOrNull()?.id
                     }
@@ -4660,6 +4771,7 @@ class ArielViewModel(
                     directReceiveCacheDir = directReceiveCacheDir,
                     directReceiveFileSaverFactory = directReceiveFileSaverFactory,
                     needsNotificationPermission = needsNotificationPermission,
+                    directShareShortcuts = dependencies.directShareShortcuts,
                 )
             }
         }

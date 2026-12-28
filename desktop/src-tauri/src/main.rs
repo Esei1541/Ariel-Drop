@@ -4,16 +4,20 @@ mod clipboard;
 mod commands;
 mod host;
 mod images;
+mod intake;
+mod os_menu;
+mod shortcut;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod system;
 mod tray;
 mod window;
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use ariel_core::{start_media_proxy, Engine, EngineConfig};
 use tauri::{Manager, RunEvent};
+use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_notification::NotificationExt;
 
 /// Passed by the launch at system start, which opens no window.
@@ -21,14 +25,30 @@ const HIDDEN_ARG: &str = "--hidden";
 
 fn main() {
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| window::open(app, None)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            let caller_cwd = (!cwd.is_empty()).then(|| Path::new(&cwd));
+            if intake::submit_args(app, args, caller_cwd) == intake::SubmitOutcome::NoIntakeArgs {
+                window::open(app, None);
+            }
+        }))
         .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN_ARG).build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        shortcut::trigger(app.clone());
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::PickedFiles::default())
         .manage(host::Announced::default())
+        .manage(intake::IntakeState::default())
+        .manage(shortcut::ShortcutManager::default())
         .register_asynchronous_uri_scheme_protocol("ariel", images::respond)
         .invoke_handler(commands::handler());
 
@@ -69,11 +89,24 @@ fn main() {
             }
             tray::create(app.handle())?;
             window::create(app.handle())?;
-            if updated || !std::env::args().any(|arg| arg == HIDDEN_ARG) {
+            let startup_args: Vec<String> = std::env::args().collect();
+            let startup_cwd = std::env::current_dir().ok();
+            if updated {
                 window::open(app.handle(), None);
             } else {
-                window::leave_dock(app.handle());
+                match intake::submit_args(app.handle(), &startup_args, startup_cwd.as_deref()) {
+                    intake::SubmitOutcome::Scheduled => window::open_for_intake(app.handle()),
+                    intake::SubmitOutcome::IgnoredEmpty => window::leave_dock(app.handle()),
+                    intake::SubmitOutcome::NoIntakeArgs => {
+                        if !startup_args.iter().any(|arg| arg == HIDDEN_ARG) {
+                            window::open(app.handle(), None);
+                        } else {
+                            window::leave_dock(app.handle());
+                        }
+                    }
+                }
             }
+            shortcut::apply_saved(app.handle());
             tauri::async_runtime::spawn(engine.run());
             #[cfg(feature = "smoke")]
             smoke::start(app.handle());
