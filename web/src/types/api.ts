@@ -300,7 +300,7 @@ export interface ShareAddressDto {
   connectTarget: string;
 }
 
-export type SnsProvider = 'x' | 'pixiv' | 'bluesky' | 'reddit' | 'youtube' | 'tiktok';
+export type SnsProvider = 'x' | 'pixiv' | 'bluesky' | 'reddit' | 'tiktok';
 
 /** An image or video of a post, kept on the server for a while. */
 export interface SnsStagedFileDto {

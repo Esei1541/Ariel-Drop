@@ -10,7 +10,6 @@ pub enum SnsProvider {
     Pixiv,
     Bluesky,
     Reddit,
-    Youtube,
     Tiktok,
 }
 
@@ -21,7 +20,6 @@ impl SnsProvider {
             Self::Pixiv => "Pixiv",
             Self::Bluesky => "Bluesky",
             Self::Reddit => "Reddit",
-            Self::Youtube => "YouTube",
             Self::Tiktok => "TikTok",
         }
     }
@@ -91,10 +89,6 @@ fn is_made_of(text: &str, marks: &[u8]) -> bool {
     text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || marks.contains(&b))
 }
 
-fn is_youtube_id(text: &str) -> bool {
-    text.len() == 11 && is_made_of(text, b"-")
-}
-
 /// Id of the post when the path leads to one of X.
 fn x_post<'a>(parts: &[&'a str]) -> Option<&'a str> {
     let (id, word) = match parts {
@@ -106,7 +100,7 @@ fn x_post<'a>(parts: &[&'a str]) -> Option<&'a str> {
 }
 
 fn parse(address: &str) -> Option<SnsLink> {
-    use SnsProvider::{Bluesky, Pixiv, Reddit, Tiktok, Youtube, X};
+    use SnsProvider::{Bluesky, Pixiv, Reddit, Tiktok, X};
     let url = Url::parse(address).ok()?;
     let is_plain = matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
@@ -174,15 +168,6 @@ fn parse(address: &str) -> Option<SnsLink> {
         }
         "redd.it" | "www.redd.it" => (Reddit, matches!(parts, [id] if is_id(id, 12))),
         "v.redd.it" => (Reddit, matches!(parts, [id] if is_id(id, 32))),
-        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => {
-            let is_post = match parts {
-                ["watch"] => is_youtube_id(&query("v")),
-                ["shorts" | "live" | "embed" | "v", id] => is_youtube_id(id),
-                _ => false,
-            };
-            (Youtube, is_post)
-        }
-        "youtu.be" | "www.youtu.be" => (Youtube, matches!(parts, [id] if is_youtube_id(id))),
         "tiktok.com" | "www.tiktok.com" | "m.tiktok.com" => {
             let is_post = match parts {
                 [user, "video" | "photo", id] => {
@@ -246,7 +231,7 @@ mod tests {
 
     #[test]
     fn knows_the_posts_of_every_service() {
-        use SnsProvider::{Bluesky, Pixiv, Reddit, Tiktok, Youtube, X};
+        use SnsProvider::{Bluesky, Pixiv, Reddit, Tiktok, X};
         for (provider, url) in [
             (X, "https://x.com/sample_artist/status/1890"),
             (X, "https://twitter.com/a_b/status/12?s=20"),
@@ -262,9 +247,6 @@ mod tests {
             (Reddit, "https://www.reddit.com/r/pics/s/AbCdEf"),
             (Reddit, "https://redd.it/1abcd"),
             (Reddit, "https://v.redd.it/abc123"),
-            (Youtube, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3"),
-            (Youtube, "https://youtube.com/shorts/dQw4w9WgXcQ"),
-            (Youtube, "https://youtu.be/dQw4w9WgXcQ?si=x"),
             (Tiktok, "https://www.tiktok.com/@some.one/video/7123"),
             (Tiktok, "https://vt.tiktok.com/ZSabc/"),
             (Tiktok, "https://vm.tiktok.com/ZSabc"),
@@ -298,7 +280,6 @@ mod tests {
             "https://x.com:8443/a/status/12",
             "https://fxtwitter.com/a",
             "https://www.pixiv.net/users/3",
-            "https://www.youtube.com/watch?v=short",
             "https://www.reddit.com/r/pics/",
             "https://www.reddit.com/r//comments/1abcd",
             "https://www.reddit.com/r//s/AbCdEf",

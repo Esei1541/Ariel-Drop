@@ -520,8 +520,8 @@ describe('Reddit', () => {
   });
 });
 
-describe('YouTube and TikTok', () => {
-  const VIDEO_URL = 'https://youtu.be/abcdefghijk?si=tracking';
+describe('TikTok', () => {
+  const VIDEO_URL = 'https://www.tiktok.com/@sample.user/video/7123456789?lang=en';
 
   it('runs yt-dlp with its limits and stages the result', async () => {
     const [clipPath, argsPath] = [path.join(toolDir, 'clip.mp4'), path.join(toolDir, 'args.json')];
@@ -532,9 +532,9 @@ describe('YouTube and TikTok', () => {
       console.log(JSON.stringify({ title: 'Sample video', uploader: 'Sample Channel' }));
     `);
     const job = await extractJob(ctx, VIDEO_URL);
-    expect(job).toMatchObject({ provider: 'youtube', title: 'Sample video', author: 'Sample Channel' });
+    expect(job).toMatchObject({ provider: 'tiktok', title: 'Sample video', author: 'Sample Channel' });
     expect(job.files[0]).toMatchObject({
-      originalName: 'youtube_Sample_Channel_abcdefghijk_01.mp4',
+      originalName: 'tiktok_Sample_Channel_7123456789_01.mp4',
       sha256: sha256(clip),
       width: 320,
       height: 240,
@@ -543,7 +543,7 @@ describe('YouTube and TikTok', () => {
     expect(args).toEqual(expect.arrayContaining(['--ignore-config', '--no-playlist', '--no-exec']));
     expect(args[args.indexOf('--max-filesize') + 1]).toBe(String(ctx.config.snsStagingMaxBytes));
     expect(args[args.indexOf('--proxy') + 1]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(args.slice(-2)).toEqual(['--', 'https://www.youtube.com/watch?v=abcdefghijk']);
+    expect(args.slice(-2)).toEqual(['--', 'https://www.tiktok.com/@sample.user/video/7123456789']);
     expect(env).not.toContain('NODE_ENV');
   });
 
@@ -554,9 +554,9 @@ describe('YouTube and TikTok', () => {
   });
 
   it.each([
-    ['ERROR: [youtube] abc: Sign in to confirm you’re not a bot.', 1, 502, 'SNS_IP_BLOCKED'],
-    ['ERROR: [youtube] abc: Private video. Sign in if you have been granted access', 1, 403, 'SNS_POST_RESTRICTED'],
-    ['ERROR: [youtube] abc: Video unavailable', 1, 404, 'SNS_POST_NOT_FOUND'],
+    ['ERROR: [tiktok] abc: IP address is blocked', 1, 502, 'SNS_IP_BLOCKED'],
+    ['ERROR: [tiktok] abc: Private video. Sign in if you have been granted access', 1, 403, 'SNS_POST_RESTRICTED'],
+    ['ERROR: [tiktok] abc: Video unavailable', 1, 404, 'SNS_POST_NOT_FOUND'],
     ['WARNING: private\nERROR: something else', 1, 502, 'SNS_EXTRACTION_FAILED'],
     ['[download] File is larger than max-filesize (9 bytes > 1 bytes). Aborting.', 0, 413, 'SNS_MEDIA_TOO_LARGE'],
     ['', 0, 422, 'SNS_NO_MEDIA'],

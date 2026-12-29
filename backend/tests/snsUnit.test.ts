@@ -35,9 +35,6 @@ describe('parseSnsUrl', () => {
     ['https://bsky.app/profile/artist.example.com/post/3kabc', 'bluesky', '3kabc', 'https://bsky.app/profile/artist.example.com/post/3kabc'],
     ['https://www.reddit.com/r/samples/comments/1AbC/some_title/?utm=1', 'reddit', '1abc', 'https://www.reddit.com/comments/1abc/'],
     ['https://redd.it/1abc', 'reddit', '1abc', 'https://www.reddit.com/comments/1abc/'],
-    ['https://www.youtube.com/watch?list=PL1&v=abcdefghijk', 'youtube', 'abcdefghijk', 'https://www.youtube.com/watch?v=abcdefghijk'],
-    ['https://youtube.com/shorts/abcdefghijk?feature=share', 'youtube', 'abcdefghijk', 'https://www.youtube.com/shorts/abcdefghijk'],
-    ['https://youtu.be/abcdefghijk?t=3', 'youtube', 'abcdefghijk', 'https://www.youtube.com/watch?v=abcdefghijk'],
     ['https://www.tiktok.com/@sample.user/video/998?lang=en', 'tiktok', '998', 'https://www.tiktok.com/@sample.user/video/998'],
     ['https://vt.tiktok.com/ZSabc/', 'tiktok', 'ZSabc', 'https://vt.tiktok.com/ZSabc/'],
     ['https://vm.tiktok.com/ZSabc', 'tiktok', 'ZSabc', 'https://vm.tiktok.com/ZSabc/'],
@@ -57,8 +54,6 @@ describe('parseSnsUrl', () => {
     'https://x.com:8443/a/status/1',
     'http://127.0.0.1/a/status/1',
     'https://x.com/sample_artist',
-    'https://www.youtube.com/watch?v=--exec',
-    'https://www.youtube.com/playlist?list=PL1',
     'https://www.pixiv.net/users/1',
   ])('refuses %s', (input) => {
     expect(() => parseSnsUrl(input)).toThrow(expect.objectContaining({ statusCode: 400, code: 'SNS_UNSUPPORTED_URL' }));

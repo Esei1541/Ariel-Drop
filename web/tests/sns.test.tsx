@@ -203,11 +203,6 @@ describe('links to posts', () => {
         'https://redd.it/1abcd',
         'https://v.redd.it/abc123',
       ],
-      youtube: [
-        'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3',
-        'https://youtube.com/shorts/dQw4w9WgXcQ',
-        'https://youtu.be/dQw4w9WgXcQ?si=x',
-      ],
       tiktok: [
         'https://www.tiktok.com/@some.one/video/7123',
         'https://www.tiktok.com/@some.one/photo/7123',
@@ -237,8 +232,6 @@ describe('links to posts', () => {
       'https://x.com:8443/a/status/12',
       'https://fxtwitter.com/a',
       'https://www.pixiv.net/users/3',
-      'https://www.youtube.com/watch?v=short',
-      'https://www.youtube.com/@channel',
       'https://www.reddit.com/r/pics/',
       'https://example.com/a/status/12',
       'ftp://x.com/a/status/12',

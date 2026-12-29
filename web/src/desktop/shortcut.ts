@@ -1,6 +1,7 @@
 /** Keyboard shortcut capture and display helpers for the desktop global shortcut setting. */
 
 export const DEFAULT_QUICK_SEND_SHORTCUT = 'CommandOrControl+Shift+Alt+D';
+export const DEFAULT_QUICK_SAVE_SHORTCUT = 'CommandOrControl+Shift+Alt+S';
 
 const MODIFIER_CODES = new Set([
   'ControlLeft',

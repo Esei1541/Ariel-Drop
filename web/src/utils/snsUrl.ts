@@ -5,7 +5,6 @@ export const SNS_PROVIDER_NAMES: Record<SnsProvider, string> = {
   pixiv: 'Pixiv',
   bluesky: 'Bluesky',
   reddit: 'Reddit',
-  youtube: 'YouTube',
   tiktok: 'TikTok',
 };
 
@@ -16,7 +15,6 @@ export interface SnsLink {
 }
 
 const X_POST = /^\/(?:i\/web|i|\w{1,20})\/status(?:es)?\/(\d{1,20})(?:\/|$)/;
-const YOUTUBE_ID = /^[\w-]{11}$/;
 
 /** Tells whether an address of the host leads to a post. The server knows the same forms. */
 type Matcher = (url: URL) => boolean;
@@ -34,13 +32,6 @@ const isPixivPost: Matcher = (url) =>
 const isBlueskyPost: Matcher = (url) =>
   /^\/profile\/(?:did:[a-z]+:[\w.:-]+|[a-zA-Z0-9.-]+)\/post\/[\w.~-]{1,64}\/?$/.test(
     url.pathname.replace(/%3A/gi, ':'),
-  );
-
-const isYoutubeVideo: Matcher = (url) =>
-  YOUTUBE_ID.test(
-    url.pathname === '/watch'
-      ? (url.searchParams.get('v') ?? '')
-      : (/^\/(?:shorts|live|embed|v)\/([^/]+)\/?$/.exec(url.pathname)?.[1] ?? ''),
   );
 
 const HOSTS: ReadonlyArray<[SnsProvider, Matcher, readonly string[]]> = [
@@ -69,12 +60,6 @@ const HOSTS: ReadonlyArray<[SnsProvider, Matcher, readonly string[]]> = [
   ],
   ['reddit', path(/^\/[a-z0-9]{1,12}\/?$/i), ['redd.it', 'www.redd.it']],
   ['reddit', path(/^\/[a-z0-9]{1,32}\/?$/i), ['v.redd.it']],
-  [
-    'youtube',
-    isYoutubeVideo,
-    ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'],
-  ],
-  ['youtube', path(/^\/[\w-]{11}\/?$/), ['youtu.be', 'www.youtu.be']],
   [
     'tiktok',
     path(/^\/@[\w.-]*\/(?:video|photo)\/\d{1,20}\/?$/, /^\/t\/\w{1,32}\/?$/),

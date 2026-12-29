@@ -125,8 +125,8 @@ pub fn smoke_resize(app: AppHandle, width: f64, height: f64) {
 
 static NOTIFICATIONS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
-pub fn record_notification(title: &str, body: &str) {
-    NOTIFICATIONS.lock().unwrap().push(json!({ "title": title, "body": body }));
+pub fn record_notification(id: i32, title: &str, body: &str) {
+    NOTIFICATIONS.lock().unwrap().push(json!({ "id": id, "title": title, "body": body }));
 }
 
 #[tauri::command]
@@ -156,4 +156,16 @@ pub fn smoke_intake(app: AppHandle, mode: String, paths: Vec<PathBuf>) -> bool {
 #[tauri::command]
 pub async fn smoke_quick_send(app: AppHandle) {
     crate::shortcut::run_quick_send(&app).await;
+}
+
+/// Triggers the global shortcut background SNS media direct save path.
+#[tauri::command]
+pub async fn smoke_quick_save(app: AppHandle) {
+    crate::shortcut::run_quick_save(&app).await;
+}
+
+/// Simulates clicking an OS notification banner by its recorded id.
+#[tauri::command]
+pub fn smoke_click_notification(app: AppHandle, id: Option<i32>) {
+    crate::host::handle_notification_action(&app, id);
 }

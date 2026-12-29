@@ -36,9 +36,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        shortcut::trigger(app.clone());
+                        shortcut::trigger(app.clone(), *shortcut);
                     }
                 })
                 .build(),
@@ -59,7 +59,7 @@ fn main() {
             // Clicks on notifications shown before this point would be lost.
             app.notification().on_action(move |action| {
                 let id = action.notification().map(tauri_plugin_notification::ActiveNotification::id);
-                window::open(&handle, id.and_then(|id| handle.state::<host::Announced>().take(id)));
+                host::handle_notification_action(&handle, id);
             })?;
 
             let paths = app.path();

@@ -58,7 +58,7 @@ pub trait EngineHost: Send + Sync + 'static {
     fn job_progress(&self, job: &str, moved: u64, total: u64);
     /// A transfer waits for the user's answer.
     fn incoming(&self, transfer: &Transfer);
-    fn received(&self, transfer: &Transfer);
+    fn received(&self, transfer: &Transfer, folder: &Path);
     fn receive_failed(&self, reason: &str);
 }
 
@@ -121,6 +121,12 @@ struct Download {
 pub struct ImageData {
     pub media_type: String,
     pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSnsMedia {
+    pub folder: PathBuf,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -771,6 +777,81 @@ impl Engine {
         sent.map(|_| ids.len())
     }
 
+    /// Extracts all media of a post and saves them directly into the direct-transfer save folder.
+    pub async fn save_sns_link(self: &Arc<Self>, job: &str, url: &str) -> Result<SavedSnsMedia> {
+        let chosen = self.lock().saved.save_folder.clone();
+        let folder = receive::ready_folder(chosen, self.default_folder()).await?;
+        let extracted = self.extract_sns(job, url).await?;
+        let session = self.session()?;
+        let invalid = || ArielError::http(200, "INVALID_RESPONSE");
+        let job_id = extracted["jobId"].as_str().ok_or_else(invalid)?.to_owned();
+        let result = self.save_extracted_sns_files(&session, &job_id, &extracted, &folder).await;
+        let _ = session.json(Method::DELETE, &format!("/api/v1/sns/jobs/{job_id}"), None).await;
+        result.map(|count| SavedSnsMedia { folder, count })
+    }
+
+    async fn save_extracted_sns_files(
+        &self,
+        session: &Session,
+        job_id: &str,
+        extracted: &Value,
+        folder: &Path,
+    ) -> Result<usize> {
+        let invalid = || ArielError::http(200, "INVALID_RESPONSE");
+        let files = extracted["files"].as_array().ok_or_else(invalid)?;
+        if files.is_empty() {
+            return Err(ArielError::http(422, "SNS_NO_MEDIA"));
+        }
+        let mut ordered: Vec<(i64, usize, &str, &str, &str)> = Vec::with_capacity(files.len());
+        for (index, file) in files.iter().enumerate() {
+            let id = file["id"].as_str().ok_or_else(invalid)?;
+            let name = file["originalName"].as_str().ok_or_else(invalid)?;
+            let sha256 = file["sha256"].as_str().ok_or_else(invalid)?;
+            let sort_order = file["sortOrder"].as_i64().unwrap_or(index as i64);
+            ordered.push((sort_order, index, id, name, sha256));
+        }
+        ordered.sort_by_key(|(sort_order, index, ..)| (*sort_order, *index));
+
+        let mut downloaded: Vec<(PathBuf, String)> = Vec::with_capacity(ordered.len());
+        for (_, _, file_id, original_name, expected_sha256) in ordered {
+            let partial = folder.join(format!(".arieldrop-sns-{}.part", uuid::Uuid::new_v4()));
+            let path = format!("/api/v1/sns/jobs/{job_id}/files/{file_id}/download");
+            let fetched = session.download(&path, &partial, Arc::new(|_, _| {})).await;
+            let (sha256, _) = match fetched {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(&partial).await;
+                    for (prev, _) in &downloaded {
+                        let _ = tokio::fs::remove_file(prev).await;
+                    }
+                    return Err(error);
+                }
+            };
+            if !sha256.eq_ignore_ascii_case(expected_sha256) {
+                let _ = tokio::fs::remove_file(&partial).await;
+                for (prev, _) in &downloaded {
+                    let _ = tokio::fs::remove_file(prev).await;
+                }
+                return Err(ArielError::local(
+                    "HASH_MISMATCH",
+                    format!("파일 무결성 검증(SHA-256)에 실패했습니다: {original_name}"),
+                ));
+            }
+            downloaded.push((partial, original_name.to_owned()));
+        }
+
+        let count = downloaded.len();
+        for (index, (partial, original_name)) in downloaded.iter().enumerate() {
+            if let Err(error) = names::place(partial, folder, original_name, |_| Ok(())) {
+                for (remaining, _) in &downloaded[index..] {
+                    let _ = tokio::fs::remove_file(remaining).await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(count)
+    }
+
     /// Without a storage the server takes its first one. `sns_sources` names extracted media to take
     /// along and `item_order` the order of all files, both as the JSON that the server reads.
     #[allow(clippy::too_many_arguments)]
@@ -1155,8 +1236,8 @@ impl Engine {
                 }
             }
             drop(guard);
-            if matches!(result, Ok(true)) {
-                self.host.received(&transfer);
+            if let Ok(Some(folder)) = result {
+                self.host.received(&transfer, &folder);
             }
         }
     }
@@ -1188,11 +1269,11 @@ impl Engine {
         }
     }
 
-    /// Saves one transfer. False when another run already finished it. The caller holds
+    /// Saves one transfer. None when another run already finished it. The caller holds
     /// `receive_lock`.
-    async fn receive(&self, transfer: &Transfer) -> Result<bool> {
+    async fn receive(&self, transfer: &Transfer) -> Result<Option<PathBuf>> {
         if !self.lock().pending.iter().any(|t| t.id == transfer.id) {
-            return Ok(false);
+            return Ok(None);
         }
         self.show(|inner| {
             inner.receiving =
@@ -1204,21 +1285,22 @@ impl Engine {
             if result.is_ok() {
                 inner.settings_error = None;
             }
-            if result.as_ref().map_or_else(ArielError::is_final_for_transfer, |()| true) {
+            if result.as_ref().map_or_else(ArielError::is_final_for_transfer, |_| true) {
                 finish(inner, &transfer.id);
             }
         });
-        result.map(|()| true)
+        result.map(Some)
     }
 
-    async fn receive_locked(&self, transfer: &Transfer) -> Result<()> {
+    async fn receive_locked(&self, transfer: &Transfer) -> Result<PathBuf> {
         let chosen = self.lock().saved.save_folder.clone();
         let folder = receive::ready_folder(chosen, self.default_folder()).await?;
         self.call(|s| {
             let folder = &folder;
             async move { receive::receive(&s, transfer, folder, self, self.receive_progress()).await }
         })
-        .await
+        .await?;
+        Ok(folder)
     }
 
     fn receive_progress(&self) -> OnProgress {
@@ -1674,7 +1756,7 @@ mod tests {
         fn state_changed(&self) {}
         fn job_progress(&self, _: &str, _: u64, _: u64) {}
         fn incoming(&self, _: &Transfer) {}
-        fn received(&self, _: &Transfer) {}
+        fn received(&self, _: &Transfer, _: &Path) {}
         fn receive_failed(&self, _: &str) {}
     }
 

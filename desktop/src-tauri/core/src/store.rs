@@ -36,12 +36,17 @@ pub struct SavedReceipt {
 }
 
 pub const DEFAULT_QUICK_SEND_SHORTCUT: &str = "CommandOrControl+Shift+Alt+D";
+pub const DEFAULT_QUICK_SAVE_SHORTCUT: &str = "CommandOrControl+Shift+Alt+S";
 
 fn default_quick_send_shortcut() -> String {
     DEFAULT_QUICK_SEND_SHORTCUT.to_owned()
 }
 
-/// Global shortcut settings for sending clipboard files or captured images to a fixed device.
+fn default_quick_save_shortcut() -> String {
+    DEFAULT_QUICK_SAVE_SHORTCUT.to_owned()
+}
+
+/// Global shortcut settings for sending clipboard items or saving copied SNS media.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickSendSettings {
@@ -49,6 +54,8 @@ pub struct QuickSendSettings {
     pub enabled: bool,
     #[serde(default = "default_quick_send_shortcut")]
     pub shortcut: String,
+    #[serde(default = "default_quick_save_shortcut")]
+    pub save_shortcut: String,
     #[serde(default)]
     pub target_device_id: Option<String>,
     #[serde(default)]
@@ -60,6 +67,7 @@ impl Default for QuickSendSettings {
         Self {
             enabled: false,
             shortcut: default_quick_send_shortcut(),
+            save_shortcut: default_quick_save_shortcut(),
             target_device_id: None,
             target_device_name: None,
         }

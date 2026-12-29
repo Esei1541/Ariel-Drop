@@ -359,7 +359,6 @@ export class SnsStagingService {
         return extractBluesky(post, context);
       case 'reddit':
         return extractReddit(post, context);
-      case 'youtube':
       case 'tiktok':
         return extractWithYtDlp(post, context);
     }

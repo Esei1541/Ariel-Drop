@@ -1,42 +1,102 @@
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicI32, Ordering},
         Mutex,
     },
 };
 
-use ariel_core::{EngineHost, Transfer};
+use ariel_core::{ArielError, EngineHost, Result, Transfer};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
+#[cfg(not(feature = "smoke"))]
+use tauri_plugin_opener::OpenerExt;
 
 use crate::{shortcut, tray, window};
 
 pub fn notify(app: &AppHandle, id: i32, title: &str, body: &str) {
     #[cfg(feature = "smoke")]
-    crate::smoke::record_notification(title, body);
+    crate::smoke::record_notification(id, title, body);
     let shown = app.notification().builder().id(id).title(title).body(body).show();
     if let Err(error) = shown {
         eprintln!("could not show a notification: {error}");
     }
 }
 
-/// Which transfer each shown notification is about.
+pub fn notify_saved_folder(app: &AppHandle, folder: PathBuf, title: &str, body: &str) {
+    let id = app.state::<Announced>().add_folder(folder);
+    notify(app, id, title, body);
+}
+
+pub fn open_folder(app: &AppHandle, folder: &Path) -> Result<()> {
+    let failed = |error: std::fmt::Arguments<'_>| {
+        eprintln!("{error}");
+        ArielError::local("SYSTEM_ERROR", "요청을 처리하지 못했습니다")
+    };
+    std::fs::create_dir_all(folder).map_err(|error| failed(format_args!("{error}")))?;
+    #[cfg(feature = "smoke")]
+    {
+        let _ = app;
+        crate::smoke::record_opened_folder(folder.to_path_buf());
+        return Ok(());
+    }
+    #[cfg(not(feature = "smoke"))]
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| failed(format_args!("{error}")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotificationAction {
+    Receive(String),
+    OpenFolder(PathBuf),
+}
+
+const MAX_ANNOUNCED_ACTIONS: usize = 100;
+
+/// What clicking each shown notification banner should do.
 #[derive(Default)]
 pub struct Announced {
     last: AtomicI32,
-    transfers: Mutex<HashMap<i32, String>>,
+    actions: Mutex<HashMap<i32, NotificationAction>>,
 }
 
 impl Announced {
-    fn add(&self, transfer: &str) -> i32 {
+    fn insert(&self, action: NotificationAction) -> i32 {
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        self.transfers.lock().unwrap().insert(id, transfer.to_owned());
+        let mut actions = self.actions.lock().unwrap();
+        if actions.len() >= MAX_ANNOUNCED_ACTIONS {
+            if let Some(&oldest) = actions.keys().min() {
+                actions.remove(&oldest);
+            }
+        }
+        actions.insert(id, action);
         id
     }
 
-    pub fn take(&self, id: i32) -> Option<String> {
-        self.transfers.lock().unwrap().remove(&id)
+    pub fn add_transfer(&self, transfer: &str) -> i32 {
+        self.insert(NotificationAction::Receive(transfer.to_owned()))
+    }
+
+    pub fn add_folder(&self, folder: PathBuf) -> i32 {
+        self.insert(NotificationAction::OpenFolder(folder))
+    }
+
+    pub fn take(&self, id: i32) -> Option<NotificationAction> {
+        self.actions.lock().unwrap().remove(&id)
+    }
+}
+
+pub fn handle_notification_action(app: &AppHandle, id: Option<i32>) {
+    match id.and_then(|id| app.state::<Announced>().take(id)) {
+        Some(NotificationAction::Receive(transfer_id)) => window::open(app, Some(transfer_id)),
+        Some(NotificationAction::OpenFolder(folder)) => {
+            if let Err(error) = open_folder(app, &folder) {
+                eprintln!("could not open save folder from notification: {}", error.message);
+            }
+        }
+        None => window::open(app, None),
     }
 }
 
@@ -76,15 +136,15 @@ impl EngineHost for Host {
     }
 
     fn incoming(&self, transfer: &Transfer) {
-        let id = self.0.state::<Announced>().add(&transfer.id);
+        let id = self.0.state::<Announced>().add_transfer(&transfer.id);
         let size = format_bytes(transfer.total_size);
         let body = format!("{}에서 {}개 파일 ({size})", sender(transfer), transfer.file_count);
         self.notify(id, "직접 전송 도착", &body);
     }
 
-    fn received(&self, transfer: &Transfer) {
+    fn received(&self, transfer: &Transfer, folder: &Path) {
         let body = format!("{}에서 보낸 파일 {}개를 저장했어요.", sender(transfer), transfer.file_count);
-        self.notify(0, "직접 전송 수신 완료", &body);
+        notify_saved_folder(&self.0, folder.to_path_buf(), "직접 전송 수신 완료", &body);
     }
 
     fn receive_failed(&self, reason: &str) {

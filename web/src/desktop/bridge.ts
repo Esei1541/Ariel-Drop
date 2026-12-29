@@ -55,6 +55,7 @@ export interface DesktopOsMenu {
 export interface DesktopQuickSend {
   enabled: boolean;
   shortcut: string;
+  saveShortcut: string;
   targetDeviceId: string | null;
   targetDeviceName: string | null;
 }
@@ -347,6 +348,7 @@ export const desktop = {
   setLaunchAtStartup: (enabled: boolean) => invoke<void>('set_launch_at_startup', { enabled }),
   setOsMenu: (enabled: boolean) => invoke<void>('set_os_menu', { enabled }),
   setQuickSend: (input: DesktopQuickSend) => invoke<void>('set_quick_send', { ...input }),
+  suspendQuickSend: (suspended: boolean) => invoke<void>('suspend_quick_send', { suspended }),
   takeExternalIntake: async (): Promise<ExternalIntakeBatch[]> => {
     const batches = await invoke<{ mode: ExternalIntakeMode; files: PickedFile[] }[]>(
       'take_external_intake',

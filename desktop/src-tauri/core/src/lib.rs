@@ -16,12 +16,12 @@ mod store;
 mod update;
 
 pub use client::UploadFile;
-pub use engine::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, ImageData};
+pub use engine::{DownloadItem, DownloadTarget, Engine, EngineConfig, EngineHost, ImageData, SavedSnsMedia};
 pub use error::{ArielError, Result};
 pub use media::{is_document_type, is_media_type, local_media, MediaInfo, MediaResponse, MEDIA_CHUNK_BYTES};
 pub use media_proxy::{start as start_media_proxy, LocalFiles};
 pub use names::sanitize as sanitize_name;
 pub use receive::Transfer;
 pub use sns::{error_message as sns_error_message, find_link as find_sns_link, SnsLink, SnsProvider};
-pub use store::{QuickSendSettings, DEFAULT_QUICK_SEND_SHORTCUT};
+pub use store::{QuickSendSettings, DEFAULT_QUICK_SAVE_SHORTCUT, DEFAULT_QUICK_SEND_SHORTCUT};
 pub use update::DesktopRelease;

@@ -1,6 +1,6 @@
 import { snsError } from './errors.js';
 
-export const SNS_PROVIDERS = ['x', 'pixiv', 'bluesky', 'reddit', 'youtube', 'tiktok'] as const;
+export const SNS_PROVIDERS = ['x', 'pixiv', 'bluesky', 'reddit', 'tiktok'] as const;
 export type SnsProvider = (typeof SNS_PROVIDERS)[number];
 
 export interface SnsPostUrl {
@@ -17,8 +17,6 @@ export interface SnsPostUrl {
 
 type Matcher = (url: URL) => Omit<SnsPostUrl, 'provider' | 'account' | 'isShortLink'> &
   Partial<Pick<SnsPostUrl, 'account' | 'isShortLink'>> | null;
-
-const YOUTUBE_ID = /^[\w-]{11}$/;
 
 const matchX: Matcher = (url) => {
   const match = /^\/(?:i\/web|i|\w{1,20})\/status(?:es)?\/(\d{1,20})(?:\/|$)/.exec(url.pathname);
@@ -79,24 +77,6 @@ const matchRedditVideo: Matcher = (url) => {
   };
 };
 
-const youtubeVideo = (id: string | null | undefined, isShort = false) =>
-  id && YOUTUBE_ID.test(id)
-    ? {
-        postId: id,
-        sourceUrl: isShort
-          ? `https://www.youtube.com/shorts/${id}`
-          : `https://www.youtube.com/watch?v=${id}`,
-      }
-    : null;
-
-const matchYoutube: Matcher = (url) => {
-  if (url.pathname === '/watch') return youtubeVideo(url.searchParams.get('v'));
-  const match = /^\/(shorts|live|embed|v)\/([^/]+)\/?$/.exec(url.pathname);
-  return match && youtubeVideo(match[2], match[1] === 'shorts');
-};
-
-const matchYoutubeShort: Matcher = (url) => youtubeVideo(/^\/([^/]+)\/?$/.exec(url.pathname)?.[1]);
-
 const matchTiktok: Matcher = (url) => {
   const post = /^\/@([\w.-]*)\/(video|photo)\/(\d{1,20})\/?$/.exec(url.pathname);
   if (post) {
@@ -135,8 +115,6 @@ const HOSTS: ReadonlyArray<[SnsProvider, Matcher, readonly string[]]> = [
   ],
   ['reddit', matchRedditShort, ['redd.it', 'www.redd.it']],
   ['reddit', matchRedditVideo, ['v.redd.it']],
-  ['youtube', matchYoutube, ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']],
-  ['youtube', matchYoutubeShort, ['youtu.be', 'www.youtu.be']],
   ['tiktok', matchTiktok, ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com']],
   ['tiktok', matchTiktokShort, ['vt.tiktok.com', 'vm.tiktok.com']],
 ];

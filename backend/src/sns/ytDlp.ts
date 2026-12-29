@@ -10,7 +10,7 @@ import { startGuardProxy } from './guardProxy.js';
 import type { SnsProvider } from './urlParser.js';
 
 const SIZE_CHECK_INTERVAL_MS = 250;
-/** First version that can be told which JavaScript runtime to use, which YouTube needs. */
+/** First version that can be told which JavaScript runtime to use. */
 const JS_RUNTIME_VERSION = '2025.11.12';
 
 /** Hosts that yt-dlp may talk to. A new CDN of a service shows up in the log as refused. */
@@ -19,13 +19,6 @@ const PROVIDER_HOSTS: Record<SnsProvider, readonly string[]> = {
   pixiv: ['.pixiv.net', '.pximg.net'],
   bluesky: ['.bsky.app', '.bsky.social', '.bsky.network', 'plc.directory'],
   reddit: ['.reddit.com', '.redd.it', '.redditmedia.com', '.redditstatic.com'],
-  youtube: [
-    '.youtube.com',
-    '.youtube-nocookie.com',
-    '.googlevideo.com',
-    '.ytimg.com',
-    'youtubei.googleapis.com',
-  ],
   tiktok: [
     '.tiktok.com',
     '.tiktokv.com',

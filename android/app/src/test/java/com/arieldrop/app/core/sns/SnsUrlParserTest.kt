@@ -17,8 +17,6 @@ class SnsUrlParserTest {
             "https://www.reddit.com/r/pics/comments/abc123/a_title/" to SnsService.REDDIT,
             "https://redd.it/abc123" to SnsService.REDDIT,
             "https://v.redd.it/abc123" to SnsService.REDDIT,
-            "https://youtu.be/dQw4w9WgXcQ?si=x" to SnsService.YOUTUBE,
-            "https://youtube.com/shorts/dQw4w9WgXcQ" to SnsService.YOUTUBE,
             "https://www.tiktok.com/@sample/video/123456" to SnsService.TIKTOK,
             "https://vt.tiktok.com/ZSabc123/" to SnsService.TIKTOK,
             "https://vm.tiktok.com/ZSabc123/" to SnsService.TIKTOK,
@@ -34,7 +32,6 @@ class SnsUrlParserTest {
             "https://x.com.example.com/sample/status/123",
             "https://user@x.com/sample/status/123",
             "https://x.com:8443/sample/status/123",
-            "https://www.youtube.com/@channel",
             "ftp://x.com/sample/status/123",
         ).forEach { assertNull(it, SnsUrlParser.parse(it)) }
     }
@@ -44,7 +41,7 @@ class SnsUrlParserTest {
         assertEquals(
             "https://x.com/sample/status/123?s=46",
             SnsUrlParser.extractFirstSupportedUrl(
-                "겨울 그림 https://example.com/a 이에요.\nhttps://x.com/sample/status/123?s=46입니다 https://youtu.be/dQw4w9WgXcQ",
+                "겨울 그림 https://example.com/a 이에요.\nhttps://x.com/sample/status/123?s=46입니다 https://www.tiktok.com/@sample/video/123456",
             ),
         )
         assertEquals(

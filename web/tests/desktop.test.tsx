@@ -1258,6 +1258,7 @@ describe('desktop app transfer list', () => {
       quickSend: {
         enabled: false,
         shortcut: 'CommandOrControl+Shift+Alt+D',
+        saveShortcut: 'CommandOrControl+Shift+Alt+S',
         targetDeviceId: null,
         targetDeviceName: null,
       },
@@ -1291,11 +1292,19 @@ describe('desktop app transfer list', () => {
       app.emit('state', currentState);
     };
     app.commands.set_quick_send = (args) => {
+      if (String(args.shortcut) === String(args.saveShortcut)) {
+        throw {
+          status: 0,
+          code: 'DUPLICATE_SHORTCUT',
+          message: '다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요',
+        };
+      }
       currentState = {
         ...currentState,
         quickSend: {
           enabled: Boolean(args.enabled),
           shortcut: String(args.shortcut),
+          saveShortcut: String(args.saveShortcut ?? currentState.quickSend?.saveShortcut ?? ''),
           targetDeviceId: (args.targetDeviceId as string | null) ?? null,
           targetDeviceName: (args.targetDeviceName as string | null) ?? null,
         },
@@ -1337,12 +1346,42 @@ describe('desktop app transfer list', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('Ctrl + Shift + K');
+      expect(screen.getByTestId('desk-quick-save-shortcut')).toHaveTextContent(
+        'Ctrl + Shift + Alt + S',
+      );
       expect(
-        screen.getByRole('switch', { name: '전역 단축키로 클립보드 즉시 전송' }),
+        screen.getByRole('switch', { name: '클립보드 전역 단축키' }),
       ).not.toBeDisabled();
     });
 
-    await click(screen.getByRole('switch', { name: '전역 단축키로 클립보드 즉시 전송' }));
+    // Recording the same shortcut for save surfaces the duplicate shortcut error banner.
+    await click(screen.getByTestId('desk-quick-save-record'));
+    fireEvent.keyDown(window, {
+      code: 'KeyK',
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요'),
+      ).toBeInTheDocument(),
+    );
+
+    // Recording a distinct shortcut updates the save shortcut cleanly.
+    await click(screen.getByTestId('desk-quick-save-record'));
+    fireEvent.keyDown(window, {
+      code: 'KeyS',
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('desk-quick-save-shortcut')).toHaveTextContent('Ctrl + Shift + S');
+      expect(
+        screen.queryByText('다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요'),
+      ).not.toBeInTheDocument();
+    });
+
+    await click(screen.getByRole('switch', { name: '클립보드 전역 단축키' }));
     await waitFor(() =>
       expect(
         app.calls.some(([cmd, args]) => cmd === 'set_quick_send' && args.enabled === true),
@@ -1393,6 +1432,7 @@ describe('desktop app transfer list', () => {
       quickSend: {
         enabled: false,
         shortcut: 'CommandOrControl+Shift+Alt+D',
+        saveShortcut: 'CommandOrControl+Shift+Alt+S',
         targetDeviceId: 'dev-phone',
         targetDeviceName: '내 갤럭시',
       },
@@ -1417,11 +1457,19 @@ describe('desktop app transfer list', () => {
     };
     app.commands.get_state = () => currentState;
     app.commands.set_quick_send = (args) => {
+      if (String(args.shortcut) === String(args.saveShortcut)) {
+        throw {
+          status: 0,
+          code: 'DUPLICATE_SHORTCUT',
+          message: '다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요',
+        };
+      }
       currentState = {
         ...currentState,
         quickSend: {
           enabled: Boolean(args.enabled),
           shortcut: String(args.shortcut),
+          saveShortcut: String(args.saveShortcut ?? currentState.quickSend?.saveShortcut ?? ''),
           targetDeviceId: (args.targetDeviceId as string | null) ?? null,
           targetDeviceName: (args.targetDeviceName as string | null) ?? null,
         },
@@ -1515,6 +1563,12 @@ describe('desktop app transfer list', () => {
     const quickSendCalls = app.calls.filter(([cmd]) => cmd === 'set_quick_send');
     expect(quickSendCalls).toHaveLength(1);
     expect(quickSendCalls[0]?.[1]).toMatchObject({ shortcut: 'CommandOrControl+Shift+K' });
+    const suspendCalls = app.calls
+      .filter(([cmd]) => cmd === 'suspend_quick_send')
+      .map(([, args]) => args.suspended);
+    expect(suspendCalls.length).toBeGreaterThanOrEqual(2);
+    expect(suspendCalls[0]).toBe(true);
+    expect(suspendCalls.at(-1)).toBe(false);
   });
 
   it('shows SYSTEM kicker, opens the direct receive save folder, and uses arrowLeftRight icon on transfer list', async () => {

@@ -11,6 +11,7 @@ import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopQuickSend, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
 import {
+  DEFAULT_QUICK_SAVE_SHORTCUT,
   DEFAULT_QUICK_SEND_SHORTCUT,
   eventToAccelerator,
   formatShortcutLabel,
@@ -140,19 +141,21 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
 }
 
 function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBackHome'>) {
-  const quickSend: DesktopQuickSend = state.quickSend ?? {
-    enabled: false,
-    shortcut: DEFAULT_QUICK_SEND_SHORTCUT,
-    targetDeviceId: null,
-    targetDeviceName: null,
+  const quickSend: DesktopQuickSend = {
+    enabled: state.quickSend?.enabled ?? false,
+    shortcut: state.quickSend?.shortcut ?? DEFAULT_QUICK_SEND_SHORTCUT,
+    saveShortcut: state.quickSend?.saveShortcut ?? DEFAULT_QUICK_SAVE_SHORTCUT,
+    targetDeviceId: state.quickSend?.targetDeviceId ?? null,
+    targetDeviceName: state.quickSend?.targetDeviceName ?? null,
   };
   const platform = state.osMenu?.platform ?? 'other';
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [recording, setRecording] = useState<'send' | 'save' | null>(null);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const recordBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sendRecordBtnRef = useRef<HTMLButtonElement | null>(null);
+  const saveRecordBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const loadTargets = useCallback(async () => {
     setLoadingTargets(true);
@@ -186,9 +189,7 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
   const handleToggle = (enabled: boolean) => {
     void applyQuickSend(
       { ...quickSend, enabled },
-      enabled
-        ? '전역 단축키로 클립보드 바로 전송을 켜 뒀어요.'
-        : '전역 단축키 바로 전송을 꺼 뒀어요.',
+      enabled ? '클립보드 전역 단축키를 켜 뒀어요.' : '클립보드 전역 단축키를 꺼 뒀어요.',
     );
   };
 
@@ -206,13 +207,23 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
     );
   };
 
-  const recordContextRef = useRef({ quickSend, platform, applyQuickSend });
-  recordContextRef.current = { quickSend, platform, applyQuickSend };
+  const recordContextRef = useRef({ quickSend, platform, applyQuickSend, recording });
+  recordContextRef.current = { quickSend, platform, applyQuickSend, recording };
+
+  const isRecording = recording !== null;
+
+  useEffect(() => {
+    if (!isRecording) return;
+    void desktop.suspendQuickSend(true).catch(() => {});
+    return () => {
+      void desktop.suspendQuickSend(false).catch(() => {});
+    };
+  }, [isRecording]);
 
   useEffect(() => {
     if (!recording || saving) return;
     let handled = false;
-    const cancel = () => setRecording(false);
+    const cancel = () => setRecording(null);
     const handleKeyDown = (event: KeyboardEvent) => {
       if (handled) return;
       event.preventDefault();
@@ -220,28 +231,38 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
       if (event.repeat) return;
       if (event.code === 'Escape' || event.key === 'Escape') {
         handled = true;
-        setRecording(false);
+        setRecording(null);
         return;
       }
       const {
         quickSend: current,
         platform: currentPlatform,
         applyQuickSend: save,
+        recording: target,
       } = recordContextRef.current;
+      if (!target) return;
       const accel = eventToAccelerator(event, currentPlatform);
       if (!accel) return;
       handled = true;
-      setRecording(false);
-      void save(
-        { ...current, shortcut: accel },
-        `단축키를 ${formatShortcutLabel(accel, currentPlatform)}로 바꿨어요.`,
-      );
+      setRecording(null);
+      const next =
+        target === 'send' ? { ...current, shortcut: accel } : { ...current, saveShortcut: accel };
+      const label = formatShortcutLabel(accel, currentPlatform);
+      const announce =
+        target === 'send'
+          ? `다른 기기에 전송 단축키를 ${label}로 바꿨어요.`
+          : `지금 기기에 저장 단축키를 ${label}로 바꿨어요.`;
+      void save(next, announce);
     };
     const handleOutsidePointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && recordBtnRef.current?.contains(event.target)) {
+      if (
+        event.target instanceof Node &&
+        (sendRecordBtnRef.current?.contains(event.target) ||
+          saveRecordBtnRef.current?.contains(event.target))
+      ) {
         return;
       }
-      setRecording(false);
+      setRecording(null);
     };
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('blur', cancel);
@@ -263,11 +284,13 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
       <div className="section-kicker">QUICK SEND</div>
       <div className="desk-row">
         <div>
-          <div className="desk-title">전역 단축키로 클립보드 즉시 전송</div>
-          <div className="desk-sub">복사한 파일, 캡처 이미지, 지원하는 SNS 링크를 즉시 전송</div>
+          <div className="desk-title">클립보드 전역 단축키</div>
+          <div className="desk-sub">
+            복사한 파일, 캡처 이미지, SNS 링크를 전송하거나 SNS 미디어를 바로 저장
+          </div>
         </div>
         <Toggle
-          label="전역 단축키로 클립보드 즉시 전송"
+          label="클립보드 전역 단축키"
           checked={quickSend.enabled}
           disabled={saving}
           onChange={handleToggle}
@@ -309,25 +332,49 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
       <div className="desk-divider" />
       <div className="desk-row">
         <div className="desk-grow">
-          <div className="desk-sub flush">단축키</div>
+          <div className="desk-sub flush">다른 기기에 전송</div>
           <div className="desk-shortcut-value" data-testid="desk-quick-send-shortcut">
-            {recording
+            {recording === 'send'
               ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
               : formatShortcutLabel(quickSend.shortcut, platform)}
           </div>
         </div>
         <button
-          ref={recordBtnRef}
+          ref={sendRecordBtnRef}
           type="button"
-          className={`ariel-btn small ${recording ? 'royal' : 'pearl'}`}
+          className={`ariel-btn small ${recording === 'send' ? 'royal' : 'pearl'}`}
           data-testid="desk-quick-send-record"
           disabled={saving}
           onClick={() => {
             setLocalError(null);
-            setRecording((prev) => !prev);
+            setRecording((prev) => (prev === 'send' ? null : 'send'));
           }}
         >
-          {recording ? '입력 대기' : '변경'}
+          {recording === 'send' ? '입력 대기' : '변경'}
+        </button>
+      </div>
+      <div className="desk-divider" />
+      <div className="desk-row">
+        <div className="desk-grow">
+          <div className="desk-sub flush">지금 기기에 저장</div>
+          <div className="desk-shortcut-value" data-testid="desk-quick-save-shortcut">
+            {recording === 'save'
+              ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
+              : formatShortcutLabel(quickSend.saveShortcut, platform)}
+          </div>
+        </div>
+        <button
+          ref={saveRecordBtnRef}
+          type="button"
+          className={`ariel-btn small ${recording === 'save' ? 'royal' : 'pearl'}`}
+          data-testid="desk-quick-save-record"
+          disabled={saving}
+          onClick={() => {
+            setLocalError(null);
+            setRecording((prev) => (prev === 'save' ? null : 'save'));
+          }}
+        >
+          {recording === 'save' ? '입력 대기' : '변경'}
         </button>
       </div>
       {error !== null && (

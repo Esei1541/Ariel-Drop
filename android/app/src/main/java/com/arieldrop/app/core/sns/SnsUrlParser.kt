@@ -8,7 +8,6 @@ enum class SnsService(val id: String, val label: String) {
     PIXIV("pixiv", "Pixiv"),
     BLUESKY("bluesky", "Bluesky"),
     REDDIT("reddit", "Reddit"),
-    YOUTUBE("youtube", "YouTube"),
     TIKTOK("tiktok", "TikTok"),
     ;
 
@@ -51,8 +50,6 @@ object SnsUrlParser {
     private val REDDIT_SHARE_PATH = Regex("""^/(?:r|u|user)/[\w-]+/s/\w{1,32}/?$""")
     private val REDDIT_SHORT_PATH = Regex("""^/[a-z0-9]{1,12}/?$""", RegexOption.IGNORE_CASE)
     private val REDDIT_VIDEO_PATH = Regex("""^/[a-z0-9]{1,32}/?$""", RegexOption.IGNORE_CASE)
-    private val YOUTUBE_ID = Regex("""^[\w-]{11}$""")
-    private val YOUTUBE_PATH = Regex("""^/(?:shorts|live|embed|v)/[\w-]{11}/?$""")
     private val TIKTOK_PATH = Regex("""^/@[\w.-]*/(?:video|photo)/\d{1,20}/?$""")
     private val TIKTOK_SHARE_PATH = Regex("""^/t/\w{1,32}/?$""")
     private val TIKTOK_SHORT_PATH = Regex("""^/\w{1,32}/?$""")
@@ -77,13 +74,6 @@ object SnsUrlParser {
             }
             host == "redd.it" || host == "www.redd.it" -> SnsService.REDDIT.takeIf { REDDIT_SHORT_PATH.matches(path) }
             host == "v.redd.it" -> SnsService.REDDIT.takeIf { REDDIT_VIDEO_PATH.matches(path) }
-            host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" ->
-                SnsService.YOUTUBE.takeIf {
-                    YOUTUBE_PATH.matches(path) ||
-                        (path == "/watch" && url.queryParameter("v")?.let(YOUTUBE_ID::matches) == true)
-                }
-            host == "youtu.be" || host == "www.youtu.be" ->
-                SnsService.YOUTUBE.takeIf { YOUTUBE_ID.matches(path.removePrefix("/").removeSuffix("/")) }
             host == "tiktok.com" || host == "www.tiktok.com" || host == "m.tiktok.com" ->
                 SnsService.TIKTOK.takeIf { TIKTOK_PATH.matches(path) || TIKTOK_SHARE_PATH.matches(path) }
             host == "vt.tiktok.com" || host == "vm.tiktok.com" ->

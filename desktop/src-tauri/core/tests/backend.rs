@@ -252,7 +252,7 @@ impl EngineHost for Host {
     fn incoming(&self, transfer: &Transfer) {
         self.log.lock().unwrap().incoming.push(transfer.sender_name.clone());
     }
-    fn received(&self, transfer: &Transfer) {
+    fn received(&self, transfer: &Transfer, _folder: &std::path::Path) {
         self.log.lock().unwrap().received.push(transfer.file_count);
     }
     fn receive_failed(&self, reason: &str) {
@@ -1518,6 +1518,37 @@ async fn takes_the_media_of_posts_along_and_leaves_none_behind() {
     let refused = app.engine.send_sns_link("job", "nobody", &post("two")).await.unwrap_err();
     assert_eq!(refused.code, "TARGET_DEVICE_NOT_FOUND");
     assert_eq!(deletions(), before + 1);
+
+    // Direct save puts all media into the direct-transfer save folder and cleans up the staging job.
+    let save_dir = backend.dir.path().join("sns-direct-save");
+    std::fs::create_dir(&save_dir).unwrap();
+    app.engine.set_save_folder(save_dir.clone());
+    let before_save = deletions();
+    let saved_media = app.engine.save_sns_link("save-job", &post("two")).await.unwrap();
+    assert_eq!(saved_media.folder, save_dir);
+    assert_eq!(saved_media.count, 2);
+    assert_eq!(deletions(), before_save + 1);
+    let mut saved_names: Vec<_> = std::fs::read_dir(&save_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    saved_names.sort();
+    assert_eq!(
+        saved_names,
+        ["bluesky_artist_example_two_01.png", "bluesky_artist_example_two_02.png"]
+    );
+
+    // When a file download fails mid-way, no partial file stays on disk and the staging job is deleted.
+    let fail_dir = backend.dir.path().join("sns-direct-save-fail");
+    std::fs::create_dir(&fail_dir).unwrap();
+    app.engine.set_save_folder(fail_dir.clone());
+    let before_fail = deletions();
+    backend.fail("GET /api/v1/sns/jobs/", Fault::Stall);
+    let failed_save = app.engine.save_sns_link("save-fail", &post("two")).await.unwrap_err();
+    assert!(failed_save.is_network());
+    assert_eq!(deletions(), before_fail + 1);
+    let leftovers: Vec<_> = std::fs::read_dir(&fail_dir).unwrap().collect();
+    assert!(leftovers.is_empty(), "partial files remained after failed save");
 
     // A post that needs a login says nothing about this device.
     let denied = app.engine.extract_sns("job", "https://www.pixiv.net/artworks/1").await.unwrap_err();

@@ -21,7 +21,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 use crate::{
     clipboard::{self, ClipboardContent},
-    intake, os_menu, shortcut, sns_login, system, window,
+    host, intake, os_menu, shortcut, sns_login, system, window,
 };
 
 /// Left behind by an update so that the new version opens its window.
@@ -423,14 +423,21 @@ async fn set_quick_send(
     engine: App<'_>,
     enabled: bool,
     shortcut: String,
+    save_shortcut: Option<String>,
     target_device_id: Option<String>,
     target_device_name: Option<String>,
 ) -> Result<()> {
+    let save_shortcut = save_shortcut.unwrap_or_else(|| engine.quick_send().save_shortcut);
     shortcut::update(
         &app,
         &engine,
-        QuickSendSettings { enabled, shortcut, target_device_id, target_device_name },
+        QuickSendSettings { enabled, shortcut, save_shortcut, target_device_id, target_device_name },
     )
+}
+
+#[tauri::command]
+async fn suspend_quick_send(app: AppHandle, suspended: bool) {
+    shortcut::set_suspended(&app, suspended);
 }
 
 #[tauri::command]
@@ -452,16 +459,7 @@ async fn pick_save_folder(app: AppHandle, engine: App<'_>) -> Result<bool> {
 
 #[tauri::command]
 fn open_save_folder(app: AppHandle, engine: App<'_>) -> Result<()> {
-    let folder = engine.save_folder_path();
-    std::fs::create_dir_all(&folder).map_err(failed)?;
-    #[cfg(feature = "smoke")]
-    {
-        let _ = &app;
-        crate::smoke::record_opened_folder(folder);
-        return Ok(());
-    }
-    #[cfg(not(feature = "smoke"))]
-    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(failed)
+    host::open_folder(&app, &engine.save_folder_path())
 }
 
 #[tauri::command]
@@ -552,6 +550,7 @@ fn commands() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         set_launch_at_startup,
         set_os_menu,
         set_quick_send,
+        suspend_quick_send,
         take_external_intake,
         pick_save_folder,
         open_save_folder,
@@ -578,6 +577,10 @@ fn commands() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_intake,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_quick_send,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_quick_save,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_click_notification,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_notifications,
         #[cfg(feature = "smoke")]

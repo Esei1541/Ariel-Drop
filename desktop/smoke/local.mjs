@@ -1173,10 +1173,23 @@ await step('receive external context-menu intake and run global shortcut clipboa
     inPage(`return Boolean(document.querySelector('[data-testid="direct-target-${peerId}"]'))`),
   );
 
+  // Duplicate shortcuts must be refused before changing registration.
+  await assert.rejects(
+    command('set_quick_send', {
+      enabled: false,
+      shortcut: 'CommandOrControl+Shift+Alt+D',
+      saveShortcut: 'CommandOrControl+Shift+Alt+D',
+      targetDeviceId: peerId,
+      targetDeviceName: '테스트 폰',
+    }),
+    /다르게 설정해 주세요/,
+  );
+
   // Configure quick-send target in Settings (disabled OS hotkey registration under headless Xvfb is safe).
   await command('set_quick_send', {
     enabled: false,
     shortcut: 'CommandOrControl+Shift+Alt+D',
+    saveShortcut: 'CommandOrControl+Shift+Alt+S',
     targetDeviceId: peerId,
     targetDeviceName: '테스트 폰',
   });
@@ -1236,6 +1249,55 @@ await step('receive external context-menu intake and run global shortcut clipboa
 
   const leftovers = fs.existsSync(PASTED) ? fs.readdirSync(PASTED) : [];
   assert.deepEqual(leftovers, [], `temporary quick-send PNG was not cleaned up: ${JSON.stringify(leftovers)}`);
+
+  // 6) Direct save shortcut extracts copied SNS media into the save folder and clicking its completion notice opens that folder.
+  const saveDir = path.join(HOME, 'Downloads/ArielDrop');
+  await command('smoke_opened_folders');
+  await command('smoke_clipboard', { text: POST });
+  await command('smoke_quick_save');
+  const saveNotices = await command('smoke_notifications');
+  assert.deepEqual(
+    saveNotices.map((n) => n.body),
+    ['Bluesky 미디어를 불러와 저장하는 중...', 'Bluesky 미디어 2개를 저장했어요.'],
+  );
+  const saveDoneNotice = saveNotices.at(-1);
+  assert.equal(saveDoneNotice.title, 'SNS 미디어 저장 완료');
+  assert.ok(saveDoneNotice.id > 0, `expected actionable notification id: ${JSON.stringify(saveDoneNotice)}`);
+  assert.ok(fs.existsSync(path.join(saveDir, 'bluesky_artist_example_two_01.png')));
+  assert.ok(fs.existsSync(path.join(saveDir, 'bluesky_artist_example_two_02.png')));
+  await command('smoke_click_notification', { id: saveDoneNotice.id });
+  assert.deepEqual(await command('smoke_opened_folders'), [saveDir]);
+
+  // 7) Direct save refuses non-SNS text and empty clipboard without writing files.
+  for (const [clipArgs, reason] of [
+    [{ text: '그냥 글' }, 'SNS 게시물 링크가 없어 저장하지 않았어요'],
+    [{ paths: [] }, '저장할 SNS 게시물 링크가 클립보드에 없어요'],
+  ]) {
+    await command('smoke_clipboard', clipArgs);
+    await command('smoke_quick_save');
+    const notices = await command('smoke_notifications');
+    assert.ok(notices.at(-1).body.includes(reason), `unexpected save notices: ${JSON.stringify(notices)}`);
+  }
+
+  // 8) Auto-received direct transfer completion notice also opens the save folder on banner click.
+  await command('set_auto_receive', { enabled: true });
+  await command('smoke_notifications');
+  await command('smoke_opened_folders');
+  const selfDevice = (await api('/api/v1/admin/devices')).items.find((d) => d.id !== peerId);
+  assert.ok(selfDevice, 'could not locate desktop self device');
+  const autoForm = new FormData();
+  autoForm.append('targetDeviceId', selfDevice.id);
+  autoForm.append('files', new Blob(['auto-received']), '자동수신.txt');
+  await api('/api/v1/direct-transfers', { method: 'POST', body: autoForm });
+  const receivedNotice = await until('auto-receive completion notification', async () => {
+    const notices = await command('smoke_notifications');
+    return notices.find((n) => n.title === '직접 전송 수신 완료');
+  });
+  assert.ok(receivedNotice.id > 0, `expected actionable auto-receive notice: ${JSON.stringify(receivedNotice)}`);
+  assert.equal(fs.readFileSync(path.join(saveDir, '자동수신.txt'), 'utf8'), 'auto-received');
+  await command('smoke_click_notification', { id: receivedNotice.id });
+  assert.deepEqual(await command('smoke_opened_folders'), [saveDir]);
+  await command('set_auto_receive', { enabled: false });
 
   await click('[data-testid=direct-pc-back-home-btn]');
   await until('back in lobby', () => inPage(`return Boolean(document.querySelector('[data-testid=pc-lobby-panel]'))`));
