@@ -173,13 +173,30 @@ describe('picking a storage', () => {
     expect(seen()).toEqual([]);
   });
 
-  it('uploads to the storage beside the title', async () => {
+  it('uploads to the storage beside the title, opens download on it, and pops back to the lobby', async () => {
+    const uploaded = makeBundle('new', { title: '방금 올린 묶음' });
     const upload = vi
       .spyOn(apiClient, 'uploadBundleWithProgress')
-      .mockResolvedValue({ bundle: makeBundle('new'), evictedBundleIds: [], storage: WORK });
+      .mockImplementation(async () => {
+        vi.mocked(apiClient.fetchBundles).mockImplementation(async (options = {}) => ({
+          items:
+            options.storageId === 'work'
+              ? [uploaded, makeBundle('in-work')]
+              : [makeBundle(`in-${options.storageId}`)],
+          total: options.storageId === 'work' ? 2 : 1,
+          limit: 50,
+          offset: 0,
+        }));
+        return { bundle: uploaded, evictedBundleIds: [], storage: WORK };
+      });
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    const pushSpy = vi.spyOn(window.history, 'pushState');
     render(<App />);
     await waitFor(() => expect(card()).toHaveTextContent('기본'));
     fireEvent.click(screen.getByTestId('pc-nav-upload'));
+    expect(window.location.pathname).toBe('/upload');
+    const pushesBeforeUpload = pushSpy.mock.calls.length;
+
     fireEvent.click(screen.getByTestId('storage-title-btn'));
     pick('work');
     fireEvent.change(screen.getByTestId('upload-file-input'), {
@@ -188,8 +205,33 @@ describe('picking a storage', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('upload-submit-btn'));
     });
+
     expect(upload.mock.calls[0]![0].storageId).toBe('work');
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('upload-panel')).toBeNull();
+    expect(window.location.pathname).toBe('/download');
+    expect(pushSpy.mock.calls.length).toBe(pushesBeforeUpload);
+    expect(replaceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ view: 'download' }),
+      '',
+      '/download',
+    );
+    expect(screen.getByTestId('storage-title')).toHaveTextContent(/^업무$/);
+    expect(card()).toHaveTextContent('업무');
+    expect(cards()).toEqual(['bundle-card-new', 'bundle-card-in-work']);
+    expect(screen.getByTestId('pc-speech-bubble')).toHaveTextContent('1개의 파일을 업로드했어요.');
+    await waitFor(() => expect(seen()).toContain('work'));
     expect(vi.mocked(apiClient.fetchTags).mock.lastCall![0]).toMatchObject({ storageId: 'work' });
+
+    // Browser back pops the replaced entry straight to the lobby and restores the lobby storage.
+    await act(async () => {
+      window.history.back();
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument());
+    expect(window.location.pathname).toBe('/');
+    expect(card()).toHaveTextContent('기본');
+    expect(window.localStorage.getItem('ariel-drop.storage-id')).toBe('default');
   });
 
   it('forgets what it asked about a draft that changed meanwhile, and names bad tags first', async () => {

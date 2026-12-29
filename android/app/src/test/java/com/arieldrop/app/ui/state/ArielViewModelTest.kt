@@ -2949,6 +2949,116 @@ class ArielViewModelTest {
     }
 
     @Test
+    fun uploadFromUploadScreenOpensDownloadOnUploadedStorageAndReturnsToLobby() = vmTest {
+        val vm = storagesVm()
+        assertEquals("s2", vm.state.value.selectedStorageId)
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.PickStorage("s3"))
+        advanceUntilIdle()
+        assertEquals("s3", vm.state.value.storage?.id)
+        val existingInS3 = vm.shownBundles()
+
+        // Another device uploaded into s3 while this device was composing an upload.
+        backend.bundlesByStorage["s3"] = listOf(bundle("from-other-device")) + backend.bundlesByStorage["s3"].orEmpty()
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        backend.uploadStorage = backend.storages[2].copy(usedBytes = 12 * GB, bundleCount = existingInS3.size + 2)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+
+        val afterUpload = vm.state.value
+        assertEquals(ScreenRoute.DOWNLOAD, afterUpload.route)
+        assertEquals("s3", afterUpload.storage?.id)
+        assertEquals("s3", afterUpload.viewStorageId)
+        assertEquals("s2", afterUpload.selectedStorageId)
+        assertEquals(listOf("uploaded", "from-other-device") + existingInS3, vm.shownBundles())
+        assertEquals("업로드를 마쳤어요.", afterUpload.dialogue.text)
+        assertTrue(afterUpload.uploadFiles.isEmpty())
+        assertEquals(0, afterUpload.findStorage("s3")?.unseenCount)
+
+        advanceUntilIdle()
+        assertDialogue(vm, DialogueAction.UPLOAD_SUCCESS)
+        assertEquals(listOf("s3"), backend.seenStorages)
+
+        // Pressing back on the download screen returns straight to the lobby and restores the lobby storage.
+        vm.onIntent(ArielIntent.GoHome)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.LOBBY, vm.state.value.route)
+        assertNull(vm.state.value.viewStorageId)
+        assertEquals("s2", vm.state.value.storage?.id)
+    }
+
+    @Test
+    fun uploadFinishingWithNewlySharedFilesStaysOnUploadScreen() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        val gate = CompletableDeferred<Unit>()
+        backend.uploadGate = gate
+        backend.uploadStorage = backend.storages[1].copy(usedBytes = 15 * GB, bundleCount = 2)
+
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        assertTrue(vm.state.value.isUploading)
+
+        // User shares another file while the first upload is still running.
+        vm.onSharedFilesReceived(listOf(draft(2)))
+        assertEquals(ScreenRoute.UPLOAD, vm.state.value.route)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ScreenRoute.UPLOAD, vm.state.value.route)
+        assertEquals(listOf(draft(2)), vm.state.value.uploadFiles)
+        assertFalse(vm.state.value.isUploading)
+    }
+
+    @Test
+    fun uploadFromFilteredShareFlowClearsDownloadFiltersAndShowsUploadedBundle() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.onIntent(ArielIntent.SearchQueryChanged("없는검색어"))
+        assertTrue(vm.state.value.visibleBundles().isEmpty())
+
+        vm.onSharedFilesReceived(listOf(draft(1)))
+        assertEquals(ScreenRoute.UPLOAD, vm.state.value.route)
+        backend.uploadStorage = backend.storages[1].copy(usedBytes = 15 * GB, bundleCount = 2)
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+
+        val afterUpload = vm.state.value
+        assertEquals(ScreenRoute.DOWNLOAD, afterUpload.route)
+        assertFalse(afterUpload.bookmarkOnly)
+        assertEquals("", afterUpload.searchQuery)
+        assertEquals(BundleSearchCategory.ALL, afterUpload.searchCategory)
+        assertEquals("uploaded", afterUpload.visibleBundles().first().id)
+    }
+
+    @Test
+    fun uploadFinishingAfterLeavingUploadScreenDoesNotForceDownloadRoute() = vmTest {
+        val vm = storagesVm()
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.UPLOAD))
+        vm.onIntent(ArielIntent.FilesPicked(listOf(draft(1))))
+        val gate = CompletableDeferred<Unit>()
+        backend.uploadGate = gate
+        backend.uploadStorage = backend.storages[1].copy(usedBytes = 15 * GB, bundleCount = 2)
+
+        vm.onIntent(ArielIntent.SubmitUpload)
+        runCurrent()
+        assertTrue(vm.state.value.isUploading)
+
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals(ScreenRoute.LOBBY, vm.state.value.route)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ScreenRoute.LOBBY, vm.state.value.route)
+        assertFalse(vm.state.value.isUploading)
+        assertTrue(vm.state.value.uploadFiles.isEmpty())
+        assertEquals("업로드를 마쳤어요.", vm.state.value.dialogue.text)
+    }
+
+    @Test
     fun loadedDownloadListIsReportedAsSeen() = vmTest {
         val vm = storagesVm()
         assertEquals(1, vm.state.value.unseenBundleCount)
@@ -3544,7 +3654,17 @@ class ArielViewModelTest {
             onProgress(TransferProgress("업로드 중간", 512, 1024))
             uploadGate?.await()
             uploadError?.let { throw it }
-            return UploadBundleResponse(bundle("uploaded"), uploadEvicted, uploadStorage.toStats())
+            val uploaded = bundle("uploaded")
+            val targetStorageId = uploadStorage.id
+            val removed = uploadEvicted.toSet() + uploaded.id
+            if (bundlesByStorage.isNotEmpty() || bundlesByStorage.containsKey(targetStorageId)) {
+                val current = bundlesByStorage[targetStorageId].orEmpty()
+                bundlesByStorage[targetStorageId] = listOf(uploaded) + current.filterNot { it.id in removed }
+            } else {
+                bundles = listOf(uploaded) + bundles.filterNot { it.id in removed }
+            }
+            storages = storages.map { if (it.id == targetStorageId) it.withStats(uploadStorage.toStats()) else it }
+            return UploadBundleResponse(uploaded, uploadEvicted, uploadStorage.toStats())
         }
 
         override suspend fun updateBundle(

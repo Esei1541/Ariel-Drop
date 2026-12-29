@@ -2130,9 +2130,15 @@ class ArielViewModel(
                 if (uploadToken != token) return@launch
                 val uploadedUris = files.mapTo(HashSet()) { it.uriString }
                 val stillCurrent = isCurrent(activeUrl, deviceId)
-                val interruptedLoad = stillCurrent && _state.value.isLoadingData
+                val beforeUploadDone = _state.value
+                val hasRemainingUploadFiles = beforeUploadDone.uploadFiles.any { it.uriString !in uploadedUris }
+                val shouldOpenDownload =
+                    stillCurrent && beforeUploadDone.route == ScreenRoute.UPLOAD && !hasRemainingUploadFiles
+                val previousStorageId = beforeUploadDone.storage?.id
+                val interruptedLoad = stillCurrent && beforeUploadDone.isLoadingData
                 // A list requested before this upload finished does not have the bundle.
                 if (stillCurrent) cancelLoad()
+                if (shouldOpenDownload) setRoute(ScreenRoute.DOWNLOAD)
                 _state.update {
                     val cleared = it.copy(
                         uploadFiles = it.uploadFiles.filterNot { draft -> draft.uriString in uploadedUris },
@@ -2147,6 +2153,24 @@ class ArielViewModel(
                     )
                     when {
                         !stillCurrent -> cleared
+                        shouldOpenDownload -> {
+                            val removed = response.evictedBundleIds.toSet() + response.bundle.id
+                            val existing = if (response.storage.id == previousStorageId) {
+                                it.bundles.filterNot { b -> b.id in removed }
+                            } else {
+                                emptyList()
+                            }
+                            cleared.withoutSearchInput().withStorageStats(response.storage).let { next ->
+                                next.copy(
+                                    viewStorageId = response.storage.id.takeIf { id -> id != next.selectedStorageId },
+                                    bundles = listOf(response.bundle) + existing,
+                                    searchCategory = BundleSearchCategory.ALL,
+                                    bookmarkOnly = false,
+                                    errorMessage = null,
+                                    noticeMessage = null,
+                                ).withStoredSelection()
+                            }
+                        }
                         // Another storage was opened while the upload was running.
                         response.storage.id != cleared.storage?.id ->
                             cleared.withStorageStats(response.storage).copy(noticeMessage = null)
@@ -2160,9 +2184,10 @@ class ArielViewModel(
                     }
                 }
                 if (stillCurrent) {
-                    if (interruptedLoad || _state.value.findStorage(response.storage.id) == null) {
+                    if (shouldOpenDownload || interruptedLoad || _state.value.findStorage(response.storage.id) == null) {
                         loadData(allowStorageHighLine = false, quiet = true)
                     }
+                    if (shouldOpenDownload) loadShareAddress()
                     val statusText = if (response.evictedBundleIds.isNotEmpty()) {
                         "업로드를 마쳤어요. 오래된 묶음 ${response.evictedBundleIds.size}개를 정리했어요."
                     } else {

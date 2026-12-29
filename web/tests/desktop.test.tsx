@@ -1458,4 +1458,43 @@ describe('desktop app transfer list', () => {
     expect(screen.getByTestId('direct-failed-view')).toBeInTheDocument();
     expect(called('forget_files')).toEqual([{ ids: ['ext-up-1'] }]);
   });
+
+  it('returns to the lobby on a single history back after uploading from non-lobby external intake', async () => {
+    const uploaded = { ...BUNDLE, id: 'b-ext', title: '외부 업로드 묶음' };
+    let uploadedYet = false;
+    app.commands.request = ({ path }) => {
+      if (path === '/api/v1/storages') return storageList(STORAGE);
+      if (String(path).startsWith('/api/v1/bundles')) {
+        const items = uploadedYet ? [uploaded, BUNDLE] : [BUNDLE];
+        return { items, total: items.length, limit: 50, offset: 0 };
+      }
+      if (String(path).startsWith('/api/v1/tags')) return { tags: [] };
+      return { items: [] };
+    };
+    app.commands.upload_bundle = () => {
+      uploadedYet = true;
+      return { bundle: uploaded, evictedBundleIds: [], storage: { ...STORAGE, bundleCount: 2 } };
+    };
+
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await waitFor(() => expect(screen.getByTestId('download-panel')).toBeInTheDocument());
+
+    await emit('external-files', {
+      mode: 'upload',
+      files: [{ id: 'ext-9', name: 'outside.txt', mimeType: 'text/plain', size: 12 }],
+    });
+    await waitFor(() => expect(screen.getByTestId('upload-panel')).toBeInTheDocument());
+
+    await click(screen.getByTestId('upload-submit-btn'));
+    await waitFor(() => expect(screen.getByTestId('download-panel')).toBeInTheDocument());
+    expect(screen.getByTestId('bundle-card-b-ext')).toBeInTheDocument();
+
+    await act(async () => {
+      window.history.back();
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument());
+    expect(window.location.pathname).toBe('/');
+  });
 });

@@ -190,6 +190,7 @@ export function UploadPanel({
 
     const controller = new AbortController();
     controllerRef.current = controller;
+    const uploadedCount = draft.items.length;
     setErrorMessage(null);
     setProgress({ loaded: 0, total: draft.totalBytes, percent: 0 });
 
@@ -206,7 +207,7 @@ export function UploadPanel({
           setProgress({ ...next, total: next.total > 0 ? next.total : draft.totalBytes });
         },
       });
-      onUploadComplete(result);
+      controllerRef.current = null;
       if (!mountedRef.current) return;
       draft.clear();
       setTitle('');
@@ -215,10 +216,11 @@ export function UploadPanel({
       onTriggerDialogue('uploadSuccess');
       onAnnounceStatus?.(
         result.evictedBundleIds.length > 0
-          ? `${draft.items.length}개의 파일을 업로드했어요. 오래된 묶음 ${result.evictedBundleIds.length}개를 정리했어요.`
-          : `${draft.items.length}개의 파일을 업로드했어요.`,
+          ? `${uploadedCount}개의 파일을 업로드했어요. 오래된 묶음 ${result.evictedBundleIds.length}개를 정리했어요.`
+          : `${uploadedCount}개의 파일을 업로드했어요.`,
         'smile',
       );
+      onUploadComplete(result);
     } catch (err) {
       if (!mountedRef.current) return;
       if (err instanceof ApiClientError && err.code === 'UPLOAD_ABORTED') {

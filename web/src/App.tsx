@@ -184,6 +184,8 @@ export function App() {
   const historyIndexRef = useRef(historyIndex());
   /** Skips the synthetic popstate emitted when UI cancel/save pops the edit history entry. */
   const skipNextPopStateRef = useRef(false);
+  /** Browser back from a download screen entered right after upload always lands on the lobby. */
+  const returnLobbyOnBackRef = useRef(false);
   const [storages, setStorages] = useState<StorageListResponse | null>(null);
   const storagesRef = useRef(storages);
   storagesRef.current = storages;
@@ -744,13 +746,24 @@ export function App() {
         historyIndexRef.current = historyIndex();
         return;
       }
-      const view = viewFromPathname(window.location.pathname);
+      const nextIndex = historyIndex();
+      const goingBack = nextIndex < historyIndexRef.current;
+      let view = viewFromPathname(window.location.pathname);
       if (directSendingRef.current) {
-        const offset = historyIndexRef.current - historyIndex();
+        const offset = historyIndexRef.current - nextIndex;
         if (offset !== 0) window.history.go(offset);
         return;
       }
-      historyIndexRef.current = historyIndex();
+      historyIndexRef.current = nextIndex;
+      if (
+        activeViewRef.current === 'download' &&
+        returnLobbyOnBackRef.current &&
+        goingBack &&
+        view !== 'lobby'
+      ) {
+        view = 'lobby';
+        window.history.replaceState({ view: 'lobby', index: nextIndex }, '', '/');
+      }
       const leavingDirectToDownload =
         activeViewRef.current === 'direct' &&
         directSourceBundleRef.current !== null &&
@@ -758,6 +771,7 @@ export function App() {
       const stayingInDownloadFlow =
         (isDownloadOrEdit(activeViewRef.current) && isDownloadOrEdit(view)) ||
         leavingDirectToDownload;
+      if (!stayingInDownloadFlow) returnLobbyOnBackRef.current = false;
       if (view !== activeViewRef.current && !stayingInDownloadFlow && resetBundleQuery()) {
         void refreshBundles();
       }
@@ -812,6 +826,7 @@ export function App() {
       if (nextView === activeView || directSendingRef.current) return;
       clearStatusRevert();
       const stayingInDownloadFlow = isDownloadOrEdit(activeView) && isDownloadOrEdit(nextView);
+      if (!stayingInDownloadFlow) returnLobbyOnBackRef.current = false;
       const listWasFiltered = stayingInDownloadFlow ? false : resetBundleQuery();
       if (nextView !== 'edit') setEditingBundle(null);
       if (nextView !== 'direct') {
@@ -877,16 +892,50 @@ export function App() {
 
   const handleUploadComplete = useCallback(
     (result: { bundle: BundleDto; evictedBundleIds: string[]; storage: StorageStats }) => {
+      const previousStorageId = storageIdRef.current;
+      viewStorageRef.current =
+        result.storage.id === selectedStorageRef.current ? null : result.storage.id;
       applyStorage(result.storage);
+      resetBundleQuery();
+      setLoadedQuery(EMPTY_BUNDLE_QUERY);
       setBundles((prev) => {
         const evicted = new Set(result.evictedBundleIds);
-        const filtered = prev.filter((item) => !evicted.has(item.id) && item.id !== result.bundle.id);
+        const base = previousStorageId === result.storage.id ? prev : [];
+        const filtered = base.filter(
+          (item) => !evicted.has(item.id) && item.id !== result.bundle.id,
+        );
         return [result.bundle, ...filtered];
       });
       setTotalBundles(result.storage.bundleCount);
+      setUnfilteredTotal(result.storage.bundleCount);
+      setBundlesError(null);
+      setBundlesLoading(false);
+      setEditingBundle(null);
+      directSourceBundleRef.current = null;
+      setDirectSourceBundle(null);
+      activeViewRef.current = 'download';
+      setActiveView('download');
+      returnLobbyOnBackRef.current = true;
+      if (window.location.pathname !== '/download') {
+        window.history.replaceState(
+          { view: 'download', index: historyIndexRef.current },
+          '',
+          '/download',
+        );
+      }
+      void loadBundlePages(PAGE_LIMIT, true);
+      void refreshStorage();
+      void refreshTags();
       void refreshAllTags();
     },
-    [applyStorage, refreshAllTags],
+    [
+      applyStorage,
+      loadBundlePages,
+      refreshAllTags,
+      refreshStorage,
+      refreshTags,
+      resetBundleQuery,
+    ],
   );
 
   /** Takes bundles off the list at once and lets the server fill the gap they leave. */

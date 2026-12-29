@@ -201,15 +201,15 @@ const openUpload = async () => {
 const { identifier } = JSON.parse(fs.readFileSync(path.join(HERE, '../src-tauri/tauri.conf.json'), 'utf8'));
 /** Where the app keeps pasted pictures until the page lets go of them. */
 const PASTED = path.join(HOME, '.local/share', identifier, 'clipboard');
-/** Uploads the files on the screen and returns them as the server has them, once the screen is empty. */
+/** Uploads the files on the screen and returns them as the server has them, once the download screen opens. */
 async function uploadPasted(prefix) {
   await until('the files', () => inPage(`return !document.querySelector('[data-testid=upload-submit-btn]').disabled`));
   await click('[data-testid=upload-submit-btn]');
   const bundle = await until('the upload', async () =>
     (await api('/api/v1/bundles')).items.find(({ files }) => files.some((file) => file.originalName.startsWith(prefix))),
   );
-  await until('the empty screen', () =>
-    inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
+  await until('the download screen after upload', () =>
+    inPage(`return document.querySelector('[data-testid=download-panel]') !== null && window.location.pathname === '/download'`),
   );
   return bundle.files;
 }
@@ -281,10 +281,17 @@ await step('upload files from disk', async () => {
   const bundle = await until('the upload', async () => (await api('/api/v1/bundles')).items[0]);
   const hashes = Object.fromEntries(bundle.files.map((file) => [file.originalName, file.sha256]));
   assert.deepEqual(hashes, { '여행 사진.png': sha256(picture), '큰 파일.bin': sha256(big) });
+  await until('the download screen with uploaded bundle on top', () =>
+    inPage(`return document.querySelector('[data-testid=download-panel]') !== null && document.querySelector('[data-testid^="bundle-card-"]')?.dataset.testid === ${JSON.stringify(`bundle-card-${bundle.id}`)}`),
+  );
+  // History back from the download screen after upload returns to the lobby, skipping upload.
+  await inPage('window.history.back()');
+  await until('back in lobby after upload', () =>
+    inPage(`return document.querySelector('[data-testid=pc-lobby-panel]') !== null && window.location.pathname === '/'`),
+  );
 });
 
 await step('save a file into another folder', async () => {
-  await home();
   await click('[data-testid=pc-nav-download]');
   await until('the bundle', async () => (await text()).includes('ZIP으로 다운로드'));
   await choose(OTHER);
@@ -400,13 +407,9 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
       (await bundles()).find((item) => item.title === title),
     );
     assert.deepEqual(bundle.tags, tags);
-    await until('the empty screen', () =>
-      inPage(`return document.querySelector('[data-testid=upload-submit-btn]')?.disabled === true`),
-    );
+    await until('the download screen with the tagged bundle on top', async () => (await shownTitles())[0] === title);
   }
 
-  await home();
-  await click('[data-testid=pc-nav-download]');
   await until('the new bundles', async () => (await shownTitles()).includes('스모크 둘'));
   const align = await inPage(`const list = document.querySelector('.pc-panel-scroll');
     const bar = document.querySelector('.download-search-bar').getBoundingClientRect();
@@ -524,10 +527,10 @@ await step('add a storage, use it, move a bundle there and delete it', async () 
   await typeInto('[data-testid=upload-title-input]', '업무 묶음');
   await click('[data-testid=upload-submit-btn]');
   await until('the upload', async () => (await inStorage(work)).join() === '업무 묶음');
-
-  await home();
-  await click('[data-testid=pc-nav-download]');
-  await until('the bundle', async () => (await shownTitles()).join() === '업무 묶음');
+  await until('the download screen on the uploaded storage', async () =>
+    (await shownTitles()).join() === '업무 묶음' &&
+    (await inPage(`return document.querySelector('[data-testid=storage-title]')?.textContent?.trim()`)) === '업무',
+  );
   await click('[data-testid^=bundle-more-btn-]');
   await click('[data-testid^=bundle-edit-btn-]');
   await pickStorage('storage-title-btn', 'default');
@@ -935,9 +938,7 @@ await step('open documents in the viewer', async () => {
   await close();
   await uploadPasted('plan.pdf');
 
-  // Stored on the server.
-  await home();
-  await click('[data-testid=pc-nav-download]');
+  // Stored on the server (already on the download screen after upload).
   await until('the bundle', async () => (await text()).includes('메모.md'));
   await look();
   await open('메모.md');

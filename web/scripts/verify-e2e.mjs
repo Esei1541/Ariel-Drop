@@ -106,12 +106,22 @@ async function verifyRenderedChecks(page, label) {
   assert.deepEqual(check.brokenImages, [], `${label}: broken images detected`);
 }
 
-/** A finished upload clears the picked files and announces itself in the speech bubble. */
-async function waitForUploadDone(page) {
-  await page.waitForSelector('[data-testid="upload-empty-file-placeholder"]');
+/** A finished upload opens the download screen with the new bundle on top and announces itself. */
+async function waitForUploadDone(page, expectedTitle) {
+  await page.waitForSelector('[data-testid="download-panel"]');
+  assert.equal(new URL(page.url()).pathname, '/download', 'Upload completion must navigate to /download');
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="pc-speech-bubble"]')?.textContent?.includes('업로드했어요'),
   );
+  if (expectedTitle) {
+    await page.waitForFunction(
+      (title) =>
+        document
+          .querySelector('[data-testid^="bundle-card-"] .bundle-title')
+          ?.textContent?.includes(title) ?? false,
+      expectedTitle,
+    );
+  }
 }
 
 async function run() {
@@ -258,9 +268,16 @@ async function run() {
     await page.fill('[data-testid="upload-memo-input"]', 'E2E 검증 메모');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-upload.png') });
     await page.click('[data-testid="upload-submit-btn"]');
-    await waitForUploadDone(page);
+    await waitForUploadDone(page, '테스트 묶음');
+
+    // Browser back from the download screen after upload must land on the lobby, not upload.
+    await page.goBack();
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    assert.equal(new URL(page.url()).pathname, '/', 'Browser back after upload must return to lobby');
 
     // Upload oversized single file (> 256 KB) -> client blocks or 413 error banner
+    await page.click('[data-testid="pc-nav-upload"]');
+    await page.waitForSelector('[data-testid="upload-panel"]');
     allow413 = true;
     await page.setInputFiles('[data-testid="upload-file-input"]', [oversizedPath]);
     await page.waitForSelector('[data-testid="upload-error-banner"]');
@@ -271,8 +288,12 @@ async function run() {
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumAPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 유지 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
-    await waitForUploadDone(page);
+    await waitForUploadDone(page, 'FIFO 유지 묶음');
 
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    await page.click('[data-testid="pc-nav-upload"]');
+    await page.waitForSelector('[data-testid="upload-panel"]');
     await page.setInputFiles('[data-testid="upload-file-input"]', [mediumBPath]);
     await page.fill('[data-testid="upload-title-input"]', 'FIFO 트리거 묶음');
     await page.click('[data-testid="upload-submit-btn"]');
@@ -284,9 +305,13 @@ async function run() {
     await verifyRenderedChecks(page, 'pc-1280-eviction');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-eviction.png') });
     await page.click('[data-testid="alert-confirm-btn"]');
-    await waitForUploadDone(page);
+    await waitForUploadDone(page, 'FIFO 트리거 묶음');
 
     // Back home and re-upload sample image bundle (160KB + ~2KB <= 256KB, uploads directly without FIFO)
+    await page.click('[data-testid="panel-back-home-btn"]');
+    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
+    await page.click('[data-testid="pc-nav-upload"]');
+    await page.waitForSelector('[data-testid="upload-panel"]');
     await page.setInputFiles('[data-testid="upload-file-input"]', [pngPath, txtPath, svgPath]);
     await page.fill('[data-testid="upload-title-input"]', '다운로드 검수 묶음');
     await page.fill('[data-testid="upload-tag-input"]', '#검수');
@@ -301,13 +326,7 @@ async function run() {
     await verifyRenderedChecks(page, 'pc-1280-upload-tags');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-upload-tags.png') });
     await page.click('[data-testid="upload-submit-btn"]');
-    await waitForUploadDone(page);
-
-    // Return home -> verify Download badge updated -> enter Download
-    await page.click('[data-testid="panel-back-home-btn"]');
-    await page.waitForSelector('[data-testid="pc-lobby-panel"]');
-    await page.click('[data-testid="pc-nav-download"]');
-    await page.waitForSelector('[data-testid="download-panel"]');
+    await waitForUploadDone(page, '다운로드 검수 묶음');
     await page.waitForSelector('img');
     await verifyRenderedChecks(page, 'pc-1280-download');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-download.png') });
