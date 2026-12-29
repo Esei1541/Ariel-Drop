@@ -9,6 +9,7 @@ mod os_menu;
 mod shortcut;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod sns_login;
 mod system;
 mod tray;
 mod window;

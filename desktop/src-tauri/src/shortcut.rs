@@ -9,7 +9,9 @@ use std::{
     },
 };
 
-use ariel_core::{ArielError, Engine, QuickSendSettings, Result, UploadFile};
+use ariel_core::{
+    find_sns_link, sns_error_message, ArielError, Engine, QuickSendSettings, Result, SnsLink, UploadFile,
+};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -196,14 +198,13 @@ pub async fn run_quick_send(app: &AppHandle) {
 
     let prepared = tauri::async_runtime::spawn_blocking(move || prepare_clipboard_files(&clip_dir)).await;
     let (files, ephemeral_paths) = match prepared {
-        Ok(Ok(Some(items))) => items,
-        Ok(Ok(None)) => {
-            host::notify(
-                app,
-                0,
-                "클립보드 직접 전송",
-                "전송할 파일이나 캡처 이미지가 클립보드에 없어요.",
-            );
+        Ok(Ok(Prepared::Files(files, ephemeral_paths))) => (files, ephemeral_paths),
+        Ok(Ok(Prepared::Link(link))) => {
+            send_link(app, &engine, &target_id, &target_name, &link).await;
+            return;
+        }
+        Ok(Ok(Prepared::Nothing(reason))) => {
+            host::notify(app, 0, "클립보드 직접 전송", reason);
             return;
         }
         Ok(Err(reason)) => {
@@ -218,7 +219,7 @@ pub async fn run_quick_send(app: &AppHandle) {
 
     let count = files.len();
     let job = format!("quick-send-{}", uuid::Uuid::new_v4());
-    let sent = engine.send_direct(&job, &target_id, None, files).await;
+    let sent = engine.send_direct(&job, &target_id, None, files, None, None).await;
 
     for path in ephemeral_paths {
         let _ = std::fs::remove_file(path);
@@ -235,7 +236,50 @@ pub async fn run_quick_send(app: &AppHandle) {
     }
 }
 
-fn prepare_clipboard_files(clip_dir: &std::path::Path) -> std::result::Result<Option<(Vec<UploadFile>, Vec<PathBuf>)>, String> {
+/// Sends the media of a copied post. The server fetches them, which may take a while.
+async fn send_link(app: &AppHandle, engine: &Arc<Engine>, target_id: &str, target_name: &str, link: &SnsLink) {
+    let (service, target) = (link.provider.name(), with_ro(target_name));
+    let started = format!("{service} 미디어를 불러와 {target} 보내는 중...");
+    host::notify(app, 0, "클립보드 직접 전송", &started);
+    let job = format!("quick-send-{}", uuid::Uuid::new_v4());
+    match engine.send_sns_link(&job, target_id, &link.url).await {
+        Ok(count) => {
+            let body = format!("{service} 미디어 {count}개를 {target} 보냈어요");
+            host::notify(app, 0, "클립보드 직접 전송 완료", &body);
+        }
+        Err(error) => {
+            let reason = sns_error_message(&error.code, Some(link.provider)).unwrap_or(error.message);
+            host::notify(app, 0, "클립보드 직접 전송 실패", &reason);
+        }
+    }
+}
+
+/// `내 갤럭시로`, `태블릿으로`: the particle follows the last sound, like in the pages.
+fn with_ro(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let closed = match name.chars().last() {
+        // ㄹ at the end counts as open.
+        Some(last @ '가'..='힣') => !matches!((last as u32 - '가' as u32) % 28, 0 | 8),
+        Some('0' | '3' | '6' | 'm' | 'n' | 'M' | 'N') => true,
+        _ => ["phone", "tab", "book", "mac"].iter().any(|ending| lower.ends_with(ending)),
+    };
+    format!("{name}{}", if closed { "으로" } else { "로" })
+}
+
+/// What the shortcut found on the clipboard.
+enum Prepared {
+    /// The files, and those of them that the app wrote itself.
+    Files(Vec<UploadFile>, Vec<PathBuf>),
+    Link(SnsLink),
+    /// Nothing to send, and what to tell the user about it.
+    Nothing(&'static str),
+}
+
+const NOTHING_COPIED: &str = "전송할 파일이나 캡처 이미지가 클립보드에 없어요.";
+/// A plain text is not sent.
+const OTHER_TEXT: &str = "복사한 글에 지원하는 SNS 게시물 링크가 없어 보내지 않았어요.";
+
+fn prepare_clipboard_files(clip_dir: &std::path::Path) -> std::result::Result<Prepared, String> {
     match commands::read_clipboard() {
         ClipboardContent::Files(paths) => {
             let mut files = Vec::new();
@@ -249,9 +293,9 @@ fn prepare_clipboard_files(clip_dir: &std::path::Path) -> std::result::Result<Op
                 files.push(UploadFile { path, name, mime_type, size: meta.len() });
             }
             if files.is_empty() {
-                Ok(None)
+                Ok(Prepared::Nothing(NOTHING_COPIED))
             } else {
-                Ok(Some((files, Vec::new())))
+                Ok(Prepared::Files(files, Vec::new()))
             }
         }
         ClipboardContent::Image { width, height, rgba } => {
@@ -259,9 +303,12 @@ fn prepare_clipboard_files(clip_dir: &std::path::Path) -> std::result::Result<Op
             let file = clipboard::save_clipboard_image(clip_dir, width, height, &rgba, now)
                 .map_err(|_| "캡처 이미지를 저장하지 못했습니다.".to_owned())?;
             let path = file.path.clone();
-            Ok(Some((vec![file], vec![path])))
+            Ok(Prepared::Files(vec![file], vec![path]))
         }
-        ClipboardContent::Empty => Ok(None),
+        ClipboardContent::Text(text) => {
+            Ok(find_sns_link(&text).map_or(Prepared::Nothing(OTHER_TEXT), Prepared::Link))
+        }
+        ClipboardContent::Empty => Ok(Prepared::Nothing(NOTHING_COPIED)),
     }
 }
 
@@ -275,5 +322,15 @@ mod tests {
         assert!(parse_shortcut("Ctrl+Shift+K").is_ok());
         assert!(parse_shortcut("").is_err());
         assert!(parse_shortcut("NotARealKeyCombo").is_err());
+    }
+
+    #[test]
+    fn picks_the_particle_of_a_device_name() {
+        for name in ["내 갤럭시", "구글 픽셀", "Galaxy S24", "iPad", "Pixel 7"] {
+            assert_eq!(with_ro(name), format!("{name}로"));
+        }
+        for name in ["태블릿", "iPhone", "MacBook", "Galaxy S23"] {
+            assert_eq!(with_ro(name), format!("{name}으로"));
+        }
     }
 }

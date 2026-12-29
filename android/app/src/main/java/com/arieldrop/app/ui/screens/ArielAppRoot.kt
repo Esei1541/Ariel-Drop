@@ -68,6 +68,8 @@ fun ArielAppRoot(
     loadVideoManifest: suspend (path: String, preferQuality: String?) -> VideoManifestDto? = { _, _ -> null },
     videoHttpClientFactory: VideoHttpClientFactory? = null,
     documentLoader: DocumentLoader? = null,
+    loadSnsThumbnail: suspend (String) -> ByteArray? = { null },
+    loadSnsPreview: suspend (FileDto) -> ByteArray? = { null },
     safeInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     ArielTheme {
@@ -97,10 +99,18 @@ fun ArielAppRoot(
                     ScreenRoute.LOBBY -> LobbyScreen(state, onIntent, screen)
                     ScreenRoute.CONNECTION -> ConnectionScreen(state, onIntent, screen)
                     ScreenRoute.SETTINGS -> SettingsScreen(state, onIntent, screen)
-                    ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen)
+                    ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen, loadSnsThumbnail, loadSnsPreview)
                     ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, screen, loadPreview)
                     ScreenRoute.BUNDLE_EDIT -> BundleEditScreen(state, onIntent, loadThumbnail, screen, loadPreview)
-                    ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen, loadThumbnail, loadPreview)
+                    ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(
+                        state = state,
+                        onIntent = onIntent,
+                        modifier = screen,
+                        loadThumbnail = loadThumbnail,
+                        loadPreview = loadPreview,
+                        loadSnsThumbnail = loadSnsThumbnail,
+                        loadSnsPreview = loadSnsPreview,
+                    )
                     ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
                         state = state,
                         onIntent = onIntent,

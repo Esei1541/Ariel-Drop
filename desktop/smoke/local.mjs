@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -187,6 +188,47 @@ async function startProxy(upstreamUrl) {
   };
 }
 
+/**
+ * Stands in for the login pages of X and Pixiv. The page first tries to reach the app around it and
+ * reports what came of that, then it logs in like the real ones: with cookies that scripts cannot read.
+ */
+async function startLoginPages() {
+  const visits = [];
+  const server = http.createServer((request, response) => {
+    const { pathname, searchParams } = new URL(request.url, 'http://127.0.0.1');
+    const visit = { pathname, cookies: request.headers.cookie ?? '', probe: searchParams.get('probe') };
+    visits.push(visit);
+    const loggedIn = {
+      '/x/done': ['auth_token=smoke-token-1; HttpOnly; Path=/', 'ct0=smoke-csrf-1; Path=/', 'twid=u%3D42; Path=/'],
+      '/pixiv/done': ['PHPSESSID=42_smokesession; HttpOnly; Path=/'],
+    }[pathname];
+    const visitor = ['ct0=smoke-guest-1; Path=/', 'PHPSESSID=guestsession; HttpOnly; Path=/'];
+    response.setHeader('Set-Cookie', loggedIn ?? visitor);
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (loggedIn) return response.end('<p>done');
+    // The window has to stay open for a visitor, who has some of the cookies as well.
+    response.end(`<p>login</p><script type="module">
+      const attempt = (work) => Promise.resolve().then(work).then((v) => 'reached ' + JSON.stringify(v), () => 'refused');
+      const tauri = window.__TAURI_INTERNALS__;
+      const probe = [
+        await attempt(() => tauri.invoke('get_state')),
+        await attempt(() => tauri.invoke('request', { method: 'GET', path: '/api/v1/bundles' })),
+        await attempt(async () => {
+          const answer = await fetch('ariel://localhost/api/v1/sns/sessions');
+          if (!answer.ok) throw new Error(answer.status);
+          return answer.status;
+        }),
+      ];
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      location.href = '${pathname}/done?probe=' + encodeURIComponent(probe.join());
+    </script>`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, visits, close: () => server.close() };
+}
+
+const loginPages = await startLoginPages();
+APP_ENV.ARIEL_SMOKE_SNS_LOGIN = loginPages.url;
 const backend = await startBackend();
 const proxy = await startProxy(backend.external);
 const app = startApp();
@@ -363,6 +405,92 @@ await step('paste copied files and upload them', async () => {
   const files = await uploadPasted(name);
   assert.deepEqual(files.map((file) => [file.originalName, file.sha256]), [[name, sha256(content)]]);
   assert.equal(sha256(fs.readFileSync(path.join(WORK, name))), sha256(content));
+});
+
+/** The backend of the tests answers for this one itself, see `server.mjs`. */
+const POST = 'https://bsky.app/profile/artist.example/post/two';
+
+await step('paste a link to a post, upload its media and keep the connection when a login is missing', async () => {
+  const cards = () =>
+    inPage(`return [...document.querySelectorAll('[data-testid^=upload-file-block-] img')].map((img) => [img.alt, img.naturalWidth > 0, img.src])`);
+  const name = '링크보다 먼저.txt';
+  fs.writeFileSync(path.join(WORK, name), 'first');
+  await openUpload();
+  await command('smoke_clipboard', { text: '링크가 없는 글' });
+  await pressPaste();
+  await sleep(300);
+  assert.ok(await inPage(`return document.querySelector('[data-testid=upload-empty-file-placeholder]') !== null`));
+  assert.deepEqual(await command('paste_clipboard'), { files: [], text: null });
+
+  await command('smoke_drop', { paths: [path.join(WORK, name)] });
+  await command('smoke_clipboard', { text: `이 그림 봐 ${POST}` });
+  await pressPaste();
+  const pictures = await until('the pictures of the post', async () => {
+    const shown = await cards();
+    return shown.length === 2 && shown.every(([, loaded]) => loaded) && shown;
+  });
+  assert.deepEqual(pictures.map(([alt]) => alt), ['bluesky_artist_example_two_01.png', 'bluesky_artist_example_two_02.png']);
+  await click('[aria-label="bluesky_artist_example_two_01.png 미리보기"]');
+  await until('the whole picture', () => inPage(`const img = document.querySelector('[data-testid=lightbox-image]');
+    return img?.naturalWidth > 0 && decodeURIComponent(img.src).endsWith('/preview')`));
+  await click('[data-testid=lightbox-close-btn]');
+  screenshot('sns-pasted');
+
+  // Trouble with a post is not trouble with this device.
+  await command('smoke_clipboard', { text: 'https://www.pixiv.net/artworks/1' });
+  await pressPaste();
+  await until('the missing login', async () => (await text()).includes('설정에서 Pixiv 로그인을 연결해 주세요'));
+  screenshot('sns-login-needed');
+  const { status, online } = await state();
+  assert.deepEqual([status, online], ['APPROVED', true]);
+
+  const files = await uploadPasted('bluesky_');
+  assert.deepEqual(files.map((file) => file.originalName), [name, ...pictures.map(([alt]) => alt)]);
+  assert.equal(files[1].sha256, sha256(picture));
+  const staged = decodeURIComponent(new URL(pictures[0][2]).pathname).replace(/^\/+/, '/');
+  await until('the end of the extracted media', async () => (await fetch(`${backend.internal}${staged}`)).status === 404);
+});
+
+await step('log in to X and Pixiv in a window that knows nothing of the app', async () => {
+  const statusOf = (id) => inPage(`return document.querySelector('[data-testid=sns-status-${id}]')?.textContent`);
+  const connected = async (id) => (await api('/api/v1/sns/sessions'))[id];
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the card', async () => (await statusOf('x')) === '미연결');
+
+  // Closed before the login: nothing happens.
+  await click('[aria-label="X (Twitter) 로그인"]');
+  await until('the login page', () => loginPages.visits.some(({ pathname }) => pathname === '/x'));
+  screenshot('sns-login-window');
+  await command('smoke_close', { label: 'sns-login-x' });
+  await sleep(1500);
+  assert.equal(await statusOf('x'), '미연결');
+  assert.equal(await inPage(`return document.querySelector('[data-testid=sns-settings-error]')`), null);
+
+  for (const [id, title, hint] of [['x', 'X (Twitter)', 'user_42'], ['pixiv', 'Pixiv', 'user_42']]) {
+    loginPages.visits.length = 0;
+    await click(`[aria-label="${title} 로그인"]`);
+    await until(`the login of ${id}`, async () => (await statusOf(id)) === '연결됨');
+    const done = loginPages.visits.find(({ pathname }) => pathname === `/${id}/done`);
+    assert.equal(done.probe, 'refused,refused,refused');
+    assert.deepEqual([(await connected(id)).connected, (await connected(id)).accountHint], [true, hint]);
+    assert.ok(!(await inPage('return document.documentElement.innerHTML')).includes('smoke-token'));
+  }
+  await inPage(`document.querySelector('[data-testid=sns-settings-card]').scrollIntoView({ block: 'center' })`);
+  await sleep(300);
+  screenshot('sns-settings');
+
+  // Another login starts without the cookies of the last one.
+  await click('[aria-label="X (Twitter) 연결 해제"]');
+  await until('the removed login', async () => (await statusOf('x')) === '미연결');
+  assert.equal((await connected('x')).connected, false);
+  loginPages.visits.length = 0;
+  await click('[aria-label="X (Twitter) 로그인"]');
+  await until('the login page again', () => loginPages.visits.length > 0);
+  assert.equal(loginPages.visits[0].cookies, '');
+  await until('the login again', async () => (await statusOf('x')) === '연결됨');
+  assert.ok(!fs.readFileSync(path.join(OUT, 'app.log'), 'utf8').includes('smoke-token'));
+  await openUpload();
 });
 
 await step('upload with tags, search, bookmark and delete several bundles', async () => {
@@ -1082,6 +1210,30 @@ await step('receive external context-menu intake and run global shortcut clipboa
     imgNotices.some((n) => n.title === '클립보드 직접 전송 완료'),
     `unexpected image quick-send notices: ${JSON.stringify(imgNotices)}`,
   );
+
+  // 4) A copied link to a post sends all of its media and leaves none of them on the server.
+  const pendingBefore = (await api('/api/v1/direct-transfers/storage')).pendingCount;
+  await command('smoke_clipboard', { text: POST });
+  await command('smoke_quick_send');
+  const linkNotices = await command('smoke_notifications');
+  assert.deepEqual(
+    linkNotices.map((n) => n.body),
+    ['Bluesky 미디어를 불러와 테스트 폰으로 보내는 중...', 'Bluesky 미디어 2개를 테스트 폰으로 보냈어요'],
+  );
+  assert.equal((await api('/api/v1/direct-transfers/storage')).pendingCount, pendingBefore + 1);
+
+  // 5) A post without media and any other text send nothing and say why.
+  for (const [copied, reason] of [
+    [POST.replace('two', 'none'), '가져올 이미지나 영상이 없어요'],
+    ['그냥 글', 'SNS 게시물 링크가 없어'],
+  ]) {
+    await command('smoke_clipboard', { text: copied });
+    await command('smoke_quick_send');
+    const notices = await command('smoke_notifications');
+    assert.ok(notices.at(-1).body.includes(reason), `unexpected notices: ${JSON.stringify(notices)}`);
+  }
+  assert.equal((await api('/api/v1/direct-transfers/storage')).pendingCount, pendingBefore + 1);
+
   const leftovers = fs.existsSync(PASTED) ? fs.readdirSync(PASTED) : [];
   assert.deepEqual(leftovers, [], `temporary quick-send PNG was not cleaned up: ${JSON.stringify(leftovers)}`);
 
@@ -1093,6 +1245,7 @@ const seconds = ((Date.now() - start) / 1000).toFixed(1);
 console.log(failures.length > 0 ? `failed: ${failures.join(', ')}` : `all steps passed in ${seconds}s`);
 app.kill();
 proxy.close();
+loginPages.close();
 backend.child.kill();
 await sleep(300);
 fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

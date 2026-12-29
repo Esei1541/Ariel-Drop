@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    client::{disk_error, Api, OnProgress, Session, UploadFile},
+    client::{disk_error, Api, OnProgress, Session, UploadFile, SNS_EXTRACT_PATH},
     identity::DeviceKey,
     media::{MediaInfo, MediaResponse},
     media_cache::{MediaCache, Source},
@@ -591,7 +591,8 @@ impl Engine {
                 | "/api/v1/direct-transfers/targets"
                 | "/api/v1/direct-transfers/storage"
                 | "/api/v1/shares"
-                | "/api/v1/share-address",
+                | "/api/v1/share-address"
+                | "/api/v1/sns/sessions",
             ) => Method::GET,
             ("GET", route)
                 if matches!(
@@ -614,8 +615,16 @@ impl Engine {
             }
             (
                 "POST",
-                "/api/v1/bundles/batch-delete" | "/api/v1/storages" | "/api/v1/share-address/check",
+                "/api/v1/bundles/batch-delete"
+                | "/api/v1/storages"
+                | "/api/v1/share-address/check"
+                | SNS_EXTRACT_PATH,
             ) => Method::POST,
+            ("PUT", route)
+                if matches!(segments(route).as_slice(), ["sns", "sessions", "x" | "pixiv"]) =>
+            {
+                Method::PUT
+            }
             ("POST", route)
                 if matches!(
                     segments(route).as_slice(),
@@ -625,13 +634,18 @@ impl Engine {
                 Method::POST
             }
             ("DELETE", route)
-                if matches!(segments(route).as_slice(), ["bundles" | "storages" | "shares", _]) =>
+                if matches!(
+                    segments(route).as_slice(),
+                    ["bundles" | "storages" | "shares", _]
+                        | ["sns", "jobs", _]
+                        | ["sns", "sessions", "x" | "pixiv"]
+                ) =>
             {
                 Method::DELETE
             }
             _ => return Err(ArielError::local("FORBIDDEN", "요청을 처리하지 못했습니다")),
         };
-        let body = body.filter(|_| matches!(method, Method::PATCH | Method::POST));
+        let body = body.filter(|_| matches!(method, Method::PATCH | Method::POST | Method::PUT));
         self.call(|s| {
             let (method, body) = (method.clone(), body.clone());
             async move { s.json(method, path, body).await }
@@ -737,7 +751,29 @@ impl Engine {
         }
     }
 
-    /// Without a storage the server takes its first one.
+    /// Has the server fetch the media of a post, which waits there until it is uploaded, sent or
+    /// deleted. Canceling the job also ends the work of the server.
+    pub async fn extract_sns(&self, job: &str, url: &str) -> Result<Value> {
+        self.cancelable(job, self.request("POST", SNS_EXTRACT_PATH, Some(json!({ "url": url })))).await
+    }
+
+    /// Sends all the media of a post to a device and returns how many files that were.
+    pub async fn send_sns_link(self: &Arc<Self>, job: &str, target: &str, url: &str) -> Result<usize> {
+        let extracted = self.extract_sns(job, url).await?;
+        let invalid = || ArielError::http(200, "INVALID_RESPONSE");
+        let job_id = extracted["jobId"].as_str().ok_or_else(invalid)?;
+        let files = extracted["files"].as_array().ok_or_else(invalid)?;
+        let ids: Vec<&Value> = files.iter().map(|file| &file["id"]).collect();
+        let sources = json!([{ "jobId": job_id, "fileIds": ids }]).to_string();
+        let sent = self.send_direct(job, target, None, Vec::new(), Some(sources), None).await;
+        // The server keeps the media for another try, which nobody makes here.
+        let _ = self.request("DELETE", &format!("/api/v1/sns/jobs/{job_id}"), None).await;
+        sent.map(|_| ids.len())
+    }
+
+    /// Without a storage the server takes its first one. `sns_sources` names extracted media to take
+    /// along and `item_order` the order of all files, both as the JSON that the server reads.
+    #[allow(clippy::too_many_arguments)]
     pub async fn upload_bundle(
         self: &Arc<Self>,
         job: &str,
@@ -746,6 +782,8 @@ impl Engine {
         memo: &str,
         tags: &[String],
         files: Vec<UploadFile>,
+        sns_sources: Option<String>,
+        item_order: Option<String>,
     ) -> Result<Value> {
         let fields = [("title", title.trim()), ("memo", memo.trim())];
         let mut fields: Vec<_> =
@@ -753,6 +791,7 @@ impl Engine {
         if !tags.is_empty() {
             fields.push(("tags", json!(tags).to_string()));
         }
+        fields.extend(sns_fields(sns_sources, item_order));
         let path = in_storage("/api/v1/bundles", storage)?;
         self.upload(job, Method::POST, &path, fields, files).await
     }
@@ -785,12 +824,15 @@ impl Engine {
         self.upload(job, Method::PATCH, &path, fields, files).await
     }
 
+    /// Takes extracted media along like [`Self::upload_bundle`].
     pub async fn send_direct(
         self: &Arc<Self>,
         job: &str,
         target: &str,
         source: Option<(&str, &[String])>,
         files: Vec<UploadFile>,
+        sns_sources: Option<String>,
+        item_order: Option<String>,
     ) -> Result<Value> {
         let mut fields = vec![("targetDeviceId", target.to_owned())];
         if let Some((bundle_id, file_ids)) = source {
@@ -799,6 +841,7 @@ impl Engine {
                 fields.push(("sourceFileIds", json!(file_ids).to_string()));
             }
         }
+        fields.extend(sns_fields(sns_sources, item_order));
         self.upload(job, Method::POST, "/api/v1/direct-transfers", fields, files).await
     }
 
@@ -812,7 +855,10 @@ impl Engine {
     ) -> Result<Value> {
         // Once content went out, the server may have kept it although its answer got lost. Sending it
         // again would share the same files twice.
-        let sent = Arc::new(AtomicBool::new(false));
+        // Without files there is no telling whether the request went out. The media was extracted on this
+        // port a moment ago, so there is no need to look for another one.
+        let only_extracted = files.is_empty() && fields.iter().any(|(name, _)| *name == SNS_SOURCES);
+        let sent = Arc::new(AtomicBool::new(only_extracted));
         let progress: OnProgress = {
             let (report, sent) = (self.progress(job), sent.clone());
             Arc::new(move |moved, total| {
@@ -1548,6 +1594,10 @@ pub(crate) fn is_media_path(path: &str) -> bool {
     let file = match parts.as_slice() {
         ["files", id, file @ ..] if is_plain(id) => file,
         ["direct-transfers", transfer, "files", id, file @ ..] if is_plain(transfer) && is_plain(id) => file,
+        // Extracted media of a post. It has no streams, a player gets the video as the preview.
+        ["sns", "jobs", job, "files", id, kind] => {
+            return is_plain(job) && is_plain(id) && matches!(*kind, "thumbnail" | "preview" | "download");
+        }
         _ => return false,
     };
     match file {
@@ -1565,6 +1615,18 @@ pub(crate) fn is_document_path(path: &str) -> bool {
         segments(path).as_slice(),
         ["files", _, "document"] | ["direct-transfers", _, "files", _, "document"]
     )
+}
+
+const SNS_SOURCES: &str = "snsSources";
+
+/// The server reads these before the files, as all fields come first.
+fn sns_fields(
+    sources: Option<String>,
+    order: Option<String>,
+) -> impl Iterator<Item = (&'static str, String)> {
+    [(SNS_SOURCES, sources), ("itemOrder", order)]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
 }
 
 /// Names the storage a request is about.
@@ -1750,6 +1812,88 @@ mod tests {
                 let error = engine.request("GET", &format!("{owner}/{refused}"), None).await.unwrap_err();
                 assert_eq!(error.code, "FORBIDDEN", "{refused}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn lets_pages_use_the_media_of_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        for (method, path) in [
+            ("POST", "/api/v1/sns/extract"),
+            ("DELETE", "/api/v1/sns/jobs/j-1"),
+            ("GET", "/api/v1/sns/sessions"),
+            ("PUT", "/api/v1/sns/sessions/x"),
+            ("DELETE", "/api/v1/sns/sessions/pixiv"),
+        ] {
+            let error = engine.request(method, path, None).await.unwrap_err();
+            assert_eq!(error.code, "UNREGISTERED", "{method} {path}");
+        }
+        for (method, path) in [
+            ("GET", "/api/v1/sns/extract"),
+            ("GET", "/api/v1/sns/jobs/j-1"),
+            ("DELETE", "/api/v1/sns/jobs"),
+            ("DELETE", "/api/v1/sns/jobs/.."),
+            ("DELETE", "/api/v1/sns/jobs/j-1/files/f"),
+            ("PUT", "/api/v1/sns/sessions"),
+            ("PUT", "/api/v1/sns/sessions/reddit"),
+            ("PUT", "/api/v1/sns/jobs/j-1"),
+            ("PUT", "/api/v1/storages/s"),
+        ] {
+            let error = engine.request(method, path, None).await.unwrap_err();
+            assert_eq!(error.code, "FORBIDDEN", "{method} {path}");
+        }
+        let owner = "/api/v1/sns/jobs/j-1/files/f-1";
+        for kind in ["thumbnail", "preview", "download"] {
+            let error = engine.media(&format!("{owner}/{kind}"), None).await.unwrap_err();
+            assert_eq!(error.code, "UNREGISTERED", "{kind}");
+        }
+        for refused in ["", "thumb", "video/stream", "preview/x", "preview?x=1", "../f/preview"] {
+            let error = engine.media(&format!("{owner}/{refused}"), None).await.unwrap_err();
+            assert_eq!(error.code, "FORBIDDEN", "{refused}");
+        }
+        for refused in ["/api/v1/sns/jobs/../files/f/preview", "/api/v1/sns/jobs/j/files/a%2Fb/preview"] {
+            assert_eq!(engine.media(refused, None).await.unwrap_err().code, "FORBIDDEN", "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn trouble_with_a_post_is_not_trouble_with_the_server() {
+        let answer = |status: &str, code: &str, details: &str| {
+            let head = format!("{status}\r\nContent-Type: application/json");
+            (head, format!(r#"{{"error":{{"code":"{code}","message":"x"{details}}}}}"#).into_bytes())
+        };
+        let (session, _) = serve(vec![
+            answer("401 Unauthorized", "SNS_AUTH_REQUIRED", r#","details":{"provider":"x"}"#),
+            answer("401 Unauthorized", "SNS_AUTH_EXPIRED", r#","details":{"provider":"pixiv"}"#),
+            answer("502 Bad Gateway", "SNS_IP_BLOCKED", ""),
+            answer("503 Service Unavailable", "SNS_EXTRACTOR_UNAVAILABLE", ""),
+        ])
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        engine.change(|inner| {
+            inner.saved.server_url = session.base.clone();
+            let registration = Registration {
+                device_id: "d".into(),
+                name: "test".into(),
+                fingerprint: engine.key.fingerprint(),
+                status: DeviceStatus::Approved,
+                synced_auto_receive: None,
+            };
+            inner.saved.registrations.insert(session.base.clone(), registration);
+        });
+        for (status, code, text) in [
+            (401, "SNS_AUTH_REQUIRED", "X 로그인을 연결"),
+            (401, "SNS_AUTH_EXPIRED", "Pixiv 로그인 세션이 만료"),
+            (502, "SNS_IP_BLOCKED", "요청이 차단"),
+            (503, "SNS_EXTRACTOR_UNAVAILABLE", "프로그램이 없어"),
+        ] {
+            let error = engine.extract_sns("job", "https://x.com/a/status/1").await.unwrap_err();
+            assert_eq!((error.status, error.code.as_str()), (status, code));
+            assert!(error.message.contains(text), "{}", error.message);
+            assert!(!error.may_be_wrong_port());
+            assert_eq!((engine.status(), engine.is_online()), (Some(DeviceStatus::Approved), true));
         }
     }
 

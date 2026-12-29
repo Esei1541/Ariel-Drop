@@ -20,12 +20,16 @@ use tokio::{
 use crate::{
     identity::{hex, sha256_hex, DeviceKey, EMPTY_BODY_SHA256, UNSIGNED_PAYLOAD},
     media::{self, MediaResponse, MEDIA_CHUNK_BYTES},
-    ArielError, Result,
+    sns, ArielError, Result,
 };
 
 const CHUNK_BYTES: usize = 256 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(150);
+/// Longer than the two minutes that the server gives the media of a post.
+const SNS_EXTRACT_TIMEOUT: Duration = Duration::from_secs(150);
+
+pub(crate) const SNS_EXTRACT_PATH: &str = "/api/v1/sns/extract";
 
 pub type OnProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
@@ -142,6 +146,10 @@ impl Session {
             }
             None => self.signed(&self.api.json, method, path, EMPTY_BODY_SHA256)?,
         };
+        if path == SNS_EXTRACT_PATH {
+            let request = request.timeout(SNS_EXTRACT_TIMEOUT);
+            return read_json(send_patiently(request, SNS_EXTRACT_TIMEOUT, sns::timed_out).await?).await;
+        }
         read_json(request.send().await?).await
     }
 
@@ -331,13 +339,22 @@ impl Session {
     }
 }
 
-/// A server that is still at work on a document after all that time has not gone away. A connection
+/// A server that is still at work after all that time has not gone away. A connection
 /// that broke also ends in a timeout, but much sooner.
 async fn send_document(request: RequestBuilder) -> Result<Response> {
+    let late = || ArielError::local("DOCUMENT_TIMEOUT", "문서를 여는 데 시간이 너무 오래 걸립니다");
+    send_patiently(request, DOCUMENT_TIMEOUT, late).await
+}
+
+async fn send_patiently(
+    request: RequestBuilder,
+    limit: Duration,
+    late: impl FnOnce() -> ArielError,
+) -> Result<Response> {
     let asked = Instant::now();
     request.send().await.map_err(|error| {
-        if error.is_timeout() && asked.elapsed() >= DOCUMENT_TIMEOUT {
-            return ArielError::local("DOCUMENT_TIMEOUT", "문서를 여는 데 시간이 너무 오래 걸립니다");
+        if error.is_timeout() && asked.elapsed() >= limit {
+            return late();
         }
         error.into()
     })
@@ -434,7 +451,13 @@ async fn check(response: Response) -> Result<Response> {
     let code =
         body["error"]["code"].as_str().map_or_else(|| format!("HTTP_{}", status.as_u16()), str::to_owned);
     let details = body["error"].get("details").cloned();
-    Err(ArielError { details, ..ArielError::http(status.as_u16(), code) })
+    let provider = details.as_ref().and_then(|details| details["provider"].as_str());
+    let message = sns::error_message(&code, provider.and_then(sns::SnsProvider::from_id));
+    let error = ArielError { details, ..ArielError::http(status.as_u16(), code) };
+    Err(match message {
+        Some(message) => ArielError { message, ..error },
+        None => error,
+    })
 }
 
 async fn read_json(response: Response) -> Result<Value> {

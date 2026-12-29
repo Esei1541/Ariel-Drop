@@ -50,6 +50,10 @@ import com.arieldrop.app.core.model.StorageStatsDto
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.network.snsErrorMessage
+import com.arieldrop.app.core.sns.SnsLoginProvider
+import com.arieldrop.app.core.sns.SnsService
+import com.arieldrop.app.core.sns.SnsUrlParser
 import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.core.model.formatWithKoreanRo
 import java.io.File
@@ -87,7 +91,11 @@ import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.URI
+import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.URISyntaxException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
 
 class ArielViewModel(
@@ -151,6 +159,7 @@ class ArielViewModel(
     private var shareListJob: Job? = null
     private var shareAddressJob: Job? = null
     private var shareCheckJob: Job? = null
+    private var snsSessionsJob: Job? = null
     private var statusDialogueRevertJob: Job? = null
     private var fallbackDialogue: DialogueLine? = null
     private var uploadToken = 0L
@@ -173,6 +182,21 @@ class ArielViewModel(
     /** True when the user picked a specific Direct Share device shortcut whose presence must be verified. */
     private var explicitDirectTargetRequested = false
     private var hostActive = true
+
+    private val uploadSnsQueue = SnsImportQueue(
+        scope = viewModelScope,
+        onBusyChanged = { busy -> updateUploadSns { it.busy(busy) } },
+        onFinished = {},
+        load = { url -> importSnsMedia(url, direct = false) },
+    )
+    private val directSnsQueue = SnsImportQueue(
+        scope = viewModelScope,
+        onBusyChanged = { busy ->
+            _state.update { it.copy(directTransfer = it.directTransfer.copy(sns = it.directTransfer.sns.busy(busy))) }
+        },
+        onFinished = ::onDirectSnsImportFinished,
+        load = { url -> importSnsMedia(url, direct = true) },
+    )
 
     init {
         val storedUrl = preferencesStore.getServerUrl().ifBlank { defaultServerUrl }
@@ -229,6 +253,7 @@ class ArielViewModel(
                 if (status != DeviceStatus.APPROVED) directShareShortcuts.clear()
             }
         }
+        releaseDroppedSnsJobs()
         updatePolling()
         resumePendingInstallIfNeeded()
         if (registration != null) {
@@ -294,7 +319,41 @@ class ArielViewModel(
             is ArielIntent.OnDirectSharedFilesReceived ->
                 onDirectSharedFilesReceived(intent.files, intent.targetDeviceId)
             is ArielIntent.RemoveFile -> removeUploadFiles { it.uriString == intent.uriString }
-            ArielIntent.ClearUploadFiles -> removeUploadFiles { true }
+            ArielIntent.ClearUploadFiles -> {
+                removeUploadFiles { true }
+                removeUploadSnsFiles { true }
+            }
+            is ArielIntent.RemoveSnsFile -> removeUploadSnsFiles { it.key == intent.key }
+            is ArielIntent.OnSharedSnsUrlReceived -> onSharedSnsUrlReceived(intent.url)
+            is ArielIntent.OnDirectSharedSnsUrlReceived ->
+                onDirectSharedSnsUrlReceived(intent.url, intent.targetDeviceId)
+            ArielIntent.CancelSnsExtract -> uploadSnsQueue.cancel()
+            ArielIntent.CancelDirectSnsExtract -> cancelDirectSnsImport()
+            is ArielIntent.RemoveDirectSnsFile -> _state.update { current ->
+                if (current.directTransfer.isSending) {
+                    current
+                } else {
+                    current.copy(
+                        directTransfer = current.directTransfer.copy(
+                            sns = current.directTransfer.sns.without { it.key == intent.key },
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
+            ArielIntent.OpenSnsSettings -> {
+                navigate(ScreenRoute.SETTINGS)
+                updateSnsSettings { it.copy(reveal = true) }
+            }
+            ArielIntent.SnsSettingsRevealed -> updateSnsSettings { it.copy(reveal = false) }
+            is ArielIntent.OpenSnsLogin -> {
+                if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+                    updateSnsSettings { it.copy(errorMessage = null) }
+                    effectChannel.trySend(ArielEffect.LaunchSnsLogin(intent.provider))
+                }
+            }
+            is ArielIntent.SnsLoginFinished -> loadSnsSessions(intent.errorMessage)
+            is ArielIntent.DisconnectSnsSession -> disconnectSnsSession(intent.provider)
             is ArielIntent.TitleChanged -> _state.update {
                 it.copy(titleInput = limitTrimmed(intent.value, TITLE_MAX_LENGTH))
             }
@@ -536,6 +595,7 @@ class ArielViewModel(
                         directTransfer = current.directTransfer.copy(
                             bundleFiles = emptyList(),
                             files = emptyList(),
+                            sns = current.directTransfer.sns.without { true },
                             errorMessage = null,
                         ),
                     )
@@ -544,6 +604,8 @@ class ArielViewModel(
             is ArielIntent.SetDirectStep -> {
                 if (_state.value.directTransfer.isSending) return
                 val targetStep = intent.step.coerceIn(1, 2)
+                // The device step stays closed while the media of a link are being read.
+                if (targetStep == 2 && _state.value.directTransfer.sns.isExtracting) return
                 _state.update { it.copy(directTransfer = it.directTransfer.copy(step = targetStep, errorMessage = null)) }
                 if (targetStep == 2) refreshDirectTargets()
             }
@@ -635,7 +697,7 @@ class ArielViewModel(
                     uploadFiles = merged,
                     dialogue = line(
                         when {
-                            merged.size >= MANY_FILES_THRESHOLD -> DialogueAction.MANY_FILES
+                            merged.size + it.uploadSns.files.size >= MANY_FILES_THRESHOLD -> DialogueAction.MANY_FILES
                             it.isStorageHigh() -> DialogueAction.STORAGE_HIGH
                             else -> DialogueAction.ENTER_UPLOAD
                         },
@@ -673,7 +735,7 @@ class ArielViewModel(
     }
 
     /** Attaches shared files to the direct transfer at its device step. A finished transfer is replaced. */
-    private fun stageDirectShare(files: List<UploadFileDraft>, targetDeviceId: String?) {
+    private fun stageDirectShare(files: List<UploadFileDraft>, targetDeviceId: String?, step: Int = 2) {
         explicitDirectTargetRequested = targetDeviceId != null
         _state.update {
             val held = it.directTransfer
@@ -687,12 +749,277 @@ class ArielViewModel(
             }
             it.copy(
                 directTransfer = draft.copy(
-                    step = 2,
+                    // The device step stays closed while a link is read, and opens after it where it was wanted:
+                    // for shared files, and for a link shared to a picked device.
+                    step = if (draft.sns.isExtracting) 1 else step,
                     files = mergeDrafts(draft.files, files),
+                    advanceAfterSnsImport = if (step == 2) draft.sns.isExtracting else targetDeviceId != null,
                     selectedTargetId = targetDeviceId ?: draft.selectedTargetId,
                     errorMessage = null,
                 ),
             )
+        }
+    }
+
+    private fun updateUploadSns(change: (SnsPickUiState) -> SnsPickUiState) = _state.update {
+        it.copy(uploadSns = change(it.uploadSns))
+    }
+
+    private fun updateSnsSettings(change: (SnsSettingsUiState) -> SnsSettingsUiState) = _state.update {
+        it.copy(snsSettings = change(it.snsSettings))
+    }
+
+    private fun SnsPickUiState.busy(busy: Boolean): SnsPickUiState =
+        copy(isExtracting = busy, errorMessage = if (busy) null else errorMessage)
+
+    private fun removeUploadSnsFiles(isRemoved: (SnsStagedItem) -> Boolean) {
+        if (_state.value.isUploading) return
+        cancelEvictionCheck()
+        _state.update {
+            it.copy(uploadSns = it.uploadSns.without(isRemoved), uploadEviction = null, errorMessage = null)
+        }
+    }
+
+    private fun onSharedSnsUrlReceived(url: String) {
+        if (_state.value.directTransfer.isSending) return
+        if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+            clearStatusDialogueRevert()
+            updateShownStorage { it.copy(viewStorageId = null) }
+            _state.update {
+                it.copy(
+                    dialogue = line(if (it.isStorageHigh()) DialogueAction.STORAGE_HIGH else DialogueAction.ENTER_UPLOAD),
+                    errorMessage = null,
+                    noticeMessage = null,
+                )
+            }
+            setRoute(ScreenRoute.UPLOAD)
+            loadTagsForUpload()
+            uploadSnsQueue.add(url)
+        } else {
+            isLatestPendingShareDirect = false
+            _state.update { it.copy(pendingSharedSnsUrls = (it.pendingSharedSnsUrls + url).distinct()) }
+            setRoute(ScreenRoute.CONNECTION)
+        }
+    }
+
+    private fun onDirectSharedSnsUrlReceived(url: String, targetDeviceId: String?) {
+        if (isTransferInProgress()) return
+        if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+            stageDirectShare(emptyList(), targetDeviceId, step = 1)
+            setRoute(ScreenRoute.DIRECT_TRANSFER)
+            refreshDirectTargets()
+            directSnsQueue.add(url)
+        } else {
+            isLatestPendingShareDirect = true
+            _state.update {
+                it.copy(
+                    pendingDirectSharedSnsUrls = (it.pendingDirectSharedSnsUrls + url).distinct(),
+                    pendingDirectTargetDeviceId = targetDeviceId,
+                )
+            }
+            setRoute(ScreenRoute.CONNECTION)
+        }
+    }
+
+    private fun cancelDirectSnsImport() {
+        _state.update { it.copy(directTransfer = it.directTransfer.copy(advanceAfterSnsImport = false)) }
+        directSnsQueue.cancel()
+    }
+
+    private fun onDirectSnsImportFinished() {
+        val dt = _state.value.directTransfer
+        if (!dt.advanceAfterSnsImport) return
+        _state.update { it.copy(directTransfer = it.directTransfer.copy(advanceAfterSnsImport = false)) }
+        if (dt.sns.errorMessage == null && dt.sns.files.isNotEmpty() && _state.value.route == ScreenRoute.DIRECT_TRANSFER) {
+            onIntent(ArielIntent.SetDirectStep(2))
+        }
+    }
+
+    /** Leaving a screen stops what it was reading. */
+    private fun leaveSnsScreen(from: ScreenRoute, to: ScreenRoute) {
+        if (from == to) return
+        when (from) {
+            ScreenRoute.UPLOAD -> {
+                uploadSnsQueue.cancel()
+                updateUploadSns { it.copy(errorMessage = null) }
+            }
+            ScreenRoute.DIRECT_TRANSFER -> {
+                cancelDirectSnsImport()
+                _state.update {
+                    it.copy(directTransfer = it.directTransfer.copy(sns = it.directTransfer.sns.copy(errorMessage = null)))
+                }
+            }
+            ScreenRoute.SETTINGS -> updateSnsSettings { it.copy(errorMessage = null, reveal = false) }
+            else -> Unit
+        }
+    }
+
+    private fun clearSnsState() {
+        uploadSnsQueue.cancel()
+        directSnsQueue.cancel()
+        snsSessionsJob?.cancel()
+        snsSessionsJob = null
+        _state.update { it.copy(uploadSns = SnsPickUiState(), snsSettings = SnsSettingsUiState()) }
+    }
+
+    private suspend fun importSnsMedia(url: String, direct: Boolean) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        val held = if (direct) snapshot.directTransfer.sns else snapshot.uploadSns
+        if (held.files.any { it.requestUrl == url }) return
+        var activeUrl = snapshot.serverUrl
+        suspend fun extract(serverUrl: String) =
+            withContext(ioDispatcher) { backendClient.extractSnsMedia(serverUrl, deviceId, url) }
+        try {
+            val job = try {
+                extract(activeUrl)
+            } catch (e: IOException) {
+                // A server that answers with an error, or takes too long, is not looked for on another port.
+                if (e is InterruptedIOException) throw e
+                activeUrl = tryFallbackServerPort(activeUrl, e) ?: throw e
+                extract(activeUrl)
+            }
+            if (!isCurrent(activeUrl, deviceId)) return
+            val items = job.files.sortedBy { it.sortOrder }.map { SnsStagedItem(job.jobId, url, it, job.expiresAt) }
+            if (direct) {
+                _state.update {
+                    val dt = it.directTransfer
+                    it.copy(
+                        directTransfer = dt.copy(
+                            phase = DirectTransferPhase.COMPOSE,
+                            sns = dt.sns.with(dt.files, items),
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } else {
+                cancelEvictionCheck()
+                _state.update { it.copy(uploadSns = it.uploadSns.with(it.uploadFiles, items), uploadEviction = null) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isCurrent(activeUrl, deviceId) || handleRevoked(e)) return
+            val message = if (handlePendingForbidden(e)) "기기 승인이 필요합니다 (403)" else describeSnsError(e, url)
+            if (direct) {
+                _state.update {
+                    it.copy(directTransfer = it.directTransfer.copy(sns = it.directTransfer.sns.copy(errorMessage = message)))
+                }
+            } else {
+                updateUploadSns { it.copy(errorMessage = message) }
+            }
+        }
+    }
+
+    /** A 401 of an SNS login must not read as a failure of the device. */
+    private fun describeSnsError(error: Throwable, url: String): String = when (error) {
+        is ArielApiException -> {
+            val provider = (error.details as? JsonObject)?.get("provider")?.let { it as? JsonPrimitive }?.content
+            val service = SnsService.of(provider) ?: SnsUrlParser.parse(url)?.service
+            snsErrorMessage(error.code, service?.label) ?: describeError(error)
+        }
+        is InterruptedIOException -> "미디어를 불러오는 시간이 너무 오래 걸렸어요"
+        else -> describeError(error)
+    }
+
+    /** Deletes a job on the server once no file of it is listed any more, however it left the lists. */
+    private fun releaseDroppedSnsJobs() {
+        viewModelScope.launch {
+            var held = emptyMap<String, Pair<String, String>>()
+            _state.map { state ->
+                val listed = state.uploadSns.files + state.directTransfer.sns.files + state.directTransfer.sentSns.files
+                Triple(state.serverUrl, state.deviceId, listed.mapTo(LinkedHashSet()) { it.jobId })
+            }.distinctUntilChanged().collect { (serverUrl, deviceId, jobIds) ->
+                held.filterKeys { it !in jobIds }.forEach { (jobId, origin) ->
+                    launch {
+                        try {
+                            withContext(ioDispatcher) { backendClient.deleteSnsJob(origin.first, origin.second, jobId) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // The server removes what is left once it expires.
+                        }
+                    }
+                }
+                held = if (deviceId == null) emptyMap() else jobIds.associateWith { serverUrl to deviceId }
+            }
+        }
+    }
+
+    private fun loadSnsSessions(loginError: String? = null) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return
+        snsSessionsJob?.cancel()
+        updateSnsSettings { it.copy(busyProvider = null, errorMessage = loginError) }
+        snsSessionsJob = viewModelScope.launch {
+            try {
+                val sessions = withContext(ioDispatcher) { backendClient.getSnsSessions(snapshot.serverUrl, deviceId) }
+                if (isCurrent(snapshot.serverUrl, deviceId)) updateSnsSettings { it.copy(sessions = sessions) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(snapshot.serverUrl, deviceId) && !handleRevoked(e)) {
+                    updateSnsSettings { it.copy(errorMessage = loginError ?: "SNS 연동 상태를 불러오지 못했어요") }
+                }
+            }
+        }
+    }
+
+    private fun disconnectSnsSession(provider: SnsLoginProvider) {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED || snapshot.snsSettings.busyProvider != null) return
+        snsSessionsJob?.cancel()
+        updateSnsSettings { it.copy(busyProvider = provider.id, errorMessage = null) }
+        snsSessionsJob = viewModelScope.launch {
+            try {
+                val sessions = withContext(ioDispatcher) {
+                    backendClient.deleteSnsSession(snapshot.serverUrl, deviceId, provider.id)
+                }
+                if (isCurrent(snapshot.serverUrl, deviceId)) {
+                    updateSnsSettings { it.copy(sessions = sessions, busyProvider = null) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(snapshot.serverUrl, deviceId) && !handleRevoked(e)) {
+                    updateSnsSettings { it.copy(busyProvider = null, errorMessage = describeError(e)) }
+                }
+            }
+        }
+    }
+
+    private fun findSnsItem(key: String): SnsStagedItem? {
+        val state = _state.value
+        return (state.uploadSns.files + state.directTransfer.sns.files + state.directTransfer.sentSns.files)
+            .firstOrNull { it.key == key }
+    }
+
+    suspend fun loadSnsThumbnail(key: String): ByteArray? = loadSnsBytes(key) { serverUrl, deviceId, item ->
+        backendClient.fetchSnsThumbnailBytes(serverUrl, deviceId, item.jobId, item.file.id)
+    }
+
+    suspend fun loadSnsPreviewImage(file: FileDto): ByteArray? = loadSnsBytes(file.id) { serverUrl, deviceId, item ->
+        backendClient.fetchSnsPreviewBytes(serverUrl, deviceId, item.jobId, item.file.id)
+    }
+
+    private suspend fun loadSnsBytes(
+        key: String,
+        load: suspend (serverUrl: String, deviceId: String, item: SnsStagedItem) -> ByteArray?,
+    ): ByteArray? {
+        val snapshot = _state.value
+        val deviceId = snapshot.deviceId ?: return null
+        if (snapshot.deviceStatus != DeviceStatus.APPROVED) return null
+        val item = findSnsItem(key) ?: return null
+        return try {
+            withContext(ioDispatcher) { load(snapshot.serverUrl, deviceId, item) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(snapshot.serverUrl, deviceId)) handleRevoked(e)
+            null
         }
     }
 
@@ -842,6 +1169,7 @@ class ArielViewModel(
 
     /** Every way out of the download screen also ends its delete mode. */
     private fun setRoute(route: ScreenRoute) {
+        leaveSnsScreen(_state.value.route, route)
         cancelEvictionCheck()
         shareCheckJob?.cancel()
         updateShownStorage {
@@ -1090,6 +1418,7 @@ class ArielViewModel(
             loadTagsForUpload()
         } else if (route == ScreenRoute.SETTINGS && _state.value.deviceStatus == DeviceStatus.APPROVED) {
             loadData(allowStorageHighLine = false, quiet = true)
+            loadSnsSessions()
             loadShareAddress(onFailure = { message ->
                 updateShareAddress { if (it.address == null) it.copy(errorMessage = message) else it }
             })
@@ -1218,8 +1547,11 @@ class ArielViewModel(
 
     private fun onApproved() {
         clearStatusDialogueRevert()
-        val hasShared = _state.value.pendingSharedFiles.isNotEmpty()
+        val sharedUrls = _state.value.pendingSharedSnsUrls
+        val directUrls = _state.value.pendingDirectSharedSnsUrls
+        val hasShared = _state.value.pendingSharedFiles.isNotEmpty() || sharedUrls.isNotEmpty()
         val directFiles = _state.value.pendingDirectSharedFiles
+        val hasDirect = directFiles.isNotEmpty() || directUrls.isNotEmpty()
         val directTargetId = _state.value.pendingDirectTargetDeviceId
         _state.update {
             it.copy(
@@ -1228,16 +1560,20 @@ class ArielViewModel(
                 pendingSharedFiles = emptyList(),
                 pendingDirectSharedFiles = emptyList(),
                 pendingDirectTargetDeviceId = null,
+                pendingSharedSnsUrls = emptyList(),
+                pendingDirectSharedSnsUrls = emptyList(),
             )
         }
-        val opensDirect = directFiles.isNotEmpty() && (isLatestPendingShareDirect || !hasShared)
-        if (directFiles.isNotEmpty()) stageDirectShare(directFiles, directTargetId)
+        val opensDirect = hasDirect && (isLatestPendingShareDirect || !hasShared)
+        if (hasDirect) stageDirectShare(directFiles, directTargetId, step = if (directUrls.isEmpty()) 2 else 1)
         if (opensDirect) {
             setRoute(ScreenRoute.DIRECT_TRANSFER)
             refreshDirectTargets()
         } else if (hasShared) {
             setRoute(ScreenRoute.UPLOAD)
         }
+        directUrls.forEach(directSnsQueue::add)
+        sharedUrls.forEach(uploadSnsQueue::add)
         loadData(allowStorageHighLine = false)
         maybeAutoCheckAppUpdate()
         syncDirectTransferState()
@@ -1297,6 +1633,7 @@ class ArielViewModel(
         clearStatusDialogueRevert()
         resetAppUpdate()
         cancelAndClearDirectTransferState()
+        clearSnsState()
         _state.update {
             it.withoutBundles().copy(
                 deviceStatus = DeviceStatus.REVOKED,
@@ -1308,6 +1645,7 @@ class ArielViewModel(
     }
 
     private fun cancelAndClearDirectTransferState() {
+        directSnsQueue.cancel()
         explicitDirectTargetRequested = false
         directTargetsJob?.cancel()
         directTargetsJob = null
@@ -1735,6 +2073,7 @@ class ArielViewModel(
         clearStatusDialogueRevert()
         resetAppUpdate()
         cancelAndClearDirectTransferState()
+        clearSnsState()
         // The devices of the previous server say nothing about this one.
         directShareShortcuts.clear()
         val registration = preferencesStore.getDeviceRegistration(serverUrl)
@@ -1757,6 +2096,7 @@ class ArielViewModel(
         is com.arieldrop.app.core.network.DestinationIOException -> false
         is IOException -> true
         is ArielApiException -> when {
+            error.code.startsWith("SNS_") -> false
             error.code == "INVALID_RESPONSE" -> true
             error.statusCode in 300..399 -> true
             error.statusCode == 404 && (error.code == "NOT_FOUND" || error.code == "HTTP_404") -> true
@@ -2011,6 +2351,7 @@ class ArielViewModel(
         _state.update {
             it.copy(
                 uploadFiles = merged,
+                uploadSns = it.uploadSns.copy(errorMessage = null),
                 uploadEviction = null,
                 dialogue = if (shouldSpeakMany) {
                     line(DialogueAction.MANY_FILES)
@@ -2047,9 +2388,12 @@ class ArielViewModel(
 
     private fun submitUpload(evictionConfirmed: Boolean) {
         val snapshot = _state.value
-        if (snapshot.isUploading) return
-        val files = snapshot.uploadFiles
-        if (files.isEmpty()) return
+        if (snapshot.isUploading || snapshot.uploadSns.isExtracting) return
+        val items = pickedItems(snapshot.uploadFiles, snapshot.uploadSns)
+        if (items.isEmpty()) return
+        val files = items.filterIsInstance<PickedItem.Local>().map { it.draft }
+        val snsSources = snsSourcesOf(items)
+        val itemOrder = itemOrderOf(emptyList(), items)
         val deviceId = snapshot.deviceId
         if (deviceId == null || snapshot.deviceStatus != DeviceStatus.APPROVED) {
             failUpload("기기 승인이 필요합니다")
@@ -2086,7 +2430,12 @@ class ArielViewModel(
         val title = snapshot.titleInput.trim().ifEmpty { null }
         val memo = snapshot.memoInput.trim().ifEmpty { null }
         val tags = tagged.uploadTags
-        val knownTotal = if (files.any { it.sizeBytes < 0L }) -1L else knownSum
+        // Extracted media are on the server already, so only the picked files are on their way.
+        val knownTotal = if (files.isEmpty() || files.any { it.sizeBytes < 0L }) {
+            -1L
+        } else {
+            files.sumOf { it.sizeBytes }
+        }
         val token = ++uploadToken
         _state.update {
             it.copy(
@@ -2105,6 +2454,7 @@ class ArielViewModel(
                     withContext(ioDispatcher) {
                         backendClient.uploadBundle(
                             url, deviceId, storageId, title, memo, files, uploadSourceReader, tags,
+                            snsSources, itemOrder,
                         ) { progress ->
                             bytesSent = maxOf(bytesSent, progress.bytesTransferred)
                             _state.update {
@@ -2119,7 +2469,8 @@ class ArielViewModel(
                     throw e
                 } catch (e: Exception) {
                     // Only retry upload on another port when no payload bytes were written yet.
-                    if (bytesSent == 0L) {
+                    // Without picked files no byte tells whether the server got the request.
+                    if (bytesSent == 0L && (files.isNotEmpty() || e is ConnectException)) {
                         val fallback = tryFallbackServerPort(activeUrl, e) ?: throw e
                         activeUrl = fallback
                         uploadAction(fallback)
@@ -2131,7 +2482,10 @@ class ArielViewModel(
                 val uploadedUris = files.mapTo(HashSet()) { it.uriString }
                 val stillCurrent = isCurrent(activeUrl, deviceId)
                 val beforeUploadDone = _state.value
-                val hasRemainingUploadFiles = beforeUploadDone.uploadFiles.any { it.uriString !in uploadedUris }
+                val uploadedSnsKeys = items.filterIsInstance<PickedItem.Sns>().mapTo(HashSet()) { it.key }
+                val hasRemainingUploadFiles = beforeUploadDone.uploadFiles.any { it.uriString !in uploadedUris } ||
+                    beforeUploadDone.uploadSns.files.any { it.key !in uploadedSnsKeys } ||
+                    beforeUploadDone.uploadSns.isExtracting
                 val shouldOpenDownload =
                     stillCurrent && beforeUploadDone.route == ScreenRoute.UPLOAD && !hasRemainingUploadFiles
                 val previousStorageId = beforeUploadDone.storage?.id
@@ -2142,6 +2496,7 @@ class ArielViewModel(
                 _state.update {
                     val cleared = it.copy(
                         uploadFiles = it.uploadFiles.filterNot { draft -> draft.uriString in uploadedUris },
+                        uploadSns = it.uploadSns.without { item -> item.key in uploadedSnsKeys },
                         titleInput = "",
                         memoInput = "",
                         uploadTags = emptyList(),
@@ -2207,10 +2562,16 @@ class ArielViewModel(
                     val pending = !revoked && handlePendingForbidden(e)
                     if (!revoked) {
                         clearStatusDialogueRevert()
+                        val expiredSns = e is ArielApiException && e.code == "SNS_JOB_NOT_FOUND"
                         _state.update {
                             it.copy(
+                                uploadSns = if (expiredSns) it.uploadSns.withoutExpired(System.currentTimeMillis()) else it.uploadSns,
                                 dialogue = line(DialogueAction.UPLOAD_FAIL),
-                                errorMessage = if (pending) "기기 승인이 필요합니다 (403)" else describeError(e, FailureContext.UPLOAD),
+                                errorMessage = when {
+                                    pending -> "기기 승인이 필요합니다 (403)"
+                                    expiredSns -> snsErrorMessage("SNS_JOB_NOT_FOUND")
+                                    else -> describeError(e, FailureContext.UPLOAD)
+                                },
                                 noticeMessage = null,
                             )
                         }
@@ -3627,6 +3988,7 @@ class ArielViewModel(
     private fun openBundleDirectTransfer(bundle: BundleDto) {
         if (_state.value.directTransfer.isSending) return
         clearStatusDialogueRevert()
+        directSnsQueue.cancel()
         explicitDirectTargetRequested = false
         _state.update { current ->
             current.copy(
@@ -3685,7 +4047,7 @@ class ArielViewModel(
     private fun submitDirectTransfer() {
         val snapshot = _state.value
         val dt = snapshot.directTransfer
-        if (dt.isSending) return
+        if (dt.isSending || dt.sns.isExtracting) return
         val deviceId = snapshot.deviceId ?: return
         if (snapshot.deviceStatus != DeviceStatus.APPROVED) {
             _state.update { it.copy(directTransfer = it.directTransfer.copy(errorMessage = "기기 승인이 필요합니다")) }
@@ -3720,7 +4082,11 @@ class ArielViewModel(
 
         val bundleIdSnapshot = dt.sourceBundleId?.takeIf { dt.bundleFiles.isNotEmpty() }
         val bundleFilesSnapshot = dt.bundleFiles
-        val filesSnapshot = dt.files
+        val itemsSnapshot = pickedItems(dt.files, dt.sns)
+        val filesSnapshot = itemsSnapshot.filterIsInstance<PickedItem.Local>().map { it.draft }
+        val snsSources = snsSourcesOf(itemsSnapshot)
+        val itemOrder = itemOrderOf(bundleFilesSnapshot.map { it.id }.takeIf { bundleIdSnapshot != null }.orEmpty(), itemsSnapshot)
+        val snsSnapshot = dt.sns
         val token = ++directSendToken
         directSendJob?.cancel()
         _state.update {
@@ -3749,6 +4115,8 @@ class ArielViewModel(
                             onProgress = {},
                             sourceBundleId = bundleIdSnapshot,
                             sourceFileIds = bundleFilesSnapshot.map { it.id },
+                            snsSources = snsSources,
+                            itemOrder = itemOrder,
                         )
                     }
                 }
@@ -3760,8 +4128,10 @@ class ArielViewModel(
                             phase = DirectTransferPhase.SUCCESS,
                             sentBundleFiles = bundleFilesSnapshot,
                             sentFiles = filesSnapshot,
+                            sentSns = snsSnapshot,
                             bundleFiles = emptyList(),
                             files = emptyList(),
+                            sns = SnsPickUiState(),
                             lastTargetName = response.transfer.targetDeviceName?.takeIf { it.isNotBlank() } ?: target.name,
                             isSending = false,
                             hasUnseenResult = cur.route != ScreenRoute.DIRECT_TRANSFER,
@@ -3780,6 +4150,22 @@ class ArielViewModel(
                 if (token != directSendToken || !isCurrent(activeUrl, deviceId)) return@launch
                 if (handleRevoked(e)) return@launch
                 handlePendingForbidden(e)
+                val expiredSns = e is ArielApiException && e.code == "SNS_JOB_NOT_FOUND"
+                if (expiredSns) {
+                    val expiredMessage = snsErrorMessage("SNS_JOB_NOT_FOUND")
+                    _state.update { cur ->
+                        cur.copy(
+                            directTransfer = cur.directTransfer.copy(
+                                phase = DirectTransferPhase.COMPOSE,
+                                step = 1,
+                                isSending = false,
+                                sns = cur.directTransfer.sns.withoutExpired(System.currentTimeMillis()).copy(errorMessage = expiredMessage),
+                                errorMessage = null,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
                 val message = when {
                     e is ArielApiException && e.statusCode == 413 ->
                         "직접 전송 임시 저장소 용량(10GB)이 부족해서 보낼 수 없어요."

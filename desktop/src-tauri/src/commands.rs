@@ -21,7 +21,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 use crate::{
     clipboard::{self, ClipboardContent},
-    intake, os_menu, shortcut, system, window,
+    intake, os_menu, shortcut, sns_login, system, window,
 };
 
 /// Left behind by an update so that the new version opens its window.
@@ -189,22 +189,49 @@ pub fn read_clipboard() -> ClipboardContent {
     clipboard::read_system_clipboard()
 }
 
-/// Lists the copied files or the captured picture of the clipboard. Nothing when it holds neither.
+#[derive(Default, Serialize)]
+struct Pasted {
+    files: Vec<PickedFile>,
+    /// Copied text, only when there are no files and no picture.
+    text: Option<String>,
+}
+
+/// Lists the copied files or the captured picture of the clipboard, or hands over its text.
 #[tauri::command]
-async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
-    let paste = move || -> Result<Vec<PickedFile>> {
+async fn paste_clipboard(app: AppHandle) -> Result<Pasted> {
+    let paste = move || -> Result<Pasted> {
         match read_clipboard() {
-            ClipboardContent::Files(paths) => Ok(register_files(&app, paths)),
+            ClipboardContent::Files(paths) => {
+                Ok(Pasted { files: register_files(&app, paths), ..Pasted::default() })
+            }
             ClipboardContent::Image { width, height, rgba } => {
                 let dir = app.path().app_local_data_dir().map_err(failed)?.join(clipboard::FOLDER);
                 let now = chrono::Local::now();
                 let file = clipboard::save_clipboard_image(&dir, width, height, &rgba, now).map_err(failed)?;
-                Ok(vec![register_ephemeral_file(&app, file)])
+                Ok(Pasted { files: vec![register_ephemeral_file(&app, file)], ..Pasted::default() })
             }
-            ClipboardContent::Empty => Ok(Vec::new()),
+            ClipboardContent::Text(text) => Ok(Pasted { text: Some(text), ..Pasted::default() }),
+            ClipboardContent::Empty => Ok(Pasted::default()),
         }
     };
     tauri::async_runtime::spawn_blocking(paste).await.map_err(failed)?
+}
+
+/// Like [`paste_clipboard`], for files alone.
+#[tauri::command]
+async fn paste_files(app: AppHandle) -> Result<Vec<PickedFile>> {
+    Ok(paste_clipboard(app).await?.files)
+}
+
+/// Has the server fetch the media of a post. Canceling the job ends that.
+#[tauri::command]
+async fn extract_sns(engine: App<'_>, job: String, url: String) -> Result<Value> {
+    engine.extract_sns(&job, &url).await
+}
+
+#[tauri::command]
+async fn open_sns_login(app: AppHandle, engine: App<'_>, provider: String) -> Result<sns_login::Outcome> {
+    sns_login::open(&app, &engine, &provider).await
 }
 
 /// Has the server make a PDF of a locked document, or of a picked file, and returns its id.
@@ -278,9 +305,14 @@ async fn upload_bundle(
     memo: String,
     tags: Option<Vec<String>>,
     files: Vec<String>,
+    sns_sources: Option<String>,
+    item_order: Option<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.upload_bundle(&job, storage.as_deref(), &title, &memo, &tags.unwrap_or_default(), files).await
+    let tags = tags.unwrap_or_default();
+    engine
+        .upload_bundle(&job, storage.as_deref(), &title, &memo, &tags, files, sns_sources, item_order)
+        .await
 }
 
 #[tauri::command]
@@ -304,6 +336,7 @@ async fn update_bundle(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn send_direct(
     engine: App<'_>,
     picked: State<'_, PickedFiles>,
@@ -312,13 +345,15 @@ async fn send_direct(
     source_bundle_id: Option<String>,
     source_file_ids: Option<Vec<String>>,
     files: Vec<String>,
+    sns_sources: Option<String>,
+    item_order: Option<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
     let source = match (source_bundle_id.as_deref(), source_file_ids.as_deref()) {
         (Some(bundle_id), Some(file_ids)) if !file_ids.is_empty() => Some((bundle_id, file_ids)),
         _ => None,
     };
-    engine.send_direct(&job, &target, source, files).await
+    engine.send_direct(&job, &target, source, files, sns_sources, item_order).await
 }
 
 #[tauri::command]
@@ -478,7 +513,19 @@ async fn install_update(app: AppHandle, engine: App<'_>) -> Result<()> {
     app.restart()
 }
 
+/// Runs the commands for the pages of this app alone. Tauri refuses pages from elsewhere as well.
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
+    let run = commands();
+    move |invoke| {
+        if invoke.message.webview_ref().label() != window::LABEL {
+            invoke.resolver.reject("forbidden");
+            return true;
+        }
+        run(invoke)
+    }
+}
+
+fn commands() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         get_state,
         register,
@@ -487,7 +534,10 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         rename,
         request,
         pick_files,
+        paste_clipboard,
         paste_files,
+        extract_sns,
+        open_sns_login,
         forget_files,
         open_document,
         close_document,

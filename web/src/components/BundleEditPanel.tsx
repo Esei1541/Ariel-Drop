@@ -10,6 +10,7 @@ import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
+import { toUploadItems } from '../utils/snsFiles';
 import type { EvictionSummary, FileDto } from '../types/api';
 import { isPreviewableFile } from '../document/documentTypes';
 import { formatBytes } from '../utils/format';
@@ -269,7 +270,7 @@ export function BundleEditPanel({
         memo,
         tags: nextTags,
         keepFileIds: keptExistingFiles.map((file) => file.id),
-        newFiles: draft.items.map((item) => item.file),
+        newFiles: toUploadItems(draft.items.map((item) => item.file)).files,
         signal: controller.signal,
         onProgress: (next) => {
           if (!mountedRef.current || controllerRef.current !== controller) return;

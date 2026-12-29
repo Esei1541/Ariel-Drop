@@ -573,14 +573,15 @@ const CTRL_V = { key: 'v', ctrlKey: true };
 
 describe('desktop app clipboard', () => {
   const picked = (id: string, name: string) => ({ id, name, mimeType: 'image/png', size: 5 });
+  const pasted = (...files: ReturnType<typeof picked>[]) => ({ files, text: null });
 
   it('adds what the app reads from the clipboard on Ctrl+V, Command+V and the paste menu', async () => {
     await open(makeState());
     await click(screen.getByTestId('pc-nav-upload'));
     let count = 0;
-    app.commands.paste_files = () => {
+    app.commands.paste_clipboard = () => {
       count += 1;
-      return [picked(`p${count}`, `캡처 ${count}.png`)];
+      return pasted(picked(`p${count}`, `캡처 ${count}.png`));
     };
 
     expect(await keyDown(CTRL_V)).toBe(true);
@@ -592,10 +593,10 @@ describe('desktop app clipboard', () => {
     expect(await keyDown({ ...CTRL_V, altKey: true })).toBe(false);
     expect(await keyDown({ key: 'v' })).toBe(false);
     expect(await keyDown({ key: 'c', ctrlKey: true })).toBe(false);
-    expect(called('paste_files')).toHaveLength(2);
+    expect(called('paste_clipboard')).toHaveLength(2);
 
     expect(await pasteEvent()).toBe(true);
-    expect(called('paste_files')).toHaveLength(3);
+    expect(called('paste_clipboard')).toHaveLength(3);
     expect(screen.getByAltText('캡처 3.png')).toBeInTheDocument();
 
     app.commands.upload_bundle = () => new Promise(() => {});
@@ -606,16 +607,16 @@ describe('desktop app clipboard', () => {
   it('leaves text pasted into the fields alone and asks the app only when the clipboard has no text', async () => {
     await open(makeState());
     await click(screen.getByTestId('pc-nav-upload'));
-    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    app.commands.paste_clipboard = () => pasted(picked('p1', '캡처.png'));
     const title = screen.getByTestId('upload-title-input');
     title.focus();
 
     expect(await keyDown(CTRL_V, title)).toBe(false);
     expect(await pasteEvent(title, '붙여넣은 글')).toBe(false);
-    expect(called('paste_files')).toEqual([]);
+    expect(called('paste_clipboard')).toEqual([]);
 
     expect(await pasteEvent(title)).toBe(true);
-    expect(called('paste_files')).toHaveLength(1);
+    expect(called('paste_clipboard')).toHaveLength(1);
     expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
   });
 
@@ -623,27 +624,27 @@ describe('desktop app clipboard', () => {
     await open(makeState());
     await click(screen.getByTestId('pc-nav-upload'));
     let answer: (files: unknown) => void = () => {};
-    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+    app.commands.paste_clipboard = () => new Promise((resolve) => (answer = resolve));
 
     await keyDown(CTRL_V);
     await keyDown(CTRL_V);
     await keyDown(CTRL_V);
-    expect(called('paste_files')).toHaveLength(1);
-    await act(async () => answer([]));
+    expect(called('paste_clipboard')).toHaveLength(1);
+    await act(async () => answer(pasted()));
     expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
 
-    app.commands.paste_files = () =>
+    app.commands.paste_clipboard = () =>
       Promise.reject({ status: 0, code: 'CLIPBOARD', message: '클립보드를 읽지 못했습니다' });
     await keyDown(CTRL_V);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByTestId('upload-file-list')).not.toBeInTheDocument();
 
-    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    app.commands.paste_clipboard = () => pasted(picked('p1', '캡처.png'));
     await keyDown(CTRL_V);
     expect(screen.getByAltText('캡처.png')).toBeInTheDocument();
 
     // Korean IME delivers key 'ㅍ' with code 'KeyV' for Ctrl+V.
-    app.commands.paste_files = () => [picked('p2', '한글IME.png')];
+    app.commands.paste_clipboard = () => pasted(picked('p2', '한글IME.png'));
     expect(await keyDown({ key: 'ㅍ', code: 'KeyV', ctrlKey: true })).toBe(true);
     expect(screen.getByAltText('한글IME.png')).toBeInTheDocument();
   });
@@ -652,21 +653,146 @@ describe('desktop app clipboard', () => {
     await open(makeState());
     await click(screen.getByTestId('pc-nav-upload'));
     let answer: (files: unknown) => void = () => {};
-    app.commands.paste_files = () => new Promise((resolve) => (answer = resolve));
+    app.commands.paste_clipboard = () => new Promise((resolve) => (answer = resolve));
     await keyDown(CTRL_V);
     await click(screen.getByTestId('panel-back-home-btn'));
-    await act(async () => answer([picked('late', '늦은 캡처.png')]));
+    await act(async () => answer(pasted(picked('late', '늦은 캡처.png'))));
     expect(called('forget_files').flatMap(({ ids }) => ids as string[])).toContain('late');
 
-    app.commands.paste_files = () => [picked('p1', '캡처.png')];
+    app.commands.paste_clipboard = () => pasted(picked('p1', '캡처.png'));
     await click(screen.getByTestId('pc-nav-upload'));
     await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
     app.commands.upload_bundle = () => new Promise(() => {});
     await click(screen.getByTestId('upload-submit-btn'));
-    const before = called('paste_files').length;
+    const before = called('paste_clipboard').length;
     expect(await keyDown(CTRL_V)).toBe(false);
     expect(await pasteEvent()).toBe(false);
-    expect(called('paste_files')).toHaveLength(before);
+    expect(called('paste_clipboard')).toHaveLength(before);
+  });
+});
+
+describe('desktop app SNS media', () => {
+  const LINK = 'https://x.com/sample_artist/status/1890';
+  const JOB = {
+    jobId: 'job-a',
+    provider: 'x',
+    sourceUrl: LINK,
+    title: null,
+    author: 'sample_artist',
+    expiresAt: Date.now() + 1_800_000,
+    files: [
+      {
+        id: 's1',
+        originalName: 'x_01.jpg',
+        mimeType: 'image/jpeg',
+        size: 10,
+        sha256: '',
+        width: 1,
+        height: 1,
+        durationSec: null,
+        hasThumbnail: true,
+        sortOrder: 0,
+      },
+    ],
+  };
+  const requested = (method: string) =>
+    called('request')
+      .filter((args) => args.method === method)
+      .map(({ path }) => path);
+
+  it('takes a copied link through the app, shows its media over ariel:// and sends it', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    app.commands.paste_clipboard = () => ({ files: [], text: `이거 봐 ${LINK}` });
+    app.commands.extract_sns = () => JOB;
+    expect(await keyDown(CTRL_V)).toBe(true);
+    expect(called('extract_sns')).toMatchObject([{ url: LINK, job: expect.any(String) }]);
+    expect(screen.getByAltText('x_01.jpg')).toHaveAttribute(
+      'src',
+      `ariel://localhost/${encodeURIComponent('api/v1/sns/jobs/job-a/files/s1/thumbnail')}`,
+    );
+
+    // A text without a link is left alone.
+    app.commands.paste_clipboard = () => ({ files: [], text: '그냥 글' });
+    await keyDown(CTRL_V);
+    expect(called('extract_sns')).toHaveLength(1);
+
+    app.commands.upload_bundle = () => new Promise(() => {});
+    await click(screen.getByTestId('upload-submit-btn'));
+    expect(called('upload_bundle')).toMatchObject([
+      {
+        files: [],
+        snsSources: JSON.stringify([{ jobId: 'job-a', fileIds: ['s1'] }]),
+        itemOrder: JSON.stringify([{ kind: 'sns', jobId: 'job-a', fileId: 's1' }]),
+      },
+    ]);
+  });
+
+  it('keeps the connection when a post needs a login, and ends the work of the server on leaving', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-upload'));
+    app.commands.paste_clipboard = () => ({ files: [], text: LINK });
+    app.commands.extract_sns = () =>
+      Promise.reject({
+        status: 401,
+        code: 'SNS_AUTH_REQUIRED',
+        message: '로그인이 필요한 게시물이에요',
+        details: { provider: 'x' },
+      });
+    await keyDown(CTRL_V);
+    expect(screen.getByTestId('sns-error-banner')).toHaveTextContent('설정에서 X 로그인을 연결해 주세요');
+    expect(screen.getByTestId('desk-status-pill')).toHaveTextContent('연결됨');
+
+    let finish: (job: unknown) => void = () => {};
+    app.commands.extract_sns = () => new Promise((resolve) => (finish = resolve));
+    await keyDown(CTRL_V);
+    expect(screen.getByTestId('sns-loading')).toBeInTheDocument();
+    await click(screen.getByTestId('panel-back-home-btn'));
+    const { job } = called('extract_sns')[1]!;
+    expect(called('cancel_job')).toEqual([{ job }]);
+    // It was done a moment before, so its media has to go as well.
+    await act(async () => finish(JOB));
+    expect(requested('DELETE')).toEqual(['/api/v1/sns/jobs/job-a']);
+  });
+
+  it('logs in through a window of the app and hears of a login that ends later', async () => {
+    const off = { connected: false, accountHint: null, updatedAt: null };
+    const on = { connected: true, accountHint: 'user_1', updatedAt: Date.UTC(2026, 11, 20, 3) };
+    const previous = app.commands.request;
+    app.commands.request = (args) => {
+      if (args.path === '/api/v1/sns/sessions') return { x: off, pixiv: off };
+      if (args.path === '/api/v1/sns/sessions/x') return { x: off, pixiv: on };
+      return previous?.(args);
+    };
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-settings'));
+    const card = screen.getByTestId('sns-settings-card');
+    // Right above the updates, below the address of the links.
+    expect(card.nextElementSibling).toBe(screen.getByTestId('desk-update-card'));
+    expect(card.previousElementSibling).toBe(screen.getByTestId('share-settings-card'));
+    expect(screen.queryByText('직접 입력')).toBeNull();
+
+    app.commands.open_sns_login = () => ({ cancelled: true, sessions: null });
+    await click(screen.getByRole('button', { name: 'X (Twitter) 로그인' }));
+    expect(screen.getByTestId('sns-status-x')).toHaveTextContent('미연결');
+    expect(screen.queryByTestId('sns-settings-error')).toBeNull();
+
+    app.commands.open_sns_login = () => ({ cancelled: false, sessions: { x: on, pixiv: off } });
+    await click(screen.getByRole('button', { name: 'X (Twitter) 로그인' }));
+    expect(called('open_sns_login')).toEqual([{ provider: 'x' }, { provider: 'x' }]);
+    expect(screen.getByTestId('sns-status-x')).toHaveTextContent('연결됨');
+    expect(screen.getByTestId('sns-account-x')).toHaveTextContent('user_1, 12월 20일 갱신');
+
+    await emit('sns-sessions', { x: on, pixiv: on });
+    expect(screen.getByTestId('sns-status-pixiv')).toHaveTextContent('연결됨');
+    await click(screen.getByRole('button', { name: 'X (Twitter) 연결 해제' }));
+    expect(requested('DELETE')).toEqual(['/api/v1/sns/sessions/x']);
+    expect(screen.getByTestId('sns-status-x')).toHaveTextContent('미연결');
+
+    app.commands.open_sns_login = () =>
+      Promise.reject({ status: 400, code: 'INVALID_SNS_SESSION', message: 'x' });
+    await click(screen.getByRole('button', { name: 'X (Twitter) 로그인' }));
+    expect(screen.getByTestId('sns-settings-error')).toHaveTextContent('세션 값이 올바르지 않아요');
   });
 });
 

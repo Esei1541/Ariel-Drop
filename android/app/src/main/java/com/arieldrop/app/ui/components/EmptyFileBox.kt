@@ -23,11 +23,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 
@@ -52,12 +54,27 @@ fun DashedBox(
     }
 }
 
-/** [DashedBox] with a spinner in place of the icon. */
+/** [DashedBox] with a spinner in place of the icon. With [onCancel] it can stop what it waits for. */
 @Composable
-fun DashedLoadingBox(text: String, modifier: Modifier = Modifier) {
-    DashedFrame(modifier = modifier, spacing = 10.dp) {
+fun DashedLoadingBox(
+    text: String,
+    modifier: Modifier = Modifier,
+    cancelTag: String = "",
+    onCancel: (() -> Unit)? = null,
+) {
+    DashedFrame(modifier = modifier, spacing = if (onCancel == null) 10.dp else 8.dp) {
         ArielSpinner(size = 34.dp, strokeWidth = 3.5.dp)
         DashedBoxText(text)
+        if (onCancel != null) {
+            ArielButton(
+                text = "취소",
+                onClick = onCancel,
+                height = 32.dp,
+                fontSize = 12.5f,
+                horizontalPadding = 16.dp,
+                modifier = Modifier.testTag(cancelTag),
+            )
+        }
     }
 }
 

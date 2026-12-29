@@ -1,4 +1,4 @@
-//! Copied files and captured pictures of the system clipboard.
+//! Copied files, captured pictures and texts of the system clipboard.
 
 use std::{
     io,
@@ -11,10 +11,14 @@ use chrono::{DateTime, Local};
 /// Where pasted pictures wait inside the data folder until the page lets go of them.
 pub const FOLDER: &str = "clipboard";
 
+/// More of a copied text is never looked at. Only links are of use.
+const MAX_TEXT_CHARS: usize = 16 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClipboardContent {
     Files(Vec<PathBuf>),
     Image { width: u32, height: u32, rgba: Vec<u8> },
+    Text(String),
     Empty,
 }
 
@@ -29,7 +33,17 @@ pub fn read_system_clipboard() -> ClipboardContent {
     }
     match clipboard.get_image() {
         Ok(image) => picture(image.width, image.height, image.bytes.into_owned()),
-        Err(_) => ClipboardContent::Empty,
+        Err(arboard::Error::ClipboardOccupied) => ClipboardContent::Empty,
+        Err(_) => clipboard.get_text().map_or(ClipboardContent::Empty, |copied| text(&copied)),
+    }
+}
+
+pub fn text(copied: &str) -> ClipboardContent {
+    let copied = copied.trim();
+    if copied.is_empty() {
+        ClipboardContent::Empty
+    } else {
+        ClipboardContent::Text(copied.chars().take(MAX_TEXT_CHARS).collect())
     }
 }
 
@@ -149,6 +163,14 @@ mod tests {
         assert_eq!(picture(2, 1, vec![9; 8]), image);
         assert_eq!(picture(2, 1, vec![9; 7]), ClipboardContent::Empty);
         assert_eq!(picture(0, 1, Vec::new()), ClipboardContent::Empty);
+    }
+
+    #[test]
+    fn takes_a_piece_of_a_text() {
+        assert_eq!(text(" \n"), ClipboardContent::Empty);
+        assert_eq!(text(" 글\n"), ClipboardContent::Text("글".into()));
+        let ClipboardContent::Text(piece) = text(&"글".repeat(MAX_TEXT_CHARS + 1)) else { panic!("a text") };
+        assert_eq!(piece.chars().count(), MAX_TEXT_CHARS);
     }
 
     #[test]

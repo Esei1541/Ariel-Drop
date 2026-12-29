@@ -1,6 +1,7 @@
 import { DeskFrame } from '../desktop/DeskFrame';
 import { QualityTabs } from './QualityTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from './ShareSettingsCard';
+import { SnsSettingsCard } from './SnsSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from './StorageSettingsCard';
 
 /** Settings of the web page. The desktop app has a screen of its own. */
@@ -22,6 +23,7 @@ export function WebSettingsPanel({
       </div>
       <StorageSettingsCard {...storageProps} />
       <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
+      <SnsSettingsCard onAnnounceStatus={onAnnounceStatus} />
     </DeskFrame>
   );
 }

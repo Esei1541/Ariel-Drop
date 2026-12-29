@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">ArielDrop</string>
     <string name="share_direct_transfer_label">ArielDrop 직접 전송</string>
+    <string name="share_sns_save_label">ArielDrop 미디어 저장</string>
     <string name="notification_accept">수신</string>
     <string name="notification_reject">거절</string>
 </resources>

@@ -4,6 +4,7 @@ import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
 import { QualityTabs } from '../components/QualityTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from '../components/ShareSettingsCard';
+import { SnsSettingsCard } from '../components/SnsSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
 import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, getStoragePercent } from '../utils/format';
@@ -263,7 +264,7 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
       <div className="desk-row">
         <div>
           <div className="desk-title">전역 단축키로 클립보드 즉시 전송</div>
-          <div className="desk-sub">트레이 상주 상태에서 복사한 파일이나 캡처 이미지를 바로 전송</div>
+          <div className="desk-sub">복사한 파일, 캡처 이미지, 지원하는 SNS 링크를 즉시 전송</div>
         </div>
         <Toggle
           label="전역 단축키로 클립보드 즉시 전송"
@@ -512,6 +513,7 @@ export function SettingsPanel({
           <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} />
           <StorageSettingsCard {...storageProps} />
           <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
+          <SnsSettingsCard onAnnounceStatus={onAnnounceStatus} />
         </>
       )}
       <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />

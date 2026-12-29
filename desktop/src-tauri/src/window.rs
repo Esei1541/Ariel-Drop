@@ -8,7 +8,8 @@ use tauri::{
 
 use crate::commands;
 
-const LABEL: &str = "main";
+/// The one window that shows the pages of this app.
+pub const LABEL: &str = "main";
 
 pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())

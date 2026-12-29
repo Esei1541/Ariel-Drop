@@ -16,6 +16,7 @@ import { type ArielDropServer, createArielDropServer } from '../src/server.js';
 import type { ReachabilityProbe } from '../src/share/reachability.js';
 import type { DiskUsageProvider } from '../src/storage/diskUsage.js';
 import type { DocumentServiceOptions } from '../src/storage/documentService.js';
+import type { SnsServiceOptions } from '../src/sns/stagingService.js';
 import type { VideoServiceOptions } from '../src/storage/videoService.js';
 
 export interface TestContext {
@@ -34,6 +35,7 @@ export async function createTestContext(
     fcmSender?: FcmSender;
     video?: VideoServiceOptions;
     documents?: DocumentServiceOptions;
+    sns?: SnsServiceOptions;
     readDisk?: DiskUsageProvider;
     shareProbe?: ReachabilityProbe;
   },
@@ -55,6 +57,8 @@ export async function createTestContext(
       DATA_DIR: dataDir,
       WEB_DIST_DIR: '',
       LOG_LEVEL: 'silent',
+      // An installed yt-dlp would send real requests, so tests that need one bring their own.
+      YT_DLP_PATH: path.join(tempDir, 'no-yt-dlp'),
     },
     tempDir,
   );
@@ -73,6 +77,7 @@ export async function createTestContext(
     fcmSender: options?.fcmSender,
     video: options?.video,
     documents: options?.documents,
+    sns: options?.sns,
     readDisk: options?.readDisk,
     shareProbe: options?.shareProbe,
   });

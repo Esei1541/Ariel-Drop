@@ -1,6 +1,12 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { DirectTransferDto } from '../types/api';
+import type {
+  DirectTransferDto,
+  SnsSessionProvider,
+  SnsSessionsDto,
+  SnsSource,
+  UploadItemRef,
+} from '../types/api';
 
 declare global {
   interface Window {
@@ -114,8 +120,15 @@ function toDesktopFile({ id, name, mimeType, size }: PickedFile): DesktopFile {
   return { desktopId: id, name, type: mimeType, size, lastModified: 0 };
 }
 
-export function isDesktopFile(file: File | DesktopFile): file is DesktopFile {
+export function isDesktopFile(file: object): file is DesktopFile {
   return 'desktopId' in file;
+}
+
+/** What came of a login window. Its cookies stay with the app. */
+export interface DesktopSnsLogin {
+  /** The user closed the window, or it was open already. */
+  cancelled: boolean;
+  sessions: SnsSessionsDto | null;
 }
 
 export function desktopErrorMessage(error: unknown): string {
@@ -176,7 +189,8 @@ export function localVideoSrc(file: DesktopFile): string {
 /** Calls `handler` for an event of the app until the returned function runs. */
 export function onDesktopEvent<T>(event: string, handler: (payload: T) => void): () => void {
   const stop = listen<T>(event, ({ payload }) => handler(payload));
-  return () => void stop.then((unlisten) => unlisten());
+  // A page that is going away may have nothing left to stop.
+  return () => void stop.then((unlisten) => unlisten()).catch(() => {});
 }
 
 let lastJob = 0;
@@ -213,6 +227,12 @@ async function runJob<T>(
   }
 }
 
+/** The app passes these on to the server as they are. */
+const snsFields = (input: { snsSources?: SnsSource[]; itemOrder?: UploadItemRef[] }) => ({
+  snsSources: input.snsSources && JSON.stringify(input.snsSources),
+  itemOrder: input.itemOrder && JSON.stringify(input.itemOrder),
+});
+
 let placeDialogs = 0;
 /** Whether the user is choosing where to save, or just did. */
 export const isChoosingPlace = () => placeDialogs > 0;
@@ -242,6 +262,22 @@ export const desktop = {
     invoke<T>('request', body === undefined ? { method, path } : { method, path, body }),
   pickFiles: async () => (await invoke<PickedFile[]>('pick_files')).map(toDesktopFile),
   pasteFiles: async () => (await invoke<PickedFile[]>('paste_files')).map(toDesktopFile),
+  /** Copied files or a captured picture. Without any of them the copied text. */
+  pasteClipboard: async (): Promise<{ files: DesktopFile[]; text: string | null }> => {
+    const found = await invoke<{ files: PickedFile[]; text: string | null } | null>(
+      'paste_clipboard',
+    );
+    return { files: (found?.files ?? []).map(toDesktopFile), text: found?.text ?? null };
+  },
+  /** Aborting also ends the work of the server. */
+  extractSns: <T>(url: string, options: { signal?: AbortSignal }) =>
+    runJob<T>('extract_sns', { url }, [], options),
+  /** Opens the login page of the service in a window of its own and waits until it is done. */
+  openSnsLogin: (provider: SnsSessionProvider) =>
+    invoke<DesktopSnsLogin>('open_sns_login', { provider }),
+  /** Also tells of a login that was finished while no screen waited for it. */
+  onSnsSessions: (handler: (sessions: SnsSessionsDto) => void) =>
+    onDesktopEvent<SnsSessionsDto>('sns-sessions', handler),
   forgetFiles: (files: DesktopFile[]) =>
     invoke<void>('forget_files', { ids: files.map((file) => file.desktopId) }),
   uploadBundle: <T>(
@@ -251,6 +287,8 @@ export const desktop = {
       memo: string;
       tags?: string[];
       files: (File | DesktopFile)[];
+      snsSources?: SnsSource[];
+      itemOrder?: UploadItemRef[];
     },
     options: Parameters<typeof runJob>[3],
   ) =>
@@ -261,6 +299,7 @@ export const desktop = {
         title: input.title,
         memo: input.memo,
         tags: input.tags ?? [],
+        ...snsFields(input),
       },
       input.files,
       options,
@@ -286,6 +325,8 @@ export const desktop = {
       sourceBundleId?: string;
       sourceFileIds?: string[];
       files: (File | DesktopFile)[];
+      snsSources?: SnsSource[];
+      itemOrder?: UploadItemRef[];
     },
     options: Parameters<typeof runJob>[3],
   ) =>
@@ -295,6 +336,7 @@ export const desktop = {
         target: input.target,
         sourceBundleId: input.sourceBundleId,
         sourceFileIds: input.sourceFileIds,
+        ...snsFields(input),
       },
       input.files,
       options,

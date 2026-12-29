@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { desktop, isDesktop, type DesktopFile } from '../desktop/bridge';
+import { findSnsLink } from '../utils/snsUrl';
 
 type PastedFile = File | DesktopFile;
 
@@ -113,14 +114,17 @@ function isPasteShortcut(event: KeyboardEvent): boolean {
  * paste of a menu. Text pasted into a field of the screen stays where it goes.
  * A browser reads the files of the paste event. The desktop app asks the app for the clipboard,
  * because the page of a webview does not get files of the system.
+ * A clipboard without files may hold a link to a post, which `onSnsUrl` takes. Any other text is
+ * left alone.
  */
 export function usePastedFiles(
   enabled: boolean,
   onFiles: (files: PastedFile[]) => void,
   existingNames?: () => Iterable<string>,
+  onSnsUrl?: (url: string) => void,
 ): void {
-  const latestRef = useRef({ enabled, onFiles, existingNames });
-  latestRef.current = { enabled, onFiles, existingNames };
+  const latestRef = useRef({ enabled, onFiles, existingNames, onSnsUrl });
+  latestRef.current = { enabled, onFiles, existingNames, onSnsUrl };
 
   useEffect(() => {
     let active = true;
@@ -130,14 +134,19 @@ export function usePastedFiles(
       if (asking) return;
       asking = true;
       let files: DesktopFile[] = [];
+      let text: string | null = null;
       try {
-        files = await desktop.pasteFiles();
+        ({ files, text } = await desktop.pasteClipboard());
       } catch {
         // Nothing usable on the clipboard, or the app could not read it.
       } finally {
         asking = false;
       }
-      if (files.length === 0) return;
+      if (files.length === 0) {
+        const link = text === null ? null : findSnsLink(text);
+        if (link && active && latestRef.current.enabled) latestRef.current.onSnsUrl?.(link.url);
+        return;
+      }
       if (active && latestRef.current.enabled) {
         latestRef.current.onFiles(files);
       } else {
@@ -165,7 +174,14 @@ export function usePastedFiles(
       }
       if (!data) return;
       const files = nameCaptures(filesOf(data), latestRef.current.existingNames?.() ?? []);
-      if (files.length === 0) return;
+      if (files.length === 0) {
+        const { onSnsUrl: onLink } = latestRef.current;
+        const link = onLink ? findSnsLink(data.getData('text/plain')) : null;
+        if (!link) return;
+        event.preventDefault();
+        onLink?.(link.url);
+        return;
+      }
       event.preventDefault();
       latestRef.current.onFiles(files);
     };

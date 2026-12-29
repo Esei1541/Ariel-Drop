@@ -28,7 +28,7 @@ export async function statRegularFile(filePath: string): Promise<fs.Stats | null
 export async function sendStoredFile(
   request: FastifyRequest,
   reply: FastifyReply,
-  file: FileRecord,
+  file: Pick<FileRecord, 'originalName' | 'mimeType' | 'sha256'>,
   filePath: string,
 ): Promise<FastifyReply> {
   const stat = await statRegularFile(filePath);

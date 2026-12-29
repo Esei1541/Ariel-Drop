@@ -71,6 +71,7 @@ fun SettingsScreen(
             if (state.deviceStatus == DeviceStatus.APPROVED) {
                 StorageSettingsCard(state, onIntent)
                 ShareAddressCard(state.shareAddress, onIntent)
+                SnsMediaSettingsCard(state.snsSettings, onIntent)
             }
             AppUpdateCard(
                 update = state.appUpdate,
@@ -160,7 +161,7 @@ private fun DirectReceiveCard(settings: SettingsUiState, onIntent: (ArielIntent)
 }
 
 @Composable
-private fun CardDivider() {
+internal fun CardDivider() {
     Box(
         Modifier
             .padding(vertical = 14.dp)

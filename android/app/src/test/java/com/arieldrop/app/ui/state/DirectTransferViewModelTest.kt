@@ -582,7 +582,7 @@ class DirectTransferViewModelTest {
         override suspend fun markStorageSeen(serverUrl: String, deviceId: String, storageId: String) = Unit
         override suspend fun listBundles(serverUrl: String, deviceId: String, storageId: String?, limit: Int, offset: Int) = BundleListResponse(emptyList(), 0, limit, offset)
         override suspend fun getBundle(serverUrl: String, deviceId: String, bundleId: String): BundleDto = error("unused")
-        override suspend fun uploadBundle(serverUrl: String, deviceId: String, storageId: String?, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, tags: List<String>, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
+        override suspend fun uploadBundle(serverUrl: String, deviceId: String, storageId: String?, title: String?, memo: String?, files: List<UploadFileDraft>, sourceReader: UploadSourceReader, tags: List<String>, snsSources: List<com.arieldrop.app.core.model.SnsSourceRef>, itemOrder: List<com.arieldrop.app.core.model.UploadItemOrderEntry>, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
         override suspend fun updateBundle(serverUrl: String, deviceId: String, storageId: String?, bundleId: String, title: String, memo: String, tags: List<String>, keepFileIds: List<String>, newFiles: List<UploadFileDraft>, sourceReader: UploadSourceReader, onProgress: (TransferProgress) -> Unit): UploadBundleResponse = error("unused")
         override suspend fun setBundleBookmark(serverUrl: String, deviceId: String, bundleId: String, bookmarked: Boolean): ToggleBookmarkResponse = error("unused")
         override suspend fun batchDeleteBundles(serverUrl: String, deviceId: String, storageId: String?, bundleIds: List<String>): BatchDeleteBundlesResponse = error("unused")
@@ -604,6 +604,8 @@ class DirectTransferViewModelTest {
             onProgress: (TransferProgress) -> Unit,
             sourceBundleId: String?,
             sourceFileIds: List<String>,
+            snsSources: List<com.arieldrop.app.core.model.SnsSourceRef>,
+            itemOrder: List<com.arieldrop.app.core.model.UploadItemOrderEntry>,
         ): CreateDirectTransferResponse {
             lastSourceBundleId = sourceBundleId
             lastSourceFileIds = sourceFileIds

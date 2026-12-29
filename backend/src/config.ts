@@ -12,6 +12,9 @@ export const DEFAULT_VIDEO_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const DEFAULT_VIDEO_TRANSCODE_IDLE_TIMEOUT_MS = 30_000;
 export const DEFAULT_DOCUMENT_CACHE_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB
 export const DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS = 120_000;
+export const DEFAULT_SNS_STAGING_TTL_SEC = 30 * 60; // 30 minutes
+export const DEFAULT_SNS_STAGING_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+export const DEFAULT_SNS_EXTRACT_TIMEOUT_MS = 120_000;
 
 export type TrustProxyConfig = boolean | number | string | string[];
 
@@ -132,6 +135,25 @@ const envSchema = z.object({
     .positive()
     .max(60 * 60 * 1000)
     .default(DEFAULT_DOCUMENT_CONVERT_TIMEOUT_MS),
+  SNS_STAGING_TTL_SEC: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(7 * 24 * 60 * 60)
+    .default(DEFAULT_SNS_STAGING_TTL_SEC),
+  SNS_STAGING_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_SNS_STAGING_MAX_BYTES),
+  SNS_EXTRACT_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(60 * 60 * 1000)
+    .default(DEFAULT_SNS_EXTRACT_TIMEOUT_MS),
+  YT_DLP_PATH: z.string().optional(),
 });
 
 export interface AppConfig {
@@ -170,6 +192,11 @@ export interface AppConfig {
   videoPreencodeEnabled: boolean;
   documentCacheMaxBytes: number;
   documentConvertTimeoutMs: number;
+  snsStagingTtlSec: number;
+  snsStagingMaxBytes: number;
+  snsExtractTimeoutMs: number;
+  /** Null looks for yt-dlp in PATH and then in ~/.local/bin, on every use. */
+  ytDlpPath: string | null;
 }
 
 export function loadConfig(
@@ -197,6 +224,10 @@ export function loadConfig(
   const fcmServiceAccountPath =
     parsed.FCM_SERVICE_ACCOUNT_PATH && parsed.FCM_SERVICE_ACCOUNT_PATH.trim().length > 0
       ? path.resolve(baseDir, parsed.FCM_SERVICE_ACCOUNT_PATH.trim())
+      : null;
+  const ytDlpPath =
+    parsed.YT_DLP_PATH && parsed.YT_DLP_PATH.trim().length > 0
+      ? path.resolve(baseDir, parsed.YT_DLP_PATH.trim())
       : null;
 
   const authNonceTtlSec = Math.max(
@@ -240,5 +271,9 @@ export function loadConfig(
     videoPreencodeEnabled: parsed.VIDEO_PREENCODE_ENABLED,
     documentCacheMaxBytes: parsed.DOCUMENT_CACHE_MAX_BYTES,
     documentConvertTimeoutMs: parsed.DOCUMENT_CONVERT_TIMEOUT_MS,
+    snsStagingTtlSec: parsed.SNS_STAGING_TTL_SEC,
+    snsStagingMaxBytes: parsed.SNS_STAGING_MAX_BYTES,
+    snsExtractTimeoutMs: parsed.SNS_EXTRACT_TIMEOUT_MS,
+    ytDlpPath,
   };
 }

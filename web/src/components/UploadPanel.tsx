@@ -6,13 +6,15 @@ import {
   type UploadProgress,
 } from '../api/client';
 import { MANY_FILES_THRESHOLD } from '../character/dialogueEngine';
-import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
+import { desktop, isDesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
+import { useSnsMedia } from '../hooks/useSnsMedia';
 import type { EvictionSummary } from '../types/api';
 import { formatBytes } from '../utils/format';
+import { snsFilesOf, toUploadItems, type DraftSource } from '../utils/snsFiles';
 import { EvictionDialog } from './AlertDialog';
 import { DraftFileList } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
@@ -21,6 +23,7 @@ import { Icon } from './Icon';
 import { LightboxModal } from './LightboxModal';
 import { PanelFrame } from './PanelFrame';
 import type { UploadPanelProps } from './panelTypes';
+import { SnsLoadingBox } from './SnsLoadingBox';
 import { StorageTitle } from './StoragePicker';
 import { TagField, useTagField } from './TagField';
 
@@ -75,7 +78,9 @@ export function UploadPanel({
 }: UploadPanelProps) {
   const isMobile = useIsMobileViewport();
   const hasFinePointer = useHasFinePointer();
-  const draft = useDraftFiles(onDraftChange);
+  const sns = useSnsMedia((job) => addFiles(snsFilesOf(job)));
+  const { extracting } = sns;
+  const draft = useDraftFiles(onDraftChange, extracting);
   const [title, setTitle] = useState('');
   const [memo, setMemo] = useState('');
   const tagField = useTagField();
@@ -141,7 +146,7 @@ export function UploadPanel({
     setErrorMessage(null);
   };
 
-  const addFiles = (files: (File | DesktopFile)[]) => {
+  const addFiles = (files: DraftSource[]) => {
     if (files.length === 0) return;
     if (controllerRef.current) {
       const desktopFiles = files.filter(isDesktopFile);
@@ -157,6 +162,10 @@ export function UploadPanel({
     !uploading,
     addFiles,
     () => draft.items.map((item) => item.file.name),
+    (url) => {
+      resetNotices();
+      sns.extract(url);
+    },
   );
 
   const consumedIncomingRef = useRef<number | null>(null);
@@ -171,15 +180,17 @@ export function UploadPanel({
   const removeFile = (id: number) => {
     draft.remove(id);
     resetNotices();
+    sns.clearError();
   };
 
   const clearFiles = () => {
     draft.clear();
     resetNotices();
+    sns.clearError();
   };
 
   const startUpload = async () => {
-    if (controllerRef.current || draft.items.length === 0 || blockedByBookmarks) return;
+    if (controllerRef.current || extracting || isEmpty || blockedByBookmarks) return;
     if (exceedsMax) {
       onTriggerDialogue('uploadFail');
       return;
@@ -192,12 +203,13 @@ export function UploadPanel({
     controllerRef.current = controller;
     const uploadedCount = draft.items.length;
     setErrorMessage(null);
+    sns.clearError();
     setProgress({ loaded: 0, total: draft.totalBytes, percent: 0 });
 
     try {
       const result = await uploadBundleWithProgress({
         storageId: storage?.id,
-        files: draft.items.map((item) => item.file),
+        ...toUploadItems(draft.items.map((item) => item.file)),
         title,
         memo,
         tags,
@@ -228,6 +240,9 @@ export function UploadPanel({
         onAnnounceStatus?.('업로드를 취소했어요.', 'default');
       } else {
         if (err instanceof ApiClientError && err.code === 'STORAGE_NOT_FOUND') onStoragesStale?.();
+        if (err instanceof ApiClientError && err.code === 'SNS_JOB_NOT_FOUND') {
+          draft.removeExpiredSns();
+        }
         setErrorMessage(err instanceof ApiClientError ? err.message : '업로드에 실패했습니다.');
         onTriggerDialogue('uploadFail');
       }
@@ -293,7 +308,7 @@ export function UploadPanel({
       type="button"
       className="ariel-btn pearl pick"
       data-testid="upload-dropzone"
-      disabled={uploading}
+      disabled={uploading || extracting}
       onClick={openPicker}
     >
       파일 선택
@@ -314,7 +329,7 @@ export function UploadPanel({
       type="button"
       className="ariel-btn royal submit"
       data-testid="upload-submit-btn"
-      disabled={isEmpty || blockedByBookmarks || checking}
+      disabled={isEmpty || blockedByBookmarks || checking || extracting}
       onClick={() => void handleSubmitClick()}
     >
       <Icon name="upload" size={isMobile ? 17 : 16} />
@@ -371,13 +386,20 @@ export function UploadPanel({
           {errorMessage}
         </div>
       )}
+      {sns.error !== null && (
+        <div role="alert" className="notice-banner rose sns-notice" data-testid="sns-error-banner">
+          {sns.error}
+        </div>
+      )}
     </>
   );
 
   const fields = (
     <>
       {notice}
-      {isEmpty ? (
+      {isEmpty && extracting ? (
+        <SnsLoadingBox onCancel={sns.cancel} />
+      ) : isEmpty ? (
         <EmptyFileBox
           testId="upload-empty-file-placeholder"
           text={
@@ -396,6 +418,7 @@ export function UploadPanel({
           onClear={clearFiles}
         />
       )}
+      {!isEmpty && extracting && <SnsLoadingBox compact onCancel={sns.cancel} />}
 
       <div>
         <label className="field-label" htmlFor="upload-title">

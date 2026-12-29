@@ -23,6 +23,7 @@ import type {
   StagedFileInfo,
   StagingSession,
 } from '../types.js';
+import { reorderStagedFiles } from '../types.js';
 import type { DocumentService, DocumentSource } from './documentService.js';
 import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
@@ -203,6 +204,10 @@ export class DirectStagingSession implements StagingSession {
     });
     this.staged.sort((a, b) => a.sortOrder - b.sortOrder);
     return added;
+  }
+
+  reorder(fileIds: readonly string[]): void {
+    reorderStagedFiles(this.staged, fileIds);
   }
 
   async cleanup(): Promise<void> {

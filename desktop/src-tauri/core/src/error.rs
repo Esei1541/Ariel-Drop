@@ -52,6 +52,10 @@ impl ArielError {
 
     /// Whether the same host may serve the app on another port.
     pub(crate) fn may_be_wrong_port(&self) -> bool {
+        // These come from the server itself, some of them for trouble that a service further on has.
+        if self.code.starts_with("SNS_") {
+            return false;
+        }
         self.is_network()
             || self.code == "INVALID_RESPONSE"
             || matches!(self.status, 300..=399)

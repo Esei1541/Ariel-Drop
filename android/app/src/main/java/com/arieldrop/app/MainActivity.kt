@@ -43,8 +43,10 @@ import com.arieldrop.app.core.direct.DirectTransferNotifier
 import com.arieldrop.app.core.direct.DirectTransferSafHelper
 import com.arieldrop.app.core.direct.MediaStoreDirectFileSaver
 import com.arieldrop.app.core.direct.SafFolderDirectFileSaver
+import com.arieldrop.app.core.direct.SnsSaveNotifier
 import com.arieldrop.app.core.document.DocumentFiles
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.sns.SnsUrlParser
 import com.arieldrop.app.core.storage.SafDownloadDestination
 import com.arieldrop.app.core.update.AndroidAppUpdateInstaller
 import com.arieldrop.app.ui.components.ArielBackground
@@ -125,6 +127,12 @@ class MainActivity : ComponentActivity() {
             viewModel?.onIntent(ArielIntent.InstallPermissionResult)
         }
 
+    private val snsLogin =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val error = result.data?.getStringExtra(SnsLoginActivity.EXTRA_ERROR)
+            viewModel?.onIntent(ArielIntent.SnsLoginFinished(error))
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -188,6 +196,8 @@ class MainActivity : ComponentActivity() {
                 loadVideoManifest = vm::loadVideoManifest,
                 videoHttpClientFactory = dependencies.videoHttpClientFactory,
                 documentLoader = vm.documentLoader,
+                loadSnsThumbnail = vm::loadSnsThumbnail,
+                loadSnsPreview = vm::loadSnsPreviewImage,
             )
         }
 
@@ -228,6 +238,8 @@ class MainActivity : ComponentActivity() {
                                 vm.onIntent(ArielIntent.InstallPermissionResult)
                             }
                         }
+                        is ArielEffect.LaunchSnsLogin ->
+                            snsLogin.launch(SnsLoginActivity.createIntent(this@MainActivity, effect.provider))
                         is ArielEffect.LaunchApkInstaller -> {
                             try {
                                 startActivity(updateInstaller.createInstallIntent(File(effect.apkPath)))
@@ -280,6 +292,11 @@ class MainActivity : ComponentActivity() {
             viewModel?.onIntent(ArielIntent.OpenIncomingDirectTransfer(transferId))
             return
         }
+        if (intent.getBooleanExtra(SnsSaveNotifier.EXTRA_OPEN_SNS_SETTINGS, false)) {
+            intent.removeExtra(SnsSaveNotifier.EXTRA_OPEN_SNS_SETTINGS)
+            viewModel?.onIntent(ArielIntent.OpenSnsSettings)
+            return
+        }
         handleShareIntent(intent)
     }
 
@@ -322,6 +339,19 @@ class MainActivity : ComponentActivity() {
             ?.removePrefix(DirectShareShortcutManager.SHORTCUT_ID_PREFIX)
         val isDirectShare = targetDeviceId != null ||
             intent.component?.className == DirectShareShortcutManager.SHARE_ACTIVITY_CLASS
+        // A shared link comes as text, without any file.
+        if (uris.isEmpty() && intent.action == Intent.ACTION_SEND) {
+            val url = SnsUrlParser.extractFirstSupportedUrl(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))
+                ?: return
+            vm.onIntent(
+                if (isDirectShare) {
+                    ArielIntent.OnDirectSharedSnsUrlReceived(url, targetDeviceId?.takeIf { it.isNotEmpty() })
+                } else {
+                    ArielIntent.OnSharedSnsUrlReceived(url)
+                },
+            )
+            return
+        }
         resolveDrafts(vm, external) { drafts ->
             if (isDirectShare) {
                 val target = targetDeviceId?.takeIf { it.isNotEmpty() }

@@ -13,6 +13,7 @@ const REQUIRED = [
   ['com.arieldrop.app.core.direct.DirectTransferReceiveWorker', WORKER_ARGS],
   ['com.arieldrop.app.core.direct.DirectTransferRejectWorker', WORKER_ARGS],
   ['com.arieldrop.app.core.direct.FcmTokenSyncWorker', WORKER_ARGS],
+  ['com.arieldrop.app.core.direct.SnsMediaSaveWorker', WORKER_ARGS],
 ];
 
 // Non-class manifest strings (broadcast actions, activity-alias names whose targetActivity is checked separately).

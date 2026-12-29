@@ -28,11 +28,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.DeviceStatus
+import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.ui.components.ArielIcon
 import com.arieldrop.app.ui.components.ArielIconImage
 import com.arieldrop.app.ui.components.ClearFilesLink
 import com.arieldrop.app.ui.components.DashedBox
+import com.arieldrop.app.ui.components.DashedLoadingBox
 import com.arieldrop.app.ui.components.EvictionDialog
 import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
@@ -42,12 +44,13 @@ import com.arieldrop.app.ui.components.TagChips
 import com.arieldrop.app.ui.components.TagSuggestionAnchor
 import com.arieldrop.app.ui.components.TagSuggestionOverlay
 import com.arieldrop.app.ui.components.TransferProgressView
-import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
+import com.arieldrop.app.ui.components.PickedLightboxDialog
 import com.arieldrop.app.ui.components.formatBytes
 import com.arieldrop.app.ui.components.isPreviewable
 import com.arieldrop.app.ui.components.isVideoFile
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
+import com.arieldrop.app.ui.components.loadPickedThumbnail
 import com.arieldrop.app.ui.components.tagSuggestionArea
 import com.arieldrop.app.ui.components.tagSuggestionField
 import com.arieldrop.app.ui.components.tagSuggestionScreen
@@ -57,6 +60,9 @@ import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ArielViewModel
+import com.arieldrop.app.ui.state.PickedItem
+import com.arieldrop.app.ui.state.SNS_KEY_PREFIX
+import com.arieldrop.app.ui.state.pickedItems
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
@@ -71,20 +77,22 @@ fun UploadScreen(
     state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
+    loadSnsThumbnail: suspend (String) -> ByteArray? = { null },
+    loadSnsPreview: suspend (FileDto) -> ByteArray? = { null },
 ) {
     val context = LocalContext.current.applicationContext
     val tagAnchor = remember { TagSuggestionAnchor() }
     var showPickerSheet by rememberSaveable { mutableStateOf(false) }
     var previewUri by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(state.isUploading) {
-        if (state.isUploading) showPickerSheet = false
+    val isExtracting = state.uploadSns.isExtracting
+    LaunchedEffect(state.isUploading, isExtracting) {
+        if (state.isUploading || isExtracting) showPickerSheet = false
     }
-    val previewableFiles = remember(state.uploadFiles) {
-        state.uploadFiles.filter { it.isPreviewable() }
-    }
+    val items = remember(state.uploadFiles, state.uploadSns) { pickedItems(state.uploadFiles, state.uploadSns) }
+    val previewableFiles = remember(items) { items.filter { it.isPreviewable() } }
     LaunchedEffect(previewableFiles, previewUri) {
-        if (previewUri != null && previewableFiles.none { it.uriString == previewUri }) {
+        if (previewUri != null && previewableFiles.none { it.key == previewUri }) {
             previewUri = null
         }
     }
@@ -122,18 +130,20 @@ fun UploadScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (state.uploadFiles.isEmpty()) {
-                        DashedBox(
-                            icon = ArielIcon.FILE_IMAGE,
-                            text = "선택한 파일이 여기에 표시됩니다",
-                            onClick = { showPickerSheet = true },
-                            modifier = Modifier.testTag("upload_empty_file_placeholder"),
-                        )
+                    if (items.isEmpty()) {
+                        if (!isExtracting) {
+                            DashedBox(
+                                icon = ArielIcon.FILE_IMAGE,
+                                text = "선택한 파일이 여기에 표시됩니다",
+                                onClick = { showPickerSheet = true },
+                                modifier = Modifier.testTag("upload_empty_file_placeholder"),
+                            )
+                        }
                     } else {
                         Column(Modifier.testTag("upload_file_list")) {
                             FileMetaRow(
-                                count = state.uploadFiles.size,
-                                totalBytes = state.uploadFiles.totalBytesOrNull(),
+                                count = state.uploadFileCount,
+                                totalBytes = state.uploadFiles.totalBytesOrNull()?.plus(state.uploadSns.totalBytes),
                                 countTag = "upload_file_count",
                                 totalTag = "upload_file_total_size",
                             ) {
@@ -144,15 +154,32 @@ fun UploadScreen(
                                 )
                             }
                             FileRail(
-                                files = state.uploadFiles.toRailFiles("upload"),
-                                loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
+                                files = remember(items) { items.toRailFiles("upload") },
+                                loadThumbnail = { loadPickedThumbnail(context, it, items, loadSnsThumbnail) },
                                 onPreview = { previewUri = it.key },
                                 action = if (state.isUploading) RailAction.NONE else RailAction.REMOVE,
-                                onAction = { onIntent(ArielIntent.RemoveFile(it.key)) },
+                                onAction = { card ->
+                                    onIntent(
+                                        if (card.key.startsWith(SNS_KEY_PREFIX)) {
+                                            ArielIntent.RemoveSnsFile(card.key)
+                                        } else {
+                                            ArielIntent.RemoveFile(card.key)
+                                        },
+                                    )
+                                },
                                 modifier = Modifier.testTag("upload_file_rail"),
                             )
                         }
                     }
+                    if (isExtracting) {
+                        DashedLoadingBox(
+                            text = SNS_LOADING_TEXT,
+                            modifier = Modifier.testTag("upload_sns_loading"),
+                            cancelTag = "upload_sns_cancel_button",
+                            onCancel = { onIntent(ArielIntent.CancelSnsExtract) },
+                        )
+                    }
+                    state.uploadSns.errorMessage?.let { RoseNotice(it, Modifier.testTag("upload_sns_error")) }
                     LabeledField(
                         label = "제목",
                         count = state.titleInput.trim().length,
@@ -206,7 +233,7 @@ fun UploadScreen(
                     ArielButton(
                         text = "파일 선택",
                         onClick = { showPickerSheet = true },
-                        enabled = !state.isUploading,
+                        enabled = !state.isUploading && !isExtracting,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("upload_pick_button"),
@@ -245,24 +272,33 @@ fun UploadScreen(
         )
     }
 
-    val initialIndex = previewableFiles.indexOfFirst { it.uriString == previewUri }
+    val initialIndex = previewableFiles.indexOfFirst { it.key == previewUri }
     if (initialIndex >= 0) {
-        UploadDraftLightboxDialog(
-            drafts = previewableFiles,
+        PickedLightboxDialog(
+            items = previewableFiles,
             initialIndex = initialIndex,
             removeEnabled = !state.isUploading,
             onRemove = { removed ->
-                val removedIndex = previewableFiles.indexOfFirst { it.uriString == removed.uriString }
-                val remaining = previewableFiles.filterNot { it.uriString == removed.uriString }
-                previewUri = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.uriString
-                onIntent(ArielIntent.RemoveFile(removed.uriString))
+                val removedIndex = previewableFiles.indexOfFirst { it.key == removed.key }
+                val remaining = previewableFiles.filterNot { it.key == removed.key }
+                previewUri = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.key
+                onIntent(
+                    when (removed) {
+                        is PickedItem.Local -> ArielIntent.RemoveFile(removed.draft.uriString)
+                        is PickedItem.Sns -> ArielIntent.RemoveSnsFile(removed.key)
+                    },
+                )
             },
             onDismiss = { previewUri = null },
             loadThumbnail = { loadLocalDraftThumbnail(context, it.uriString, isVideo = it.isVideoFile()) },
             loadMedia = { loadLocalDraftMedia(context, it.uriString) },
+            loadSnsPreview = loadSnsPreview,
+            loadSnsThumbnail = loadSnsThumbnail,
         )
     }
 }
+
+internal const val SNS_LOADING_TEXT = "SNS 미디어를 불러오는 중이에요..."
 
 @Composable
 internal fun FieldLabel(text: String) {
@@ -408,7 +444,7 @@ private fun UploadActionBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
                 text = "업로드",
                 onClick = { onIntent(ArielIntent.SubmitUpload) },
                 style = ArielButtonStyle.ROYAL,
-                enabled = state.uploadFiles.isNotEmpty() && !state.isBlockedByBookmarks,
+                enabled = state.uploadFileCount > 0 && !state.isBlockedByBookmarks && !state.uploadSns.isExtracting,
                 height = 48.dp,
                 icon = { ArielIconImage(ArielIcon.UPLOAD, it, 17.dp) },
                 modifier = Modifier

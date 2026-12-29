@@ -27,6 +27,7 @@ import type {
   StorageListDto,
   StorageStats,
 } from '../types.js';
+import { reorderStagedFiles } from '../types.js';
 import { type DiskUsageProvider, readDiskUsage } from './diskUsage.js';
 import { sanitizeFilename, sanitizeMimeType } from './downloadUtils.js';
 import { AsyncMutex } from './mutex.js';
@@ -188,6 +189,10 @@ class FileStagingSession implements BundleStagingSession {
     this.staged.push(info);
     this.staged.sort((a, b) => a.sortOrder - b.sortOrder);
     return info;
+  }
+
+  reorder(fileIds: readonly string[]): void {
+    reorderStagedFiles(this.staged, fileIds);
   }
 
   async cleanup(): Promise<void> {

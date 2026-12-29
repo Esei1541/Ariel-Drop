@@ -331,6 +331,16 @@ export interface StagedFileInfo {
   sortOrder: number;
 }
 
+/** Sorts staged files by the given ids and numbers them again. */
+export function reorderStagedFiles(files: StagedFileInfo[], fileIds: readonly string[]): void {
+  const positions = new Map(fileIds.map((id, index) => [id, index]));
+  if (positions.size !== files.length || files.some(({ id }) => !positions.has(id))) {
+    throw new Error('The order does not name every staged file once');
+  }
+  for (const file of files) file.sortOrder = positions.get(file.id)!;
+  files.sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
 export interface StagingSession {
   readonly stagingId: string;
   readonly sessionDir: string;
@@ -341,6 +351,8 @@ export interface StagingSession {
     originalName: string;
     mimeType: string;
   }): Promise<StagedFileInfo>;
+  /** Puts the files in the order of the given ids, which must name every file once. */
+  reorder(fileIds: readonly string[]): void;
   cleanup(): Promise<void>;
 }
 

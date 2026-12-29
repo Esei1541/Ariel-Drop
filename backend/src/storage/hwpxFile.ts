@@ -20,7 +20,7 @@ const FLAG_UTF8 = 0x800;
 
 const deriveKey = promisify(pbkdf2);
 
-interface ZipEntry {
+export interface ZipEntry {
   name: string;
   flags: number;
   method: number;
@@ -29,7 +29,7 @@ interface ZipEntry {
   packed: Buffer;
 }
 
-function readZip(bytes: Buffer): ZipEntry[] {
+export function readZip(bytes: Buffer): ZipEntry[] {
   let end = bytes.length - ZIP_END_BYTES;
   const first = Math.max(0, end - MAX_ZIP_COMMENT_BYTES);
   while (end >= first && bytes.readUInt32LE(end) !== 0x06054b50) end -= 1;
@@ -97,7 +97,7 @@ function pack(name: string, content: Buffer): ZipEntry {
   return { name, flags: 0, method: DEFLATED, crc: crc32(content), size: content.length, packed };
 }
 
-function unpack(entry: ZipEntry): Buffer {
+export function unpack(entry: ZipEntry): Buffer {
   return entry.method === DEFLATED
     ? inflateRawSync(entry.packed, { maxOutputLength: MAX_UNPACKED_BYTES })
     : entry.packed;

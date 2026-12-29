@@ -19,10 +19,13 @@ import { registerDirectTransferRoutes } from './routes/directTransferRoutes.js';
 import { createShareUrlRewriter, registerPublicShareRoutes } from './routes/publicShareRoutes.js';
 import { registerSharedRoutes } from './routes/sharedRoutes.js';
 import { registerShareRoutes } from './routes/shareRoutes.js';
+import { registerSnsRoutes } from './routes/snsRoutes.js';
 import { registerStorageRoutes } from './routes/storageRoutes.js';
 import type { ReachabilityProbe } from './share/reachability.js';
 import { ShareAddressService } from './share/shareAddress.js';
 import { ShareService } from './share/shareService.js';
+import { SnsSessionStore } from './sns/sessionStore.js';
+import { type SnsServiceOptions, SnsStagingService } from './sns/stagingService.js';
 import { DirectTransferStorageService } from './storage/directTransferStorage.js';
 import type { DiskUsageProvider } from './storage/diskUsage.js';
 import { StorageRegistry } from './storage/storageRegistry.js';
@@ -38,6 +41,7 @@ export interface ArielDropServer {
   directStorage: DirectTransferStorageService;
   video: VideoService;
   documents: DocumentService;
+  sns: SnsStagingService;
   shares: ShareService;
   shareAddresses: ShareAddressService;
   fcmSender: FcmSender;
@@ -182,6 +186,7 @@ export async function createArielDropServer(
     fcmSender?: FcmSender;
     video?: VideoServiceOptions;
     documents?: DocumentServiceOptions;
+    sns?: SnsServiceOptions;
     readDisk?: DiskUsageProvider;
     shareProbe?: ReachabilityProbe;
   },
@@ -212,6 +217,8 @@ export async function createArielDropServer(
   const eventHub = new DirectEventHub();
   const video = new VideoService(config, options?.video);
   const documents = new DocumentService(config, options?.documents);
+  const snsSessions = new SnsSessionStore(config.dataDir, { nowProvider });
+  const sns = new SnsStagingService(config, snsSessions, video, { ...options?.sns, nowProvider });
 
   try {
     const shareAddresses = new ShareAddressService(config, db, {
@@ -249,6 +256,7 @@ export async function createArielDropServer(
     await storage.cleanupOrphansOnStartup();
     await directStorage.ensureDirectories();
     await directStorage.cleanupOrphansOnStartup();
+    await sns.cleanupOrphansOnStartup();
     const activeBundleIds = storages.listAllActiveBundleIds();
     const activeTransferIds = db.listAllPendingDirectTransferIds();
     await video.cleanupOrphans(activeBundleIds, activeTransferIds);
@@ -258,6 +266,7 @@ export async function createArielDropServer(
     if (config.directTransferCleanupIntervalMs > 0) {
       cleanupTimer = setInterval(() => {
         void directStorage.purgeExpired().catch(() => {});
+        void sns.purgeExpired().catch(() => {});
         shares.cleanup();
       }, config.directTransferCleanupIntervalMs);
       cleanupTimer.unref();
@@ -273,6 +282,7 @@ export async function createArielDropServer(
     apps.push(internalApp);
     video.setLogger(internalApp.log);
     documents.setLogger(internalApp.log);
+    sns.setLogger(internalApp.log);
     installErrorHandler(internalApp);
     internalApp.addHook('onRequest', async (request) => {
       if (STATE_CHANGING_METHODS.has(request.method.toUpperCase())) {
@@ -282,7 +292,8 @@ export async function createArielDropServer(
     await internalApp.register(multipart, MULTIPART_OPTIONS);
     internalApp.get('/healthz', async () => ({ ok: true, listener: 'internal' }));
     await internalApp.register(async (scope) => {
-      await registerSharedRoutes(scope, { storage, storages, video, documents, config });
+      await registerSharedRoutes(scope, { storage, storages, video, documents, sns, config });
+      await registerSnsRoutes(scope, { sns, sessions: snsSessions, config });
       await registerStorageRoutes(scope, { storage });
       await registerShareRoutes(scope, { shares, addresses: shareAddresses, nowProvider });
       await registerDirectTransferRoutes(scope, {
@@ -292,6 +303,7 @@ export async function createArielDropServer(
         directStorage,
         video,
         documents,
+        sns,
         fcmSender,
         eventHub,
         config,
@@ -392,7 +404,8 @@ export async function createArielDropServer(
         }
         shareAddresses.learnFrom(request);
       });
-      await registerSharedRoutes(protectedApp, { storage, storages, video, documents, config });
+      await registerSharedRoutes(protectedApp, { storage, storages, video, documents, sns, config });
+      await registerSnsRoutes(protectedApp, { sns, sessions: snsSessions, config });
       await registerStorageRoutes(protectedApp, { storage });
       await registerShareRoutes(protectedApp, { shares, addresses: shareAddresses, nowProvider });
       await registerDirectTransferRoutes(protectedApp, {
@@ -402,6 +415,7 @@ export async function createArielDropServer(
         directStorage,
         video,
         documents,
+        sns,
         fcmSender,
         eventHub,
         config,
@@ -420,8 +434,9 @@ export async function createArielDropServer(
           }
           eventHub.closeAll();
           shares.closeAllDownloads();
-          // First, because the listeners wait for requests that wait for an encoder or a conversion.
-          await Promise.all([video.shutdown(), documents.shutdown()]);
+          // First, because the listeners wait for requests that wait for an encoder, a conversion or an
+          // extraction.
+          await Promise.all([video.shutdown(), documents.shutdown(), sns.shutdown()]);
           await Promise.all([internalApp.close(), externalApp.close()]);
         } finally {
           closeDatabases();
@@ -455,6 +470,7 @@ export async function createArielDropServer(
       directStorage,
       video,
       documents,
+      sns,
       shares,
       shareAddresses,
       fcmSender,
@@ -470,7 +486,7 @@ export async function createArielDropServer(
   } catch (err) {
     if (cleanupTimer !== null) clearInterval(cleanupTimer);
     eventHub.closeAll();
-    await Promise.all([video.shutdown(), documents.shutdown()]);
+    await Promise.all([video.shutdown(), documents.shutdown(), sns.shutdown()]);
     await Promise.allSettled(apps.map((app) => app.close()));
     closeDatabases();
     throw err;

@@ -3644,6 +3644,8 @@ class ArielViewModelTest {
             files: List<UploadFileDraft>,
             sourceReader: UploadSourceReader,
             tags: List<String>,
+            snsSources: List<com.arieldrop.app.core.model.SnsSourceRef>,
+            itemOrder: List<com.arieldrop.app.core.model.UploadItemOrderEntry>,
             onProgress: (TransferProgress) -> Unit,
         ): UploadBundleResponse {
             uploadCalls++

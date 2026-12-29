@@ -1107,6 +1107,236 @@ ul.file-rail {
 
 /* Wide portrait screens (vertical monitors, tall desktop and web windows): full-bleed backdrop,
    centered max-width column, proportional scaling, and taller lobby tiles. */
+/* Media of posts: the box shown while it is fetched, and the settings card with the logins. */
+.sns-box,
+.sns-set {
+  --ss: 1;
+}
+
+.screen-pc :is(.sns-box, .sns-set) {
+  --ss: var(--pc-scale);
+}
+
+.empty-dashed-box.sns-box {
+  cursor: default;
+}
+
+.sns-box .ariel-btn.small {
+  height: calc(32px * var(--ss));
+  padding: 0 calc(16px * var(--ss));
+  font-size: calc(12.5px * var(--ss));
+}
+
+/* Below files that are there already it is only a line. */
+.empty-dashed-box.sns-box.compact {
+  flex-direction: row;
+  flex-shrink: 0;
+  height: calc(52px * var(--ss));
+  padding: 0 calc(12px * var(--ss)) 0 calc(16px * var(--ss));
+  border-radius: calc(14px * var(--ss));
+  gap: calc(10px * var(--ss));
+}
+
+.sns-box.compact .direct-spinner.device-load-spinner {
+  flex-shrink: 0;
+  width: calc(22px * var(--ss));
+  height: calc(22px * var(--ss));
+  border-width: calc(2.5px * var(--ss));
+}
+
+.sns-box.compact .empty-dashed-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.sns-notice {
+  word-break: keep-all;
+}
+
+/* A smaller empty box makes room for the notice, so that the buttons of the step stay in a low window. */
+.slide-page > .sns-notice {
+  flex-shrink: 0;
+  margin-top: 12px;
+}
+
+.screen-pc .slide-page > .sns-notice {
+  margin-top: calc(12px * var(--pc-scale));
+}
+
+.screen-pc .slide-page > .sns-notice + .slide-page-center .empty-dashed-box:not(.compact) {
+  height: calc(144px * var(--pc-scale));
+}
+
+.nav-arrow-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sns-title {
+  font-size: calc(15.5px * var(--ss));
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.sns-sub {
+  margin-top: calc(3px * var(--ss));
+  font-size: calc(12.5px * var(--ss));
+  line-height: 1.45;
+  color: var(--ink-sub);
+  word-break: keep-all;
+}
+
+.sns-divider {
+  height: 1px;
+  margin: calc(14px * var(--ss)) 0;
+  background: rgba(206, 162, 78, 0.22);
+}
+
+.sns-row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--ss));
+}
+
+.sns-logo {
+  width: calc(36px * var(--ss));
+  height: calc(36px * var(--ss));
+  border-radius: calc(10px * var(--ss));
+  background: rgba(206, 162, 78, 0.14);
+  color: var(--gold-deep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sns-logo svg {
+  width: calc(17px * var(--ss));
+  height: calc(17px * var(--ss));
+}
+
+.sns-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.sns-name-line {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--ss));
+}
+
+.sns-name {
+  font-size: calc(14.5px * var(--ss));
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.sns-account {
+  margin-top: calc(2px * var(--ss));
+  font-size: calc(12px * var(--ss));
+  line-height: 1.4;
+  color: var(--ink-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.sns-set .sns-row .status-pill {
+  height: calc(23px * var(--ss));
+  padding: 0 calc(9px * var(--ss));
+  gap: calc(5px * var(--ss));
+  font-size: calc(11px * var(--ss));
+  box-shadow: none;
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.sns-set .sns-row .status-dot {
+  width: calc(6px * var(--ss));
+  height: calc(6px * var(--ss));
+}
+
+.sns-set .sns-row .status-pill.on {
+  background: rgba(47, 158, 102, 0.1);
+  border-color: rgba(47, 158, 102, 0.36);
+  color: #24794e;
+}
+
+.sns-set .sns-row .status-pill.off {
+  background: rgba(148, 133, 144, 0.1);
+  border-color: rgba(148, 133, 144, 0.34);
+  color: var(--ink-sub);
+}
+
+.sns-actions {
+  display: flex;
+  gap: calc(6px * var(--ss));
+  flex-shrink: 0;
+}
+
+.sns-set .ariel-btn.small {
+  height: calc(34px * var(--ss));
+  padding: 0 calc(15px * var(--ss));
+  font-size: calc(12.5px * var(--ss));
+}
+
+/* A browser shows two buttons, which take a line of their own on a phone. */
+.screen-mobile .sns-row.web {
+  flex-wrap: wrap;
+}
+
+.screen-mobile .sns-row.web .sns-actions {
+  width: 100%;
+}
+
+.screen-mobile .sns-row.web .sns-actions .ariel-btn {
+  flex: 1;
+}
+
+.sns-manual {
+  margin-top: calc(12px * var(--ss));
+  padding: calc(13px * var(--ss)) calc(14px * var(--ss)) calc(14px * var(--ss));
+  border: 1.1px solid rgba(206, 162, 78, 0.34);
+  border-radius: calc(14px * var(--ss));
+  background: #fffaf0;
+}
+
+.sns-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(220px * var(--ss)), 1fr));
+  gap: calc(10px * var(--ss));
+}
+
+.sns-fields .field-label {
+  font-size: calc(12px * var(--ss));
+}
+
+.sns-set .sns-fields .ariel-input {
+  height: calc(42px * var(--ss));
+  padding: 0 calc(13px * var(--ss));
+  font-size: calc(13.5px * var(--ss));
+}
+
+.sns-manual-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(8px * var(--ss));
+  margin-top: calc(12px * var(--ss));
+}
+
+.sns-manual-btns .ariel-btn {
+  min-width: calc(76px * var(--ss));
+}
+
+.sns-set .notice-banner {
+  margin-top: calc(14px * var(--ss));
+}
+
 @media (min-width: 600px) and (orientation: portrait) {
   :root {
     --ms: 1.08;
@@ -1117,7 +1347,7 @@ ul.file-rail {
     --pc-scale: var(--ms);
   }
 
-  .screen-mobile :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel, .share-dialog, .transfer-tabs, .share-set),
+  .screen-mobile :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel, .share-dialog, .transfer-tabs, .share-set, .sns-box, .sns-set),
   .sheet-panel :is(.storage-options, .share-dialog) {
     --ss: var(--ms);
   }

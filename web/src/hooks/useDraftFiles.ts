@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { deleteSnsJob, snsFileUrl } from '../api/client';
 import {
   desktop,
   isDesktopFile,
@@ -10,14 +11,17 @@ import type { LightboxFile } from '../components/LightboxModal';
 import { documentKindOf } from '../document/documentTypes';
 import type { DocumentKind } from '../types/api';
 import { canBrowserRenderImageDirectly, isVideoMimeType } from '../utils/format';
+import { isSnsFile, type DraftSource, type SnsFile } from '../utils/snsFiles';
 
 const RASTER_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'ico']);
 
 export interface DraftFile {
   id: number;
-  file: File | DesktopFile;
+  file: DraftSource;
   /** Address of a browser-renderable image, or null for every other file. */
   previewUrl: string | null;
+  /** Address of the whole picture when `previewUrl` is a smaller one. */
+  fullImageUrl?: string;
   isImage: boolean;
   /** Address a player can load. It stays apart from `previewUrl`, which goes into an `<img>`. */
   videoUrl: string | null;
@@ -101,7 +105,7 @@ function probeLocalVideo(url: string): Promise<{ previewUrl: string | null; dura
   });
 }
 
-function isPreviewableImage(file: File | DesktopFile): boolean {
+function isPreviewableImage(file: DraftSource): boolean {
   const mime = file.type.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   if (mime === 'image/svg+xml') return false;
   if (mime.length > 0) return canBrowserRenderImageDirectly(mime);
@@ -110,20 +114,42 @@ function isPreviewableImage(file: File | DesktopFile): boolean {
   return RASTER_IMAGE_EXTENSIONS.has(file.name.slice(dot + 1).trim().toLowerCase());
 }
 
+/** Media of a post is shown from the server, which already made its small pictures. */
+function snsDraftFile(id: number, file: SnsFile): DraftFile {
+  const urlOf = (kind: Parameters<typeof snsFileUrl>[2]) =>
+    snsFileUrl(file.snsJobId, file.snsFileId, kind);
+  const isImage = isPreviewableImage(file);
+  const isVideo = !isImage && isVideoMimeType(file.type, file.name);
+  return {
+    id,
+    file,
+    previewUrl: file.hasThumbnail ? urlOf('thumbnail') : isImage ? urlOf('preview') : null,
+    fullImageUrl: isImage ? urlOf('preview') : undefined,
+    isImage,
+    videoUrl: isVideo ? urlOf('preview') : null,
+    isVideo,
+    documentKind: null,
+    durationSec: file.durationSec,
+  };
+}
+
 function revokeObjectUrl(url: string) {
   if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
 }
 
 /**
- * Files picked on this device before they are sent, with their previews and lightbox position.
- * `onDraftChange` learns whether leaving the screen would drop any.
+ * Files picked on this device before they are sent, with their previews and lightbox position, along
+ * with extracted media of posts. `onDraftChange` learns whether leaving the screen would drop any, or
+ * would give up `loading` more.
  */
-export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
+export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void, loading = false) {
   const [items, setItems] = useState<DraftFile[]>([]);
   const [previewFileId, setPreviewFileId] = useState<number | null>(null);
   const nextIdRef = useRef(0);
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const desktopFilesRef = useRef<Set<DesktopFile>>(new Set());
+  /** Jobs on the server whose files are listed here. */
+  const snsJobsRef = useRef<Set<string>>(new Set());
 
   const mountedRef = useRef(true);
 
@@ -131,23 +157,37 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
     mountedRef.current = true;
     const urls = objectUrlsRef.current;
     const desktopFiles = desktopFilesRef.current;
+    const snsJobs = snsJobsRef.current;
     return () => {
       mountedRef.current = false;
       urls.forEach(revokeObjectUrl);
       urls.clear();
       if (desktopFiles.size > 0) void desktop.forgetFiles([...desktopFiles]);
       desktopFiles.clear();
+      snsJobs.forEach((jobId) => void deleteSnsJob(jobId).catch(() => {}));
+      snsJobs.clear();
     };
   }, []);
 
-  const hasDraft = items.length > 0;
+  const hasDraft = items.length > 0 || loading;
   useEffect(() => {
     if (!hasDraft) return undefined;
     onDraftChange?.(true);
     return () => onDraftChange?.(false);
   }, [hasDraft, onDraftChange]);
 
+  /** Deletes the jobs of which no file is listed any more. */
+  const releaseSnsJobs = (left: DraftFile[]) => {
+    const used = new Set(left.map(({ file }) => (isSnsFile(file) ? file.snsJobId : null)));
+    for (const jobId of snsJobsRef.current) {
+      if (used.has(jobId)) continue;
+      snsJobsRef.current.delete(jobId);
+      void deleteSnsJob(jobId).catch(() => {});
+    }
+  };
+
   const release = ({ file, previewUrl, videoUrl }: DraftFile) => {
+    if (isSnsFile(file)) return;
     if (isDesktopFile(file)) {
       void desktop.forgetFiles([file]);
       desktopFilesRef.current.delete(file);
@@ -178,21 +218,27 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
         height: null,
         sortOrder: index,
         createdAt: item.file.lastModified || 0,
-        downloadUrl: item.previewUrl ?? '',
+        downloadUrl: isSnsFile(item.file)
+          ? snsFileUrl(item.file.snsJobId, item.file.snsFileId, 'download')
+          : (item.previewUrl ?? ''),
         thumbnailUrl: item.previewUrl,
-        previewUrl: item.previewUrl,
+        previewUrl: item.fullImageUrl ?? item.previewUrl,
         durationSec: item.durationSec,
         videoStreamUrl: item.videoUrl,
         documentKind: item.documentKind,
-        localFile: item.documentKind ? item.file : undefined,
+        localFile: item.documentKind && !isSnsFile(item.file) ? item.file : undefined,
       })),
     [media],
   );
 
   /** Appends files and returns the resulting count. */
-  const add = (files: (File | DesktopFile)[]): number => {
-    const added = files.map((file) => {
+  const add = (files: DraftSource[]): number => {
+    const added = files.map((file): DraftFile => {
       nextIdRef.current += 1;
+      if (isSnsFile(file)) {
+        snsJobsRef.current.add(file.snsJobId);
+        return snsDraftFile(nextIdRef.current, file);
+      }
       const isImage = isPreviewableImage(file);
       const isVideo = !isImage && isVideoMimeType(file.type || 'application/octet-stream', file.name);
       let url: string | null = null;
@@ -217,7 +263,7 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
     });
     setItems((prev) => [...prev, ...added]);
     for (const item of added) {
-      if (!item.isVideo || !item.videoUrl) continue;
+      if (!item.isVideo || !item.videoUrl || isSnsFile(item.file)) continue;
       void probeLocalVideo(item.videoUrl).then(({ previewUrl, durationSec }) => {
         if (!mountedRef.current || (previewUrl === null && durationSec === null)) return;
         setItems((prev) =>
@@ -240,6 +286,7 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
     const target = items.find((item) => item.id === id);
     if (!target) return;
     release(target);
+    releaseSnsJobs(items.filter((item) => item.id !== id));
     if (previewFileId !== null) {
       const removedIndex = media.findIndex((item) => item.id === id);
       const remaining = media.filter((item) => item.id !== id);
@@ -251,8 +298,23 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
 
   const clear = () => {
     items.forEach(release);
+    releaseSnsJobs([]);
     setPreviewFileId(null);
     setItems([]);
+  };
+
+  /**
+   * Takes off the extracted media that the server no longer has. It does not say which, so these are
+   * the expired ones, or all of them when none looks expired.
+   */
+  const removeExpiredSns = () => {
+    const extracted = items.filter(({ file }) => isSnsFile(file));
+    const expired = extracted.filter(({ file }) => isSnsFile(file) && file.expiresAt <= Date.now());
+    const gone = new Set((expired.length > 0 ? expired : extracted).map(({ id }) => id));
+    const left = items.filter(({ id }) => !gone.has(id));
+    releaseSnsJobs(left);
+    setPreviewFileId(null);
+    setItems(left);
   };
 
   return {
@@ -266,5 +328,6 @@ export function useDraftFiles(onDraftChange?: (hasDraft: boolean) => void) {
     add,
     remove,
     clear,
+    removeExpiredSns,
   };
 }

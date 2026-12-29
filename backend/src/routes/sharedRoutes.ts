@@ -19,6 +19,8 @@ import type { StorageRegistry } from '../storage/storageRegistry.js';
 import type { StorageService } from '../storage/storageService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import type { VideoService } from '../storage/videoService.js';
+import type { SnsStagingService } from '../sns/stagingService.js';
+import { UploadSources } from '../sns/uploadSources.js';
 import { normalizeTags, parseTagsField } from '../tags.js';
 import { type BundleStagingSession, type StagingSession, toBundleDto } from '../types.js';
 import {
@@ -40,6 +42,7 @@ export interface SharedRoutesDeps {
   storages: StorageRegistry;
   video: VideoService;
   documents: DocumentService;
+  sns: SnsStagingService;
   config: AppConfig;
 }
 
@@ -162,7 +165,7 @@ export async function registerSharedRoutes(
   app: FastifyInstance,
   deps: SharedRoutesDeps,
 ): Promise<void> {
-  const { storage, storages, video, documents, config } = deps;
+  const { storage, storages, video, documents, sns, config } = deps;
 
   const findFile = (id: string) => storages.findFile(id)?.file ?? null;
 
@@ -225,6 +228,7 @@ export async function registerSharedRoutes(
 
     const storageId = requestedStorage(request).record.id;
     const stagingSession: StagingSession = await storage.createStagingSession(storageId);
+    const sources = new UploadSources(sns, request.authenticatedDevice?.id ?? null);
     let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
 
     try {
@@ -249,6 +253,8 @@ export async function registerSharedRoutes(
             // Refuses bad tags right away instead of after all the files that follow.
             normalizeTags(fieldTags);
             rawTags = rawTags.concat(fieldTags);
+          } else {
+            sources.readField(part.fieldname, value, part.valueTruncated);
           }
         } else {
           const staging = stagingSession.stageFileStream({
@@ -281,6 +287,7 @@ export async function registerSharedRoutes(
       }
 
       watcher.assertComplete();
+      await sources.addTo(stagingSession, { local: [...stagingSession.files] });
 
       if (stagingSession.files.length === 0) {
         throw new BadRequestError('EMPTY_BUNDLE', 'At least one file must be uploaded');
@@ -315,6 +322,7 @@ export async function registerSharedRoutes(
       await stagingSession.cleanup();
       throw err;
     } finally {
+      sources.release();
       watcher?.dispose();
     }
   });

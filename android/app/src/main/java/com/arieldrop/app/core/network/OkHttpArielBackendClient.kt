@@ -44,6 +44,11 @@ import com.arieldrop.app.core.model.ShareChange
 import com.arieldrop.app.core.model.ShareDto
 import com.arieldrop.app.core.model.ShareListResponse
 import com.arieldrop.app.core.model.ShareResponse
+import com.arieldrop.app.core.model.SnsExtractRequest
+import com.arieldrop.app.core.model.SnsExtractResponse
+import com.arieldrop.app.core.model.SnsSessionSaveRequest
+import com.arieldrop.app.core.model.SnsSessionsResponse
+import com.arieldrop.app.core.model.SnsSourceRef
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
@@ -53,6 +58,7 @@ import com.arieldrop.app.core.model.UpdateStorageRequest
 import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.model.UploadItemOrderEntry
 import com.arieldrop.app.core.model.VerifiedFileHash
 import com.arieldrop.app.core.model.VideoManifestDto
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
@@ -113,6 +119,9 @@ private const val DOCUMENT_READ_TIMEOUT_SECONDS = 150L
 /** 문서 조회가 네트워크 문제로 끊겼을 때 다시 요청하는 횟수. */
 private const val DOCUMENT_RETRIES = 2
 private const val DOCUMENT_RETRY_DELAY_MS = 500L
+/** 서버는 SNS 미디어를 가져오는 데 120초까지 쓴 뒤 응답한다. */
+private const val SNS_EXTRACT_READ_TIMEOUT_SECONDS = 150L
+private val SHA256_HEX = Regex("[0-9a-f]{64}")
 private const val API_PATH_PREFIX = "/api/v1/"
 private const val MAX_PROBE_BODY_BYTES = 4L * 1024L
 private const val OCTET_STREAM = "application/octet-stream"
@@ -138,7 +147,37 @@ internal fun apiErrorMessage(code: String): String? = when (code) {
     SHARE_LIMIT_BELOW_USED -> "이미 받은 횟수보다 크게 입력해 주세요"
     "INVALID_SHARE_ADDRESS" -> "https 주소를 입력해 주세요"
     "SHARE_ADDRESS_CHECK_EXPIRED" -> "연결 확인이 만료됐습니다. 다시 확인해 주세요"
-    else -> null
+    else -> snsErrorMessage(code)
+}
+
+/**
+ * SNS 요청을 서버가 거절했을 때의 안내 문구. [service]는 게시물이 있는 서비스 이름이다. 다른 오류 코드는 null이다.
+ * `SNS_AUTH_*`의 401은 기기 인증이 아니라 SNS 로그인 문제다.
+ */
+internal fun snsErrorMessage(code: String, service: String? = null): String? {
+    val name = service ?: "SNS"
+    return when (code) {
+        "SNS_AUTH_REQUIRED" -> "로그인이 필요한 게시물이에요. 설정에서 $name 로그인을 연결해 주세요"
+        "SNS_AUTH_EXPIRED" -> "$name 로그인 세션이 만료됐어요. 설정에서 다시 로그인해 주세요"
+        "SNS_IP_BLOCKED" -> "$name 서버에서 요청이 차단되어 미디어를 가져오지 못했어요"
+        "SNS_UNSUPPORTED_URL" -> "지원하지 않는 SNS 링크예요"
+        "SNS_URL_BLOCKED" -> "허용되지 않는 주소로 연결되는 링크예요"
+        "INVALID_SNS_SESSION" -> "로그인 정보를 확인하지 못했어요. 다시 로그인해 주세요"
+        "INVALID_SNS_SOURCES", "INVALID_ITEM_ORDER" -> "SNS 미디어 정보가 올바르지 않아요. 비우고 다시 불러와 주세요"
+        "SNS_POST_RESTRICTED" -> "비공개이거나 제한된 게시물이에요"
+        "SNS_JOB_NOT_FOUND" -> "불러온 SNS 미디어의 보관 시간이 지나 목록에서 뺐어요. 링크를 다시 공유해 주세요"
+        "SNS_POST_NOT_FOUND" -> "게시물을 찾을 수 없어요"
+        "SNS_MEDIA_TOO_LARGE" -> "게시물의 미디어가 서버가 받을 수 있는 용량보다 커요"
+        "SNS_STAGING_FULL" -> "서버의 임시 저장 공간이 가득 찼어요. 잠시 후 다시 시도해 주세요"
+        "SNS_NO_MEDIA" -> "게시물에 이미지나 영상이 없어요"
+        "SNS_EXTRACT_CANCELLED" -> "미디어 불러오기가 취소됐어요"
+        "SNS_UPSTREAM_ERROR" -> "$name 서버가 정상적으로 응답하지 않았어요. 잠시 후 다시 시도해 주세요"
+        "SNS_EXTRACTION_FAILED" -> "$name 미디어를 가져오지 못했어요"
+        "SNS_EXTRACTOR_UNAVAILABLE" -> "서버에 필요한 프로그램이 설치되어 있지 않아요"
+        "SNS_RATE_LIMITED" -> "$name 서버가 요청을 제한하고 있어요. 잠시 후 다시 시도해 주세요"
+        "SNS_EXTRACT_TIMEOUT" -> "미디어를 불러오는 시간이 너무 오래 걸렸어요"
+        else -> null
+    }
 }
 
 /** 묶음 수정을 서버가 거절했을 때의 안내 문구. 다른 오류 코드는 null이다. */
@@ -376,6 +415,10 @@ class OkHttpArielBackendClient(
         .writeTimeout(DOCUMENT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
+    internal val snsClient: OkHttpClient = apiClient.newBuilder()
+        .readTimeout(SNS_EXTRACT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
     /** 동영상 플레이어 전용. 플레이어는 요청에 태그를 붙일 수 없어 주소를 보고 서명한다. */
     fun createVideoHttpClient(serverUrl: String, deviceId: String): OkHttpClient {
         val builder = apiClient.newBuilder()
@@ -608,6 +651,8 @@ class OkHttpArielBackendClient(
         onProgress: (TransferProgress) -> Unit,
         sourceBundleId: String?,
         sourceFileIds: List<String>,
+        snsSources: List<SnsSourceRef>,
+        itemOrder: List<UploadItemOrderEntry>,
     ): CreateDirectTransferResponse {
         val normalizedTarget = targetDeviceId.trim()
         if (normalizedTarget.isEmpty()) {
@@ -615,7 +660,7 @@ class OkHttpArielBackendClient(
         }
         val normalizedBundleId = sourceBundleId?.trim()?.takeIf { it.isNotEmpty() }
         val hasSourceFiles = normalizedBundleId != null && sourceFileIds.isNotEmpty()
-        if (!hasSourceFiles && files.isEmpty()) {
+        if (!hasSourceFiles && files.isEmpty() && snsSources.isEmpty()) {
             throw ArielApiException(400, "EMPTY_DIRECT_TRANSFER", "전송할 파일을 한 개 이상 선택해 주세요")
         }
 
@@ -632,6 +677,7 @@ class OkHttpArielBackendClient(
                         apiJson.encodeToString(ListSerializer(String.serializer()), sourceFileIds),
                     )
                 }
+                addSnsParts(snsSources, itemOrder)
                 for (draft in files) {
                     addFormDataPart(
                         "files",
@@ -1057,6 +1103,8 @@ class OkHttpArielBackendClient(
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
         tags: List<String>,
+        snsSources: List<SnsSourceRef>,
+        itemOrder: List<UploadItemOrderEntry>,
         onProgress: (TransferProgress) -> Unit,
     ): UploadBundleResponse {
         val normalizedTitle = title?.trim().orEmpty()
@@ -1067,7 +1115,7 @@ class OkHttpArielBackendClient(
         if (normalizedMemo.length > MEMO_MAX_LENGTH) {
             throw ArielApiException(400, "MEMO_TOO_LONG", "메모는 ${MEMO_MAX_LENGTH}자까지 입력할 수 있습니다")
         }
-        if (files.isEmpty()) {
+        if (files.isEmpty() && snsSources.isEmpty()) {
             throw ArielApiException(400, "EMPTY_BUNDLE", "업로드할 파일을 한 개 이상 선택해 주세요")
         }
 
@@ -1081,6 +1129,7 @@ class OkHttpArielBackendClient(
                 if (tags.isNotEmpty()) {
                     addFormDataPart("tags", apiJson.encodeToString(ListSerializer(String.serializer()), tags))
                 }
+                addSnsParts(snsSources, itemOrder)
                 for (draft in files) {
                     addFormDataPart(
                         "files",
@@ -1176,6 +1225,147 @@ class OkHttpArielBackendClient(
             UploadBundleResponse.serializer(),
             describeCode = ::bundleEditErrorMessage,
         )
+    }
+
+    /** 서버가 파일을 받기 전에 작업을 확인하므로 파일보다 앞에 넣는다. */
+    private fun MultipartBody.Builder.addSnsParts(
+        snsSources: List<SnsSourceRef>,
+        itemOrder: List<UploadItemOrderEntry>,
+    ) {
+        if (snsSources.isNotEmpty()) {
+            addFormDataPart("snsSources", apiJson.encodeToString(ListSerializer(SnsSourceRef.serializer()), snsSources))
+        }
+        if (itemOrder.isNotEmpty()) {
+            addFormDataPart(
+                "itemOrder",
+                apiJson.encodeToString(ListSerializer(UploadItemOrderEntry.serializer()), itemOrder),
+            )
+        }
+    }
+
+    override suspend fun extractSnsMedia(serverUrl: String, deviceId: String, url: String): SnsExtractResponse {
+        val payload = apiJson.encodeToString(SnsExtractRequest.serializer(), SnsExtractRequest(url))
+        val request = signedRequest(apiUrl(serverUrl, "sns", "extract").build(), deviceId)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(snsClient, request, SnsExtractResponse.serializer())
+    }
+
+    private fun snsFileUrl(serverUrl: String, jobId: String, fileId: String, resource: String): HttpUrl =
+        apiUrl(serverUrl, "sns", "jobs", jobId, "files", fileId, resource).build()
+
+    override suspend fun downloadSnsStagedFile(
+        serverUrl: String,
+        deviceId: String,
+        jobId: String,
+        fileId: String,
+        outputFile: File,
+        expectedSha256: String?,
+        onProgress: (Long) -> Unit,
+    ): DownloadedCacheFile {
+        val request = signedRequest(snsFileUrl(serverUrl, jobId, fileId, "download"), deviceId)
+            .header("Accept-Encoding", "identity")
+            .get()
+            .build()
+        return execute(transferClient, request) { response ->
+            if (!response.isSuccessful) throw response.toApiException()
+            val body = response.body ?: throw IOException("SNS 파일 응답이 비어 있습니다")
+            val announced = response.header("X-File-Sha256")?.trim()?.lowercase()
+            if (announced == null || !SHA256_HEX.matches(announced)) {
+                throw IOException("SNS 파일의 해시 정보가 없습니다")
+            }
+            outputFile.parentFile?.mkdirs()
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalRead = 0L
+            try {
+                body.byteStream().use { input ->
+                    outputFile.outputStream().use { output ->
+                        val buffer = ByteArray(COPY_CHUNK_SIZE)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            totalRead += read
+                            onProgress(totalRead)
+                        }
+                    }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (actual != announced || (expectedSha256 != null && !actual.equals(expectedSha256, ignoreCase = true))) {
+                    throw IOException("SNS 파일 무결성 검증(SHA-256)에 실패했습니다")
+                }
+                DownloadedCacheFile(outputFile, actual, totalRead)
+            } catch (failure: Throwable) {
+                outputFile.delete()
+                throw failure
+            }
+        }
+    }
+
+    override suspend fun fetchSnsThumbnailBytes(
+        serverUrl: String,
+        deviceId: String,
+        jobId: String,
+        fileId: String,
+    ): ByteArray? {
+        val request = signedRequest(snsFileUrl(serverUrl, jobId, fileId, "thumbnail"), deviceId).get().build()
+        return execute(apiClient, request) { response ->
+            when {
+                response.code == 404 -> null
+                !response.isSuccessful -> throw response.toApiException()
+                else -> response.body?.bytes() ?: throw IOException("미리보기 응답이 비어 있습니다")
+            }
+        }
+    }
+
+    override suspend fun fetchSnsPreviewBytes(
+        serverUrl: String,
+        deviceId: String,
+        jobId: String,
+        fileId: String,
+        maxBytes: Long,
+    ): ByteArray? {
+        val result = fetchBoundedBytes(snsFileUrl(serverUrl, jobId, fileId, "preview"), deviceId, maxBytes)
+        return (result as? BoundedFetchResult.Success)?.bytes
+    }
+
+    override suspend fun deleteSnsJob(serverUrl: String, deviceId: String, jobId: String) {
+        val request = signedRequest(apiUrl(serverUrl, "sns", "jobs", jobId).build(), deviceId)
+            .delete(null)
+            .build()
+        requestUnit(request)
+    }
+
+    override suspend fun getSnsSessions(serverUrl: String, deviceId: String): SnsSessionsResponse {
+        val request = signedRequest(apiUrl(serverUrl, "sns", "sessions").build(), deviceId).get().build()
+        return requestJson(apiClient, request, SnsSessionsResponse.serializer())
+    }
+
+    override suspend fun saveSnsSession(
+        serverUrl: String,
+        deviceId: String,
+        provider: String,
+        session: SnsSessionSaveRequest,
+    ): SnsSessionsResponse {
+        val payload = apiJson.encodeToString(SnsSessionSaveRequest.serializer(), session)
+        val request = signedRequest(apiUrl(serverUrl, "sns", "sessions", provider).build(), deviceId)
+            .put(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return requestJson(apiClient, request, SnsSessionsResponse.serializer())
+    }
+
+    override suspend fun deleteSnsSession(
+        serverUrl: String,
+        deviceId: String,
+        provider: String,
+    ): SnsSessionsResponse {
+        val request = signedRequest(apiUrl(serverUrl, "sns", "sessions", provider).build(), deviceId)
+            .delete(null)
+            .build()
+        return requestJson(apiClient, request, SnsSessionsResponse.serializer())
     }
 
     override suspend fun setBundleBookmark(

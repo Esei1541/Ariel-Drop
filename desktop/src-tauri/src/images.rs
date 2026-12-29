@@ -7,7 +7,10 @@ use ariel_core::{is_document_type, is_media_type, local_media, ArielError, Engin
 use percent_encoding::percent_decode_str;
 use tauri::{http, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
-use crate::commands::{OpenedDocuments, PickedFiles};
+use crate::{
+    commands::{OpenedDocuments, PickedFiles},
+    window,
+};
 
 /// Larger pictures show their file card instead of a preview.
 const MAX_LOCAL_BYTES: u64 = 200 * 1024 * 1024;
@@ -21,6 +24,11 @@ pub fn respond<R: Runtime>(
     request: http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
+    // A login window shows a page from the internet, which must not see any file.
+    if context.webview_label() != window::LABEL {
+        responder.respond(build(http::Response::builder().status(403), Vec::new()));
+        return;
+    }
     if request.method() == http::Method::OPTIONS {
         responder.respond(build(response(204), Vec::new()));
         return;

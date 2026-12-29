@@ -300,6 +300,56 @@ export interface ShareAddressDto {
   connectTarget: string;
 }
 
+export type SnsProvider = 'x' | 'pixiv' | 'bluesky' | 'reddit' | 'youtube' | 'tiktok';
+
+/** An image or video of a post, kept on the server for a while. */
+export interface SnsStagedFileDto {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  hasThumbnail: boolean;
+  sortOrder: number;
+}
+
+export interface SnsJobDto {
+  jobId: string;
+  provider: SnsProvider;
+  sourceUrl: string;
+  title: string | null;
+  author: string | null;
+  expiresAt: number;
+  files: SnsStagedFileDto[];
+}
+
+/** Services whose login the server can use. */
+export type SnsSessionProvider = 'x' | 'pixiv';
+
+/** The cookies of a login never leave the server. */
+export interface SnsSessionStatus {
+  connected: boolean;
+  accountHint: string | null;
+  updatedAt: number | null;
+}
+
+export type SnsSessionsDto = Record<SnsSessionProvider, SnsSessionStatus>;
+
+/** Extracted media that an upload takes along. */
+export interface SnsSource {
+  jobId: string;
+  fileIds: string[];
+}
+
+/** One file of an upload. The order of these is the order of the files. */
+export type UploadItemRef =
+  | { kind: 'local'; index: number }
+  | { kind: 'sns'; jobId: string; fileId: string }
+  | { kind: 'bundle'; fileId: string };
+
 export interface ApiErrorBody {
   error?: {
     code?: string;

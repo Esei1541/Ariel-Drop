@@ -60,6 +60,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.ui.state.PickedItem
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
 import com.arieldrop.app.ui.theme.ArielColors
@@ -534,39 +535,50 @@ private fun DocumentPage(page: Int, viewer: DocumentController?) {
     )
 }
 
+/** Picked and extracted files of the upload and the direct transfer screen in one row. */
 @Composable
-internal fun UploadDraftLightboxDialog(
-    drafts: List<UploadFileDraft>,
+internal fun PickedLightboxDialog(
+    items: List<PickedItem>,
     initialIndex: Int,
     removeEnabled: Boolean,
-    onRemove: ((UploadFileDraft) -> Unit)?,
+    onRemove: ((PickedItem) -> Unit)?,
     onDismiss: () -> Unit,
     loadThumbnail: suspend (UploadFileDraft) -> ImageBitmap?,
     loadMedia: suspend (UploadFileDraft) -> LightboxMedia?,
+    loadSnsPreview: suspend (FileDto) -> ByteArray? = { null },
+    loadSnsThumbnail: suspend (String) -> ByteArray? = { null },
 ) {
-    if (drafts.isEmpty()) return
+    if (items.isEmpty()) return
 
-    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, drafts.lastIndex)) { drafts.size }
-    LaunchedEffect(drafts.size) {
-        if (pagerState.currentPage > drafts.lastIndex) {
-            pagerState.scrollToPage(drafts.lastIndex)
+    val context = LocalContext.current
+    val cacheDir = remember(context) { context.cacheDir }
+    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, items.lastIndex)) { items.size }
+    LaunchedEffect(items.size) {
+        if (pagerState.currentPage > items.lastIndex) {
+            pagerState.scrollToPage(items.lastIndex)
         }
     }
 
-    val currentIndex = pagerState.currentPage.coerceIn(0, drafts.lastIndex)
-    val currentDraft = drafts[currentIndex]
+    val currentIndex = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val current = items[currentIndex]
     LightboxFrame(
         dialogTag = "upload_lightbox_dialog",
-        fileName = currentDraft.displayName,
-        sizeBytes = currentDraft.sizeBytes,
+        fileName = when (current) {
+            is PickedItem.Local -> current.draft.displayName
+            is PickedItem.Sns -> current.item.file.originalName
+        },
+        sizeBytes = when (current) {
+            is PickedItem.Local -> current.draft.sizeBytes
+            is PickedItem.Sns -> current.item.file.size
+        },
         pagerState = pagerState,
-        pageKey = { index -> drafts.getOrNull(index)?.uriString ?: "removed_$index" },
+        pageKey = { index -> items.getOrNull(index)?.key ?: "removed_$index" },
         onDismiss = onDismiss,
         action = onRemove?.let { remove ->
             {
                 ArielButton(
                     text = "목록에서 제거",
-                    onClick = { remove(currentDraft) },
+                    onClick = { remove(current) },
                     style = ArielButtonStyle.DANGER,
                     enabled = removeEnabled,
                     height = 38.dp,
@@ -576,19 +588,37 @@ internal fun UploadDraftLightboxDialog(
                 )
             }
         },
-        video = currentDraft.takeIf { it.isVideoFile() }?.toLightboxVideo(),
-        documentAt = { drafts.getOrNull(it)?.toLightboxDocument() },
+        video = when (current) {
+            is PickedItem.Local -> current.draft.takeIf { it.isVideoFile() }?.toLightboxVideo()
+            is PickedItem.Sns -> current.item.toFileDto().takeIf { it.isVideoFile() }?.toLightboxVideo()
+        },
+        documentAt = { (items.getOrNull(it) as? PickedItem.Local)?.draft?.toLightboxDocument() },
     ) { page, player, viewer ->
-        val draft = drafts.getOrNull(page) ?: return@LightboxFrame
-        DraftLightboxPage(
-            draft = draft,
-            page = page,
-            isCurrentPage = page == currentIndex,
-            player = player,
-            viewer = viewer,
-            loadThumbnail = loadThumbnail,
-            loadMedia = loadMedia,
-        )
+        when (val picked = items.getOrNull(page) ?: return@LightboxFrame) {
+            is PickedItem.Local -> DraftLightboxPage(
+                draft = picked.draft,
+                page = page,
+                isCurrentPage = page == currentIndex,
+                player = player,
+                viewer = viewer,
+                loadThumbnail = loadThumbnail,
+                loadMedia = loadMedia,
+            )
+            is PickedItem.Sns -> LightboxPage(
+                file = picked.item.toFileDto(),
+                page = page,
+                isCurrentPage = page == currentIndex,
+                player = player,
+                viewer = viewer,
+                cacheDir = cacheDir,
+                fetchPreview = { file ->
+                    val key = PreviewByteCache.key(file)
+                    PreviewByteCache.get(cacheDir, key)
+                        ?: loadSnsPreview(file)?.also { PreviewByteCache.put(cacheDir, key, it) }
+                },
+                loadThumbnail = loadSnsThumbnail,
+            )
+        }
     }
 }
 

@@ -16,6 +16,7 @@ import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.core.model.TagSuggestion
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UploadFileDraft
+import com.arieldrop.app.core.sns.SnsLoginProvider
 import com.arieldrop.app.core.video.StreamQualityPreference
 import com.arieldrop.app.core.video.VideoNetworkType
 import java.util.Locale
@@ -67,6 +68,10 @@ data class DirectTransferUiState(
     val sentBundleFiles: List<FileDto> = emptyList(),
     val files: List<UploadFileDraft> = emptyList(),
     val sentFiles: List<UploadFileDraft> = emptyList(),
+    val sns: SnsPickUiState = SnsPickUiState(),
+    val sentSns: SnsPickUiState = SnsPickUiState(),
+    /** A device was picked in the share sheet, so its step opens once the media are read. */
+    val advanceAfterSnsImport: Boolean = false,
     val returnToDownload: Boolean = false,
     val targets: List<DirectTransferTargetDto> = emptyList(),
     val isLoadingTargets: Boolean = false,
@@ -78,10 +83,10 @@ data class DirectTransferUiState(
     val errorMessage: String? = null,
 ) {
     val totalFileCount: Int
-        get() = bundleFiles.size + files.size
+        get() = bundleFiles.size + files.size + sns.files.size
 
     val hasFiles: Boolean
-        get() = bundleFiles.isNotEmpty() || files.isNotEmpty()
+        get() = bundleFiles.isNotEmpty() || files.isNotEmpty() || sns.files.isNotEmpty()
 }
 
 data class DirectReceiveUiState(
@@ -256,6 +261,11 @@ data class ArielUiState(
     /** Files shared for a direct transfer while the device is not approved, and the device picked for them. */
     val pendingDirectSharedFiles: List<UploadFileDraft> = emptyList(),
     val pendingDirectTargetDeviceId: String? = null,
+    val uploadSns: SnsPickUiState = SnsPickUiState(),
+    /** Links shared while the device is not approved, for the upload and for a direct transfer. */
+    val pendingSharedSnsUrls: List<String> = emptyList(),
+    val pendingDirectSharedSnsUrls: List<String> = emptyList(),
+    val snsSettings: SnsSettingsUiState = SnsSettingsUiState(),
     val titleInput: String = "",
     val memoInput: String = "",
     val uploadTags: List<String> = emptyList(),
@@ -373,9 +383,12 @@ data class ArielUiState(
                 storageFormBookmarkedBytes == null
         }
 
-    /** Sum of the picked files whose size is known. */
+    /** Sum of the picked files whose size is known, and of the extracted media. */
     val selectedUploadBytes: Long
-        get() = uploadFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes }
+        get() = uploadFiles.filter { it.sizeBytes >= 0L }.sumOf { it.sizeBytes } + uploadSns.totalBytes
+
+    val uploadFileCount: Int
+        get() = uploadFiles.size + uploadSns.files.size
 
     /** Bookmarked bundles are never deleted automatically, so nothing can be uploaded beside them any more. */
     val isBookmarkStorageFull: Boolean
@@ -548,6 +561,19 @@ sealed interface ArielIntent {
         val targetDeviceId: String? = null,
     ) : ArielIntent
     data class RemoveFile(val uriString: String) : ArielIntent
+    data class OnSharedSnsUrlReceived(val url: String) : ArielIntent
+    data class OnDirectSharedSnsUrlReceived(val url: String, val targetDeviceId: String? = null) : ArielIntent
+    data object CancelSnsExtract : ArielIntent
+    data object CancelDirectSnsExtract : ArielIntent
+    data class RemoveSnsFile(val key: String) : ArielIntent
+    data class RemoveDirectSnsFile(val key: String) : ArielIntent
+
+    data object OpenSnsSettings : ArielIntent
+    data object SnsSettingsRevealed : ArielIntent
+    data class OpenSnsLogin(val provider: SnsLoginProvider) : ArielIntent
+    /** The login window closed after it tried to save a session. */
+    data class SnsLoginFinished(val errorMessage: String? = null) : ArielIntent
+    data class DisconnectSnsSession(val provider: SnsLoginProvider) : ArielIntent
     data object ClearUploadFiles : ArielIntent
     data class TitleChanged(val value: String) : ArielIntent
     data class MemoChanged(val value: String) : ArielIntent
@@ -715,4 +741,5 @@ sealed interface ArielEffect {
     data object RequestNotificationPermission : ArielEffect
     data object RequestInstallPackagesPermission : ArielEffect
     data class LaunchApkInstaller(val apkPath: String) : ArielEffect
+    data class LaunchSnsLogin(val provider: SnsLoginProvider) : ArielEffect
 }

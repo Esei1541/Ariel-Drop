@@ -13,14 +13,16 @@ import {
   sendDirectTransferWithProgress,
 } from '../api/client';
 import { DIRECT_PUSH_ASSETS } from '../assets/ariel';
-import { desktop, isDesktopFile, type DesktopFile } from '../desktop/bridge';
+import { desktop, isDesktopFile } from '../desktop/bridge';
 import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
+import { useSnsMedia } from '../hooks/useSnsMedia';
 import { isPreviewableFile } from '../document/documentTypes';
 import type { DirectTransferTargetDto, FileDto } from '../types/api';
 import { formatBytes, withRo } from '../utils/format';
+import { snsFilesOf, toUploadItems, type DraftSource } from '../utils/snsFiles';
 import { EmptyFileBox } from './EmptyFileBox';
 import { FileCard } from './FileCard';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
@@ -28,6 +30,7 @@ import { FileRail } from './FileRail';
 import { deviceIconName, Icon } from './Icon';
 import { LightboxModal, type LightboxFile } from './LightboxModal';
 import type { DirectTransferPanelProps } from './panelTypes';
+import { SnsLoadingBox } from './SnsLoadingBox';
 
 const SWIPE_AXIS_LOCK_PX = 8;
 const SWIPE_STEP_THRESHOLD_PX = 42;
@@ -158,6 +161,9 @@ export function DirectTransferPanel({
   const isMobile = useIsMobileViewport();
   const hasFinePointer = useHasFinePointer();
   const draft = useDraftFiles();
+  const sns = useSnsMedia((job) => addFiles(snsFilesOf(job)));
+  /** The device is chosen once all the files are there. */
+  const { extracting } = sns;
   const [bundleFiles, setBundleFiles] = useState<FileDto[]>(() =>
     initialBundle ? [...initialBundle.files].sort((a, b) => a.sortOrder - b.sortOrder) : [],
   );
@@ -249,7 +255,7 @@ export function DirectTransferPanel({
     bundleFiles.reduce((sum, file) => sum + file.size, 0) + draft.totalBytes;
   const fileSummary = `보낼 파일 ${totalFileCount}개 (${formatBytes(totalBytes)})`;
 
-  const hasActiveDraft = status !== 'success' && totalFileCount > 0;
+  const hasActiveDraft = status !== 'success' && (totalFileCount > 0 || extracting);
   useEffect(() => {
     if (!hasActiveDraft) return undefined;
     onDraftChange?.(true);
@@ -274,6 +280,7 @@ export function DirectTransferPanel({
     previewKey === null ? -1 : lightboxFiles.findIndex((item) => item.id === previewKey);
 
   const removeBundleFile = (fileId: string) => {
+    sns.clearError();
     const removedKey = `bundle:${fileId}`;
     if (previewKey === removedKey) {
       const idx = lightboxFiles.findIndex((item) => item.id === removedKey);
@@ -284,6 +291,7 @@ export function DirectTransferPanel({
   };
 
   const removeLocalFile = (id: number) => {
+    sns.clearError();
     const removedKey = `local:${id}`;
     if (previewKey === removedKey) {
       const idx = lightboxFiles.findIndex((item) => item.id === removedKey);
@@ -296,10 +304,11 @@ export function DirectTransferPanel({
   const clearAllFiles = () => {
     setBundleFiles([]);
     draft.clear();
+    sns.clearError();
     setPreviewKey(null);
   };
 
-  const addFiles = (files: (File | DesktopFile)[]) => {
+  const addFiles = (files: DraftSource[]) => {
     if (files.length === 0) return;
     if (controllerRef.current || sending || status !== 'compose') {
       const desktopFiles = files.filter(isDesktopFile);
@@ -316,6 +325,10 @@ export function DirectTransferPanel({
       ...bundleFiles.map((file) => file.originalName),
       ...draft.items.map((item) => item.file.name),
     ],
+    (url) => {
+      setStep(1);
+      sns.extract(url);
+    },
   );
 
   const consumedIncomingRef = useRef<number | null>(null);
@@ -331,12 +344,13 @@ export function DirectTransferPanel({
       setFailureMessage(null);
     }
     draft.add(incomingFiles.files);
-    setStep(2);
+    if (!extracting) setStep(2);
     onConsumeIncomingFiles?.(incomingFiles.id);
-  }, [incomingFiles, sending, status, onConsumeIncomingFiles]);
+  }, [incomingFiles, sending, status, extracting, onConsumeIncomingFiles]);
 
   const startSend = async () => {
-    if (controllerRef.current || totalFileCount === 0 || !selectedDevice) return;
+    if (controllerRef.current || extracting || totalFileCount === 0 || !selectedDevice) return;
+    sns.clearError();
     const controller = new AbortController();
     controllerRef.current = controller;
     setSending(true);
@@ -345,7 +359,10 @@ export function DirectTransferPanel({
         targetDeviceId: selectedDevice.id,
         sourceBundleId: bundleFiles.length > 0 ? initialBundle?.id : undefined,
         sourceFileIds: bundleFiles.length > 0 ? bundleFiles.map((file) => file.id) : undefined,
-        files: draft.items.map((item) => item.file),
+        ...toUploadItems(
+          draft.items.map((item) => item.file),
+          bundleFiles.map((file) => file.id),
+        ),
         signal: controller.signal,
       });
       if (!mountedRef.current) return;
@@ -356,6 +373,15 @@ export function DirectTransferPanel({
       if (err instanceof ApiClientError && err.code === 'UPLOAD_ABORTED') {
         setStatus('compose');
         setStep(2);
+        return;
+      }
+      if (err instanceof ApiClientError && err.code === 'SNS_JOB_NOT_FOUND') {
+        // Trying the same list again would fail in the same way.
+        draft.removeExpiredSns();
+        sns.showError(err.message);
+        setStatus('compose');
+        setStep(1);
+        onTriggerDialogue('uploadFail');
         return;
       }
       setFailureMessage(err instanceof ApiClientError ? err.message : DEFAULT_FAILURE_MESSAGE);
@@ -436,7 +462,7 @@ export function DirectTransferPanel({
     swipeRef.current = null;
     setSwipeOffset(null);
     if (!swipe.locked) return;
-    if (step === 1 && swipe.dx < -swipe.threshold) setStep(2);
+    if (step === 1 && swipe.dx < -swipe.threshold && !extracting) setStep(2);
     else if (step === 2 && swipe.dx > swipe.threshold) setStep(1);
   };
 
@@ -518,9 +544,16 @@ export function DirectTransferPanel({
 
   const fileStep = (
     <div className="slide-page">
+      {sns.error !== null && (
+        <div role="alert" className="notice-banner rose sns-notice" data-testid="sns-error-banner">
+          {sns.error}
+        </div>
+      )}
       <div className="slide-page-center">
         <h2 className="direct-result-title">어떤 파일을 보낼까요?</h2>
-        {totalFileCount === 0 ? (
+        {totalFileCount === 0 && extracting ? (
+          <SnsLoadingBox onCancel={sns.cancel} />
+        ) : totalFileCount === 0 ? (
           <EmptyFileBox
             testId="direct-empty-dropzone"
             text={
@@ -549,10 +582,12 @@ export function DirectTransferPanel({
             {renderDirectRail(true)}
           </div>
         )}
+        {totalFileCount > 0 && extracting && <SnsLoadingBox compact onCancel={sns.cancel} />}
         <button
           type="button"
           className="ariel-btn pearl w-full"
           data-testid="direct-pick-files-btn"
+          disabled={extracting}
           onClick={openPicker}
         >
           파일 선택
@@ -563,6 +598,7 @@ export function DirectTransferPanel({
           type="button"
           className="nav-arrow-btn primary"
           data-testid="direct-next-step-btn"
+          disabled={extracting}
           onClick={() => setStep(2)}
         >
           <span>보낼 곳 선택하기</span>
@@ -634,7 +670,7 @@ export function DirectTransferPanel({
           type="button"
           className="ariel-btn royal direct-send"
           data-testid="direct-send-btn"
-          disabled={totalFileCount === 0 || (!selectedDevice && !targetsLoading)}
+          disabled={totalFileCount === 0 || extracting || (!selectedDevice && !targetsLoading)}
           onClick={() => void startSend()}
         >
           <Icon name="send" size={15} />
@@ -780,6 +816,7 @@ export function DirectTransferPanel({
           type="button"
           className={`step-dot ${step === target ? 'active' : ''}`}
           aria-label={target === 1 ? '1단계 파일 선택' : '2단계 기기 선택'}
+          disabled={target === 2 && extracting}
           onClick={() => setStep(target)}
         />
       ))}

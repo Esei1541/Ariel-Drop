@@ -15,7 +15,9 @@ import {
 const manifestQuerySchema = z.object({ prefer: z.enum(VIDEO_QUALITIES).optional() });
 const qualitySchema = z.enum(VIDEO_QUALITIES);
 
-async function requireStoredVideo(source: VideoSource): Promise<fs.Stats> {
+type PlayableFile = Pick<VideoSource, 'inputPath' | 'mimeType' | 'originalName'>;
+
+async function requireStoredVideo(source: PlayableFile): Promise<fs.Stats> {
   if (!isVideoCandidate(source.mimeType, source.originalName)) {
     throw new NotFoundError('VIDEO_NOT_FOUND', 'This file is not a video');
   }
@@ -47,7 +49,7 @@ export async function sendVideoManifest(
 export async function sendVideoStream(
   request: FastifyRequest,
   reply: FastifyReply,
-  source: VideoSource,
+  source: PlayableFile,
   options: { etag: string; cacheControl: string; chunkBytes: number },
 ): Promise<FastifyReply> {
   const { size } = await requireStoredVideo(source);

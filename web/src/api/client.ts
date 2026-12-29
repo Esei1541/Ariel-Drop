@@ -15,6 +15,10 @@ import type {
   ShareAddressDto,
   ShareDto,
   ShareListResponse,
+  SnsJobDto,
+  SnsSessionProvider,
+  SnsSessionsDto,
+  SnsSource,
   StorageDto,
   StorageListResponse,
   TagListResponse,
@@ -22,9 +26,11 @@ import type {
   UpdateBundleResponse,
   UpdateStorageResponse,
   UploadBundleResponse,
+  UploadItemRef,
   VideoManifestDto,
   VideoQualityId,
 } from '../types/api';
+import { snsErrorMessage } from '../utils/snsErrors';
 import { viewerId } from '../utils/viewer';
 
 export class ApiClientError extends Error {
@@ -93,8 +99,12 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   REQUEST_ERROR: '요청 처리 중 오류가 발생했습니다.',
 };
 
-function resolveErrorMessage(code: string, fallback: string): string {
-  return DEFAULT_ERROR_MESSAGES[code] ?? fallback;
+function resolveErrorMessage(
+  code: string,
+  fallback: string,
+  details?: Record<string, unknown>,
+): string {
+  return DEFAULT_ERROR_MESSAGES[code] ?? snsErrorMessage(code, details?.provider) ?? fallback;
 }
 
 /** Waits for a command of the desktop app and turns its failure into the error the screens know. */
@@ -108,7 +118,7 @@ async function fromDesktop<T>(answer: Promise<T>, networkMessage?: string): Prom
       code,
       code === 'NETWORK_ERROR' && networkMessage
         ? networkMessage
-        : resolveErrorMessage(code, message),
+        : resolveErrorMessage(code, message, details),
       details,
     );
   }
@@ -134,7 +144,7 @@ function parseJsonBody(body: RequestInit['body']): unknown {
   }
 }
 
-function jsonRequest(method: 'POST' | 'PATCH', body: unknown): RequestInit {
+function jsonRequest(method: 'POST' | 'PATCH' | 'PUT', body: unknown): RequestInit {
   return {
     method,
     headers: { 'content-type': 'application/json' },
@@ -166,7 +176,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
     throw new ApiClientError(
       response.status,
       code,
-      resolveErrorMessage(code, rawMessage),
+      resolveErrorMessage(code, rawMessage, errBody?.error?.details),
       errBody?.error?.details,
     );
   }
@@ -405,6 +415,66 @@ export function fetchDirectTransferStorage(
   return requestJson<DirectTransferStorageStats>('/api/v1/direct-transfers/storage', { signal });
 }
 
+const SNS_PATH = '/api/v1/sns';
+
+/** Has the server fetch the images and videos of a post, for up to two minutes. */
+export function extractSnsMedia(url: string, signal?: AbortSignal): Promise<SnsJobDto> {
+  if (isDesktop) return fromDesktop(desktop.extractSns<SnsJobDto>(url, { signal }));
+  return requestJson<SnsJobDto>(`${SNS_PATH}/extract`, { ...jsonRequest('POST', { url }), signal });
+}
+
+/** Lets go of extracted media. Without this the server keeps them until they expire. */
+export function deleteSnsJob(jobId: string): Promise<{ deleted: boolean }> {
+  return requestJson(`${SNS_PATH}/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+}
+
+/** Address of an extracted file, for `imageSrc` and `mediaSrc` like the ones of stored files. */
+export function snsFileUrl(
+  jobId: string,
+  fileId: string,
+  kind: 'thumbnail' | 'preview' | 'download',
+): string {
+  return `${SNS_PATH}/jobs/${encodeURIComponent(jobId)}/files/${encodeURIComponent(fileId)}/${kind}`;
+}
+
+export function getSnsSessions(): Promise<SnsSessionsDto> {
+  return requestJson<SnsSessionsDto>(`${SNS_PATH}/sessions`);
+}
+
+export type SnsSessionInput = { accountHint?: string } & (
+  | { authToken: string; ct0: string }
+  | { phpSessId: string }
+  | { cookieHeader: string }
+);
+
+export function saveSnsSession(
+  provider: SnsSessionProvider,
+  payload: SnsSessionInput,
+): Promise<SnsSessionsDto> {
+  return requestJson<SnsSessionsDto>(
+    `${SNS_PATH}/sessions/${provider}`,
+    jsonRequest('PUT', payload),
+  );
+}
+
+export function deleteSnsSession(provider: SnsSessionProvider): Promise<SnsSessionsDto> {
+  return requestJson<SnsSessionsDto>(`${SNS_PATH}/sessions/${provider}`, { method: 'DELETE' });
+}
+
+/** Extracted media of an upload, and the order of all its files. */
+interface SnsUploadFields {
+  snsSources?: SnsSource[];
+  itemOrder?: UploadItemRef[];
+}
+
+/** The server reads these before the files, so they have to come first. */
+function appendSnsFields(formData: FormData, { snsSources, itemOrder }: SnsUploadFields): void {
+  if (snsSources && snsSources.length > 0) {
+    formData.append('snsSources', JSON.stringify(snsSources));
+  }
+  if (itemOrder && itemOrder.length > 0) formData.append('itemOrder', JSON.stringify(itemOrder));
+}
+
 /** Transfers to this device. Only the desktop app can ask, as the request is signed with its key. */
 export function fetchDirectTransferInbox(): Promise<DirectTransferInboxResponse> {
   return requestJson<DirectTransferInboxResponse>('/api/v1/direct-transfers/inbox');
@@ -417,7 +487,7 @@ export function sendDirectTransferWithProgress(input: {
   files: (File | DesktopFile)[];
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
-}): Promise<CreateDirectTransferResponse> {
+} & SnsUploadFields): Promise<CreateDirectTransferResponse> {
   return new Promise((resolve, reject) => {
     if (!input.targetDeviceId.trim()) {
       reject(
@@ -430,7 +500,7 @@ export function sendDirectTransferWithProgress(input: {
       return;
     }
     const hasSourceFiles = Boolean(input.sourceBundleId && input.sourceFileIds && input.sourceFileIds.length > 0);
-    if (!hasSourceFiles && input.files.length === 0) {
+    if (!hasSourceFiles && input.files.length === 0 && !input.snsSources?.length) {
       reject(
         new ApiClientError(
           400,
@@ -450,6 +520,8 @@ export function sendDirectTransferWithProgress(input: {
               sourceBundleId: hasSourceFiles ? input.sourceBundleId : undefined,
               sourceFileIds: hasSourceFiles ? input.sourceFileIds : undefined,
               files: input.files,
+              snsSources: input.snsSources,
+              itemOrder: input.itemOrder,
             },
             { onProgress: desktopProgress(input.onProgress), signal: input.signal },
           ),
@@ -465,6 +537,7 @@ export function sendDirectTransferWithProgress(input: {
       formData.append('sourceBundleId', input.sourceBundleId);
       formData.append('sourceFileIds', JSON.stringify(input.sourceFileIds));
     }
+    appendSnsFields(formData, input);
     for (const file of input.files as File[]) {
       formData.append('files', file, file.name);
     }
@@ -537,7 +610,7 @@ export function sendDirectTransferWithProgress(input: {
         new ApiClientError(
           xhr.status,
           code,
-          resolveErrorMessage(code, fallback),
+          resolveErrorMessage(code, fallback, errBody?.error?.details),
           errBody?.error?.details,
         ),
       );
@@ -569,9 +642,9 @@ export function uploadBundleWithProgress(input: {
   tags?: string[];
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
-}): Promise<UploadBundleResponse> {
+} & SnsUploadFields): Promise<UploadBundleResponse> {
   return new Promise((resolve, reject) => {
-    if (input.files.length === 0) {
+    if (input.files.length === 0 && !input.snsSources?.length) {
       reject(
         new ApiClientError(400, 'EMPTY_BUNDLE', resolveErrorMessage('EMPTY_BUNDLE', 'Empty bundle')),
       );
@@ -588,6 +661,8 @@ export function uploadBundleWithProgress(input: {
               memo: input.memo ?? '',
               tags: input.tags,
               files: input.files,
+              snsSources: input.snsSources,
+              itemOrder: input.itemOrder,
             },
             { onProgress: desktopProgress(input.onProgress), signal: input.signal },
           ),
@@ -609,6 +684,7 @@ export function uploadBundleWithProgress(input: {
     if (input.tags && input.tags.length > 0) {
       formData.append('tags', JSON.stringify(input.tags));
     }
+    appendSnsFields(formData, input);
     for (const file of input.files as File[]) {
       formData.append('files', file, file.name);
     }
@@ -682,7 +758,7 @@ export function uploadBundleWithProgress(input: {
         new ApiClientError(
           xhr.status,
           code,
-          resolveErrorMessage(code, fallback),
+          resolveErrorMessage(code, fallback, errBody?.error?.details),
           errBody?.error?.details,
         ),
       );
@@ -833,7 +909,7 @@ export function updateBundleWithProgress(input: {
         new ApiClientError(
           xhr.status,
           code,
-          resolveErrorMessage(code, fallback),
+          resolveErrorMessage(code, fallback, errBody?.error?.details),
           errBody?.error?.details,
         ),
       );

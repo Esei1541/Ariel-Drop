@@ -67,12 +67,13 @@ pub struct Picture {
     rgba: Vec<u8>,
 }
 
-/// `image` is a captured picture, `paths` are copied files and folders.
+/// `image` is a captured picture, `paths` are copied files and folders and `text` is a copied text.
 #[tauri::command]
-pub fn smoke_clipboard(image: Option<Picture>, paths: Option<Vec<PathBuf>>) {
-    let content = match image {
-        Some(Picture { width, height, rgba }) => ClipboardContent::Image { width, height, rgba },
-        None => clipboard::regular_files(paths.unwrap_or_default()),
+pub fn smoke_clipboard(image: Option<Picture>, paths: Option<Vec<PathBuf>>, text: Option<String>) {
+    let content = match (image, text) {
+        (Some(Picture { width, height, rgba }), _) => ClipboardContent::Image { width, height, rgba },
+        (None, Some(text)) => clipboard::text(&text),
+        (None, None) => clipboard::regular_files(paths.unwrap_or_default()),
     };
     *CLIPBOARD.lock().unwrap() = Some(content);
 }
@@ -90,10 +91,10 @@ pub fn smoke_answer(folder: Option<PathBuf>) {
     *ANSWER.lock().unwrap() = Some(folder);
 }
 
-/// Closes the window the way its close button does.
+/// Closes the main window, or the named one, the way its close button does.
 #[tauri::command]
-pub fn smoke_close(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+pub fn smoke_close(app: AppHandle, label: Option<String>) {
+    if let Some(window) = app.get_webview_window(label.as_deref().unwrap_or("main")) {
         let _ = window.close();
     }
 }

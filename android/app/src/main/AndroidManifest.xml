@@ -72,6 +72,27 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Saves the media of a shared link in the background. It takes links only, never files. -->
+        <activity
+            android:name=".SnsMediaSaveActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_sns_save_label"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SnsLoginActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

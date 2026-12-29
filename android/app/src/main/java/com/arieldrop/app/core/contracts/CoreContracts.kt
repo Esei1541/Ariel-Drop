@@ -29,12 +29,17 @@ import com.arieldrop.app.core.model.ShareAddressDto
 import com.arieldrop.app.core.model.ShareChange
 import com.arieldrop.app.core.model.ShareDto
 import com.arieldrop.app.core.model.ShareListResponse
+import com.arieldrop.app.core.model.SnsExtractResponse
+import com.arieldrop.app.core.model.SnsSessionSaveRequest
+import com.arieldrop.app.core.model.SnsSessionsResponse
+import com.arieldrop.app.core.model.SnsSourceRef
 import com.arieldrop.app.core.model.StorageListResponse
 import com.arieldrop.app.core.model.StoredDeviceRegistration
 import com.arieldrop.app.core.model.ToggleBookmarkResponse
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.UpdateStorageResponse
 import com.arieldrop.app.core.model.UploadBundleResponse
+import com.arieldrop.app.core.model.UploadItemOrderEntry
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.VerifiedFileHash
 import com.arieldrop.app.core.model.VideoManifestDto
@@ -146,6 +151,8 @@ interface ArielBackendClient {
         onProgress: (TransferProgress) -> Unit,
         sourceBundleId: String? = null,
         sourceFileIds: List<String> = emptyList(),
+        snsSources: List<SnsSourceRef> = emptyList(),
+        itemOrder: List<UploadItemOrderEntry> = emptyList(),
     ): CreateDirectTransferResponse = throw UnsupportedOperationException("Direct transfer upload is not configured")
 
     suspend fun listPendingDirectTransfers(
@@ -309,6 +316,8 @@ interface ArielBackendClient {
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
         tags: List<String> = emptyList(),
+        snsSources: List<SnsSourceRef> = emptyList(),
+        itemOrder: List<UploadItemOrderEntry> = emptyList(),
         onProgress: (TransferProgress) -> Unit,
     ): UploadBundleResponse
 
@@ -454,6 +463,47 @@ interface ArielBackendClient {
         destinationFile: File,
         onProgress: (TransferProgress) -> Unit,
     ): File = throw UnsupportedOperationException("App update download is not configured")
+
+    /** Reads the media of a post into the staging of the server, which can take a couple of minutes. */
+    suspend fun extractSnsMedia(serverUrl: String, deviceId: String, url: String): SnsExtractResponse =
+        throw UnsupportedOperationException("SNS extraction is not configured")
+
+    /** Saves a staged file and checks it against the hash the server names, and against [expectedSha256]. */
+    suspend fun downloadSnsStagedFile(
+        serverUrl: String,
+        deviceId: String,
+        jobId: String,
+        fileId: String,
+        outputFile: File,
+        expectedSha256: String? = null,
+        onProgress: (Long) -> Unit = {},
+    ): DownloadedCacheFile = throw UnsupportedOperationException("SNS download is not configured")
+
+    suspend fun fetchSnsThumbnailBytes(serverUrl: String, deviceId: String, jobId: String, fileId: String): ByteArray? =
+        null
+
+    suspend fun fetchSnsPreviewBytes(
+        serverUrl: String,
+        deviceId: String,
+        jobId: String,
+        fileId: String,
+        maxBytes: Long = DEFAULT_PREVIEW_MAX_BYTES,
+    ): ByteArray? = null
+
+    suspend fun deleteSnsJob(serverUrl: String, deviceId: String, jobId: String): Unit =
+        throw UnsupportedOperationException("SNS extraction is not configured")
+
+    suspend fun getSnsSessions(serverUrl: String, deviceId: String): SnsSessionsResponse = SnsSessionsResponse()
+
+    suspend fun saveSnsSession(
+        serverUrl: String,
+        deviceId: String,
+        provider: String,
+        session: SnsSessionSaveRequest,
+    ): SnsSessionsResponse = throw UnsupportedOperationException("SNS login is not configured")
+
+    suspend fun deleteSnsSession(serverUrl: String, deviceId: String, provider: String): SnsSessionsResponse =
+        throw UnsupportedOperationException("SNS login is not configured")
 
     companion object {
         const val DEFAULT_PREVIEW_MAX_BYTES = 20L * 1024L * 1024L

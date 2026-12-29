@@ -25,9 +25,12 @@ import { watchMultipartCompletion } from '../storage/multipartWatch.js';
 import type { DocumentService } from '../storage/documentService.js';
 import { isThumbnailCandidate } from '../storage/thumbnail.js';
 import type { VideoService } from '../storage/videoService.js';
+import type { SnsStagingService } from '../sns/stagingService.js';
+import { UploadSources } from '../sns/uploadSources.js';
 import {
   type DirectTransferInboxResponse,
   type PushDispatchStatus,
+  type StagedFileInfo,
   toDirectTransferDto,
   toDirectTransferTargetDto,
 } from '../types.js';
@@ -46,6 +49,7 @@ export interface DirectTransferRoutesDeps {
   directStorage: DirectTransferStorageService;
   video: VideoService;
   documents: DocumentService;
+  sns: SnsStagingService;
   fcmSender: FcmSender;
   eventHub: DirectEventHub;
   config: AppConfig;
@@ -114,7 +118,8 @@ export async function registerDirectTransferRoutes(
   app: FastifyInstance,
   deps: DirectTransferRoutesDeps,
 ): Promise<void> {
-  const { db, storages, storage, directStorage, video, documents, fcmSender, eventHub, config } = deps;
+  const { db, storages, storage, directStorage, video, documents, sns, fcmSender, eventHub, config } =
+    deps;
   const now = deps.nowProvider ?? Date.now;
 
   app.get('/api/v1/direct-transfers/targets', async (request) => {
@@ -182,6 +187,7 @@ export async function registerDirectTransferRoutes(
       }
 
       const stagingSession = await directStorage.createStagingSession();
+      const sources = new UploadSources(sns, request.authenticatedDevice?.id ?? null);
       let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
       const disconnectController = new AbortController();
       const onReplyClose = () => {
@@ -217,6 +223,8 @@ export async function registerDirectTransferRoutes(
               sourceBundleId = value;
             } else if (part.fieldname === 'sourceFileIds') {
               sourceFileIds = parseSourceFileIds(String(part.value ?? ''), part.valueTruncated);
+            } else {
+              sources.readField(part.fieldname, String(part.value ?? ''), part.valueTruncated);
             }
           } else {
             const staging = stagingSession.stageFileStream({
@@ -258,6 +266,20 @@ export async function registerDirectTransferRoutes(
             'sourceBundleId and sourceFileIds must be provided together',
           );
         }
+        const local = [...stagingSession.files];
+        const bundle = new Map<string, StagedFileInfo>();
+        const assertFits = async (addedBytes: number) => {
+          const { usedBytes } = await directStorage.getStorageStats();
+          if (
+            usedBytes + stagingSession.totalBytes + addedBytes >
+            config.directTransferMaxStorageBytes
+          ) {
+            throw new PayloadTooLargeError(
+              'DIRECT_TRANSFER_STORAGE_EXCEEDED',
+              'Upload exceeds the direct transfer maximum storage size',
+            );
+          }
+        };
         if (sourceBundleId !== null && sourceFileIds !== null && sourceFileIds.length > 0) {
           const openStorage = storages.getByBundle(sourceBundleId);
           const sourceBundle = openStorage.bundles.getBundleById(sourceBundleId);
@@ -278,20 +300,15 @@ export async function registerDirectTransferRoutes(
               mimeType: found.mimeType,
             };
           });
-          const currentStats = await directStorage.getStorageStats();
-          if (
-            currentStats.usedBytes + stagingSession.totalBytes + selectedBytes >
-            config.directTransferMaxStorageBytes
-          ) {
-            throw new PayloadTooLargeError(
-              'DIRECT_TRANSFER_STORAGE_EXCEEDED',
-              'Upload exceeds the direct transfer maximum storage size',
-            );
-          }
-          await stagingSession.prependLocalFiles(selected, {
+          await assertFits(selectedBytes + sources.totalBytes);
+          const added = await stagingSession.prependLocalFiles(selected, {
             signal: disconnectController.signal,
           });
+          sourceFileIds.forEach((fileId, index) => bundle.set(fileId, added[index]!));
+        } else if (sources.totalBytes > 0) {
+          await assertFits(sources.totalBytes);
         }
+        await sources.addTo(stagingSession, { local, bundle }, disconnectController.signal);
         if (disconnectController.signal.aborted) {
           throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before commit');
         }
@@ -373,6 +390,7 @@ export async function registerDirectTransferRoutes(
         throw err;
       } finally {
         reply.raw.off('close', onReplyClose);
+        sources.release();
         watcher?.dispose();
       }
     },
