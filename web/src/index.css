@@ -1235,17 +1235,6 @@ ul.file-rail {
   white-space: nowrap;
 }
 
-.sns-account {
-  margin-top: calc(2px * var(--ss));
-  font-size: calc(12px * var(--ss));
-  line-height: 1.4;
-  color: var(--ink-sub);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
 .sns-set .sns-row .status-pill {
   height: calc(23px * var(--ss));
   padding: 0 calc(9px * var(--ss));

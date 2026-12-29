@@ -7,7 +7,7 @@ import {
   type SnsSessionInput,
 } from '../api/client';
 import { desktop, desktopErrorMessage, isDesktop } from '../desktop/bridge';
-import type { SnsSessionProvider, SnsSessionsDto, SnsSessionStatus } from '../types/api';
+import type { SnsSessionProvider, SnsSessionsDto } from '../types/api';
 import { snsErrorMessage } from '../utils/snsErrors';
 import { SNS_PROVIDER_NAMES } from '../utils/snsUrl';
 import type { PanelCommonProps } from './panelTypes';
@@ -42,19 +42,6 @@ const PROVIDERS: ProviderInfo[] = [
     toInput: ([phpSessId = '']) => ({ phpSessId }),
   },
 ];
-
-/** `12월 20일 갱신`, with the account in front of it when that is known. */
-function accountLine({ accountHint, updatedAt }: SnsSessionStatus): string {
-  const date =
-    updatedAt === null
-      ? null
-      : new Intl.DateTimeFormat('ko-KR', {
-          timeZone: 'Asia/Seoul',
-          month: 'long',
-          day: 'numeric',
-        }).format(updatedAt);
-  return [accountHint, date && `${date} 갱신`].filter(Boolean).join(', ');
-}
 
 /**
  * Takes the cookies of a login. They stay in the fields and are never kept in the state of the page.
@@ -217,11 +204,6 @@ export function SnsSettingsCard({ onAnnounceStatus }: Pick<PanelCommonProps, 'on
                 </span>
               )}
             </div>
-            {session && isConnected && (
-              <div className="sns-account" data-testid={`sns-account-${id}`}>
-                {accountLine(session)}
-              </div>
-            )}
           </div>
           <div className="sns-actions">
             {!isDesktop && (
@@ -285,11 +267,7 @@ export function SnsSettingsCard({ onAnnounceStatus }: Pick<PanelCommonProps, 'on
     <div className="inner-card sns-set" data-testid="sns-settings-card">
       <div className="section-kicker">SNS MEDIA</div>
       <div className="sns-title">SNS 로그인 연동</div>
-      <div className="sns-sub">
-        {isDesktop
-          ? '비공개나 성인 제한 게시물, Pixiv 원본을 가져올 때 사용해요.'
-          : '데스크톱이나 Android 앱에서 로그인하면 웹에서도 함께 적용돼요. 웹에서는 세션 값을 직접 입력할 수 있어요.'}
-      </div>
+      <div className="sns-sub">미디어 저장 기능에 필요한 세션을 가져옵니다.</div>
       {PROVIDERS.map(row)}
       {error !== null && (
         <div role="alert" className="notice-banner rose" data-testid="sns-settings-error">

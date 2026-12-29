@@ -590,7 +590,6 @@ describe('SNS card of the web settings', () => {
     ]);
     expect(screen.queryByTestId('sns-manual-x')).toBeNull();
     expect(screen.getByTestId('sns-status-x')).toHaveTextContent('연결됨');
-    expect(screen.getByTestId('sns-account-x')).toHaveTextContent('@sample_artist, 12월 20일 갱신');
     expect(document.body.innerHTML).not.toContain('token-value');
 
     await act(async () => {

@@ -6,7 +6,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -170,10 +172,20 @@ class SnsLoginActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(): WebView = WebView(this).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(this, true)
+        webChromeClient = WebChromeClient()
         webViewClient = object : WebViewClient() {
             // Only web pages. A login page must not start other apps or read local files.
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -257,18 +269,6 @@ private fun LoginScreen(
                 InnerTitle("${provider.label} 로그인")
             }
             ArielText(
-                text = "로그인하면 세션이 자동으로 저장되고 창이 닫혀요",
-                size = 12f,
-                weight = FontWeight.SemiBold,
-                color = ArielColors.GoldDeep,
-                align = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFFFFAF0))
-                    .border(1.dp, ArielColors.GoldLine.copy(alpha = 0.28f))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            ArielText(
                 text = address,
                 size = 12.5f,
                 color = Color(0xFF4A5157),
@@ -282,7 +282,14 @@ private fun LoginScreen(
                     .testTag("sns_login_address"),
             )
             AndroidView(
-                factory = { webView },
+                factory = {
+                    webView.apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),

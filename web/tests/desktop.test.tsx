@@ -781,7 +781,6 @@ describe('desktop app SNS media', () => {
     await click(screen.getByRole('button', { name: 'X (Twitter) 로그인' }));
     expect(called('open_sns_login')).toEqual([{ provider: 'x' }, { provider: 'x' }]);
     expect(screen.getByTestId('sns-status-x')).toHaveTextContent('연결됨');
-    expect(screen.getByTestId('sns-account-x')).toHaveTextContent('user_1, 12월 20일 갱신');
 
     await emit('sns-sessions', { x: on, pixiv: on });
     expect(screen.getByTestId('sns-status-pixiv')).toHaveTextContent('연결됨');

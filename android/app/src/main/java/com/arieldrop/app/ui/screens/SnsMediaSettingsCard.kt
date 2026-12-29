@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.SnsProviderSessionDto
@@ -43,9 +42,6 @@ import com.arieldrop.app.ui.theme.PillShape
 import com.arieldrop.app.ui.theme.RoseNotice
 import com.arieldrop.app.ui.theme.SectionKicker
 import com.arieldrop.app.ui.theme.innerCard
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 private const val X_LOGO =
     "M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932Z" +
@@ -95,7 +91,7 @@ internal fun SnsMediaSettingsCard(state: SnsSettingsUiState, onIntent: (ArielInt
         SectionKicker("SNS MEDIA", Modifier.padding(bottom = 10.dp))
         ArielText("SNS 로그인 연동", size = 15.5f, weight = FontWeight.Bold)
         ArielText(
-            text = "비공개나 성인 제한 게시물, Pixiv 원본을 가져올 때 사용해요.",
+            text = "미디어 저장 기능에 필요한 세션을 가져옵니다.",
             size = 12.5f,
             color = ArielColors.InkSub,
             lineHeight = 18.1f,
@@ -144,32 +140,13 @@ private fun SnsSessionRow(
         ) {
             SnsLogo(provider, ArielColors.GoldDeep, 17.dp)
         }
-        Column(
+        Row(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ArielText(provider.fullName, size = 14.5f, weight = FontWeight.Bold, maxLines = 1)
-                if (session != null) ConnectionPill(session.connected, "${tag}_status")
-            }
-            if (session?.connected == true) {
-                val updated = session.updatedAt?.let { "${SimpleDateFormat("M월 d일", Locale.KOREA).format(Date(it))} 갱신" }
-                val account = listOfNotNull(session.accountHint, updated).joinToString(", ")
-                if (account.isNotEmpty()) {
-                    ArielText(
-                        text = account,
-                        size = 12f,
-                        color = ArielColors.InkSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        tabular = true,
-                        modifier = Modifier.testTag("${tag}_account"),
-                    )
-                }
-            }
+            ArielText(provider.fullName, size = 14.5f, weight = FontWeight.Bold, maxLines = 1)
+            if (session != null) ConnectionPill(session.connected, "${tag}_status")
         }
         if (session?.connected == true) {
             ArielButton(
