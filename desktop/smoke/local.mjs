@@ -455,6 +455,7 @@ await step('upload with tags, search, bookmark and delete several bundles', asyn
   await until('the bookmarks', async () => (await shownTitles()).join() === '스모크 하나');
 
   // Edit the bookmarked bundle while bookmarkOnly filter is active: mark old file, add new file, update metadata
+  await click('[data-testid^=bundle-more-btn-]');
   await click('[data-testid^=bundle-edit-btn-]');
   await until('the edit screen', async () => (await text()).includes('수정하기'));
   await click('[data-testid^=edit-remove-existing-btn-]');
@@ -527,6 +528,7 @@ await step('add a storage, use it, move a bundle there and delete it', async () 
   await home();
   await click('[data-testid=pc-nav-download]');
   await until('the bundle', async () => (await shownTitles()).join() === '업무 묶음');
+  await click('[data-testid^=bundle-more-btn-]');
   await click('[data-testid^=bundle-edit-btn-]');
   await pickStorage('storage-title-btn', 'default');
   await click('[data-testid=edit-submit-btn]');
@@ -583,8 +585,9 @@ await step('share a bundle, find its link in the transfer list and close it', as
   const domain = 'https://files.example.com/share';
   await home();
   await click('[data-testid=pc-nav-download]');
-  await until('the bundles', () => has('[data-testid^=bundle-share-btn-]'));
+  await until('the bundles', () => has('[data-testid^=bundle-more-btn-]'));
   const [title] = await shownTitles();
+  await click('[data-testid^=bundle-more-btn-]');
   await click('[data-testid^=bundle-share-btn-]');
   // This server is only known by its http address, which links do not use.
   await until('the question for an address', async () => (await text()).includes('외부 공유 주소를 먼저 정해 주세요'));
@@ -601,7 +604,8 @@ await step('share a bundle, find its link in the transfer list and close it', as
 
   await home();
   await click('[data-testid=pc-nav-download]');
-  await until('the bundles', () => has('[data-testid^=bundle-share-btn-]'));
+  await until('the bundles', () => has('[data-testid^=bundle-more-btn-]'));
+  await click('[data-testid^=bundle-more-btn-]');
   await click('[data-testid^=bundle-share-btn-]');
   await until('the form', () => has('[data-testid=share-submit-btn]'));
   await clickText('링크 만들기');
@@ -623,6 +627,64 @@ await step('share a bundle, find its link in the transfer list and close it', as
   await click('[data-testid=alert-confirm-btn]');
   await until('the closed link', async () => (await api('/api/v1/shares')).items.length === 0);
   await until('the empty list', async () => (await text()).includes('공유 중인 링크가 없어요'));
+});
+
+await step('settings SYSTEM kicker, open save folder, and download bundle direct transfer', async () => {
+  await home();
+  await click('[data-testid=pc-nav-settings]');
+  await until('the system kicker', () =>
+    inPage(`return document.querySelector('[data-testid=desk-system-card] .section-kicker')?.textContent === 'SYSTEM'`),
+  );
+  await click('[data-testid=desk-open-save-folder-btn]');
+  const openedFolders = await command('smoke_opened_folders');
+  assert.equal(openedFolders.length, 1);
+  assert.ok(fs.existsSync(openedFolders[0]));
+
+  // Register a second approved target device to receive the bundle direct transfer
+  const peerKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const peerPub = peerKeys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const peerReg = await (await fetch(`${backend.external}/api/v1/devices/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: '스모크 폰', model: 'SM-S928N', publicKey: peerPub }),
+  })).json();
+  await api(`/api/v1/admin/devices/${peerReg.device.id}/approve`, {
+    method: 'POST',
+    headers: { 'x-ariel-admin': '1' },
+  });
+
+  await home();
+  await click('[data-testid=pc-nav-download]');
+  await until('the bundle more button', () =>
+    inPage(`return document.querySelector('[data-testid^=bundle-more-btn-]') !== null`),
+  );
+  const beforeCount = (await api('/api/v1/bundles')).items.length;
+  await click('[data-testid^=bundle-more-btn-]');
+  await click('[data-testid^=bundle-direct-btn-]');
+  await until('direct transfer step 2', () =>
+    inPage(`return document.querySelector('[data-testid=direct-slide-track].step-2') !== null`),
+  );
+  await click('[data-testid=direct-prev-step-btn]');
+  await until('bundle file card in step 1', () =>
+    inPage(`return document.querySelectorAll('[data-testid^=direct-bundle-file-block-]').length >= 1`),
+  );
+  await click('[data-testid=direct-next-step-btn]');
+  await until('send button enabled', () =>
+    inPage(`const b = document.querySelector('[data-testid=direct-send-btn]'); return b && !b.disabled;`),
+  );
+  await click('[data-testid=direct-send-btn]');
+  await until('direct transfer success', () =>
+    inPage(`return document.querySelector('[data-testid=direct-success-view]') !== null`),
+  );
+  await click('[data-testid=direct-success-confirm-btn]');
+  await until('returned to download screen', () =>
+    inPage(`return document.querySelector('[data-testid=download-panel]') !== null`),
+  );
+  assert.equal((await api('/api/v1/bundles')).items.length, beforeCount);
+  await api(`/api/v1/admin/devices/${peerReg.device.id}`, {
+    method: 'DELETE',
+    headers: { 'x-ariel-admin': '1' },
+  });
 });
 
 await step('recover connection automatically after network outage', async () => {

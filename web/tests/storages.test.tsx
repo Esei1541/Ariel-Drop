@@ -317,7 +317,8 @@ describe('picking a storage', () => {
     });
     window.history.replaceState({}, '', '/download');
     render(<App />);
-    fireEvent.click(await screen.findByTestId('bundle-edit-btn-in-default'));
+    fireEvent.click(await screen.findByTestId('bundle-more-btn-in-default'));
+    fireEvent.click(screen.getByTestId('bundle-edit-btn-in-default'));
     vi.mocked(apiClient.fetchBundles).mockResolvedValue({
       items: [],
       total: 0,

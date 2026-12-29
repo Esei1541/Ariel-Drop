@@ -347,6 +347,7 @@ export function SettingsPanel({
 }: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [osMenuError, setOsMenuError] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
 
   const toggleAutoReceive = async (enabled: boolean) => {
     try {
@@ -389,8 +390,18 @@ export function SettingsPanel({
   };
 
   const changeFolder = async () => {
+    setFolderError(null);
     if (!(await desktop.pickSaveFolder())) return;
     onAnnounceStatus?.(`${(await desktop.state()).saveFolder}에 담아 둘게요.`, 'smile');
+  };
+
+  const openFolder = async () => {
+    setFolderError(null);
+    try {
+      await desktop.openSaveFolder();
+    } catch (err) {
+      setFolderError(desktopErrorMessage(err));
+    }
   };
 
   const osMenu = state.osMenu;
@@ -428,17 +439,28 @@ export function SettingsPanel({
               {state.saveFolder}
             </div>
           </div>
-          <button
-            type="button"
-            className="ariel-btn pearl small"
-            onClick={() => void changeFolder()}
-          >
-            변경
-          </button>
+          <div className="desk-folder-actions">
+            <button
+              type="button"
+              className="ariel-btn pearl small"
+              data-testid="desk-open-save-folder-btn"
+              onClick={() => void openFolder()}
+            >
+              열기
+            </button>
+            <button
+              type="button"
+              className="ariel-btn pearl small"
+              data-testid="desk-change-save-folder-btn"
+              onClick={() => void changeFolder()}
+            >
+              변경
+            </button>
+          </div>
         </div>
-        {state.settingsError !== null && (
+        {(folderError ?? state.settingsError) !== null && (
           <div className="desk-notice">
-            <RoseNotice>{state.settingsError}</RoseNotice>
+            <RoseNotice>{folderError ?? state.settingsError}</RoseNotice>
           </div>
         )}
       </div>
@@ -447,7 +469,8 @@ export function SettingsPanel({
         <div className="desk-title">기본 스트리밍 화질</div>
         <QualityTabs scope="desktop" label="기본 스트리밍 화질" testIdPrefix="desk-quality" />
       </div>
-      <div className="inner-card">
+      <div className="inner-card" data-testid="desk-system-card">
+        <div className="section-kicker">SYSTEM</div>
         <div className="desk-row">
           <div className="desk-title">시스템 시작 시 실행</div>
           <Toggle

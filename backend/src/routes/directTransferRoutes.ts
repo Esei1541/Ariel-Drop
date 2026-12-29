@@ -14,6 +14,8 @@ import {
 import type { DirectEventHub } from '../push/directEventHub.js';
 import type { FcmSender } from '../push/fcmSender.js';
 import type { DirectTransferStorageService } from '../storage/directTransferStorage.js';
+import type { StorageRegistry } from '../storage/storageRegistry.js';
+import type { StorageService } from '../storage/storageService.js';
 import {
   buildContentDisposition,
   parseRangeHeader,
@@ -26,7 +28,6 @@ import type { VideoService } from '../storage/videoService.js';
 import {
   type DirectTransferInboxResponse,
   type PushDispatchStatus,
-  type StagingSession,
   toDirectTransferDto,
   toDirectTransferTargetDto,
 } from '../types.js';
@@ -40,6 +41,8 @@ import {
 
 export interface DirectTransferRoutesDeps {
   db: ArielDatabase;
+  storages: StorageRegistry;
+  storage: StorageService;
   directStorage: DirectTransferStorageService;
   video: VideoService;
   documents: DocumentService;
@@ -88,11 +91,30 @@ function requireAuthenticatedDevice(request: FastifyRequest) {
   return device;
 }
 
+const sourceFileIdsSchema = z.array(z.string().trim().min(1).max(128));
+
+function parseSourceFileIds(value: string, truncated: boolean): string[] {
+  const invalid = () =>
+    new BadRequestError('INVALID_SOURCE_FILES', 'sourceFileIds must be a JSON array of unique file ids');
+  if (truncated) throw invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw invalid();
+  }
+  const result = sourceFileIdsSchema.safeParse(parsed);
+  if (!result.success) throw invalid();
+  const unique = new Set(result.data);
+  if (unique.size !== result.data.length) throw invalid();
+  return result.data;
+}
+
 export async function registerDirectTransferRoutes(
   app: FastifyInstance,
   deps: DirectTransferRoutesDeps,
 ): Promise<void> {
-  const { db, directStorage, video, documents, fcmSender, eventHub, config } = deps;
+  const { db, storages, storage, directStorage, video, documents, fcmSender, eventHub, config } = deps;
   const now = deps.nowProvider ?? Date.now;
 
   app.get('/api/v1/direct-transfers/targets', async (request) => {
@@ -159,8 +181,15 @@ export async function registerDirectTransferRoutes(
         );
       }
 
-      const stagingSession: StagingSession = await directStorage.createStagingSession();
+      const stagingSession = await directStorage.createStagingSession();
       let watcher: ReturnType<typeof watchMultipartCompletion> | null = null;
+      const disconnectController = new AbortController();
+      const onReplyClose = () => {
+        if (!reply.raw.writableEnded) {
+          disconnectController.abort();
+        }
+      };
+      reply.raw.on('close', onReplyClose);
 
       try {
         if (request.raw.destroyed && !request.raw.readableEnded) {
@@ -169,6 +198,8 @@ export async function registerDirectTransferRoutes(
         watcher = watchMultipartCompletion(request);
 
         let targetDeviceId: string | null = null;
+        let sourceBundleId: string | null = null;
+        let sourceFileIds: string[] | null = null;
 
         for await (const part of request.parts()) {
           if (part.type === 'field') {
@@ -178,6 +209,14 @@ export async function registerDirectTransferRoutes(
                 throw new BadRequestError('INVALID_TARGET_DEVICE', 'Invalid targetDeviceId');
               }
               targetDeviceId = value;
+            } else if (part.fieldname === 'sourceBundleId') {
+              const value = String(part.value ?? '').trim();
+              if (part.valueTruncated || value.length === 0 || value.length > 128) {
+                throw new BadRequestError('INVALID_SOURCE_FILES', 'Invalid sourceBundleId');
+              }
+              sourceBundleId = value;
+            } else if (part.fieldname === 'sourceFileIds') {
+              sourceFileIds = parseSourceFileIds(String(part.value ?? ''), part.valueTruncated);
             }
           } else {
             const staging = stagingSession.stageFileStream({
@@ -212,6 +251,49 @@ export async function registerDirectTransferRoutes(
 
         if (!targetDeviceId) {
           throw new BadRequestError('MISSING_TARGET_DEVICE', 'targetDeviceId is required');
+        }
+        if ((sourceBundleId === null) !== (sourceFileIds === null)) {
+          throw new BadRequestError(
+            'INVALID_SOURCE_FILES',
+            'sourceBundleId and sourceFileIds must be provided together',
+          );
+        }
+        if (sourceBundleId !== null && sourceFileIds !== null && sourceFileIds.length > 0) {
+          const openStorage = storages.getByBundle(sourceBundleId);
+          const sourceBundle = openStorage.bundles.getBundleById(sourceBundleId);
+          if (!sourceBundle) {
+            throw new NotFoundError('BUNDLE_NOT_FOUND', 'Bundle not found');
+          }
+          const byId = new Map(sourceBundle.files.map((file) => [file.id, file]));
+          let selectedBytes = 0;
+          const selected = sourceFileIds.map((fileId) => {
+            const found = byId.get(fileId);
+            if (!found) {
+              throw new NotFoundError('FILE_NOT_FOUND', 'Source file not found in bundle');
+            }
+            selectedBytes += found.size;
+            return {
+              filePath: storage.resolveFilePath(found.storageKey),
+              originalName: found.originalName,
+              mimeType: found.mimeType,
+            };
+          });
+          const currentStats = await directStorage.getStorageStats();
+          if (
+            currentStats.usedBytes + stagingSession.totalBytes + selectedBytes >
+            config.directTransferMaxStorageBytes
+          ) {
+            throw new PayloadTooLargeError(
+              'DIRECT_TRANSFER_STORAGE_EXCEEDED',
+              'Upload exceeds the direct transfer maximum storage size',
+            );
+          }
+          await stagingSession.prependLocalFiles(selected, {
+            signal: disconnectController.signal,
+          });
+        }
+        if (disconnectController.signal.aborted) {
+          throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected before commit');
         }
         if (stagingSession.files.length === 0) {
           throw new BadRequestError('EMPTY_TRANSFER', 'At least one file must be uploaded');
@@ -290,6 +372,7 @@ export async function registerDirectTransferRoutes(
         await stagingSession.cleanup();
         throw err;
       } finally {
+        reply.raw.off('close', onReplyClose);
         watcher?.dispose();
       }
     },

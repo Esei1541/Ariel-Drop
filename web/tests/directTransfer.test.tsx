@@ -477,4 +477,296 @@ describe('DirectTransferPanel flow', () => {
     });
     expect(apiClient.fetchDirectTransferTargets).toHaveBeenCalledTimes(2);
   });
+
+  it('opens direct transfer step 2 from download more menu with bundle files pre-filled, sends without deleting source bundle, and returns preserving filters', async () => {
+    const sourceBundle = {
+      id: 'bundle-direct-1',
+      title: '여행 사진',
+      memo: null,
+      tags: ['여행'],
+      bookmarked: true,
+      totalSize: 300,
+      fileCount: 2,
+      createdAt: 1_700_000_000_000,
+      uploadedByDeviceId: null,
+      archiveUrl: '/api/v1/bundles/bundle-direct-1/archive',
+      files: [
+        {
+          id: 'bf-1',
+          bundleId: 'bundle-direct-1',
+          originalName: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          size: 100,
+          sha256: 'a'.repeat(64),
+          hasThumbnail: true,
+          width: 100,
+          height: 100,
+          durationSec: null,
+          sortOrder: 0,
+          createdAt: 1_700_000_000_000,
+          downloadUrl: '/api/v1/files/bf-1/download',
+          thumbnailUrl: '/api/v1/files/bf-1/thumb',
+          previewUrl: '/api/v1/files/bf-1/preview',
+          videoManifestUrl: null,
+          videoStreamUrl: null,
+          documentKind: null,
+          documentUrl: null,
+        },
+        {
+          id: 'bf-2',
+          bundleId: 'bundle-direct-1',
+          originalName: 'notes.pdf',
+          mimeType: 'application/pdf',
+          size: 200,
+          sha256: 'b'.repeat(64),
+          hasThumbnail: false,
+          width: null,
+          height: null,
+          durationSec: null,
+          sortOrder: 1,
+          createdAt: 1_700_000_000_000,
+          downloadUrl: '/api/v1/files/bf-2/download',
+          thumbnailUrl: null,
+          previewUrl: null,
+          videoManifestUrl: null,
+          videoStreamUrl: null,
+          documentKind: 'pdf' as const,
+          documentUrl: '/api/v1/files/bf-2/document',
+        },
+      ],
+    };
+    const storageStats = {
+      id: 'default',
+      name: '기본',
+      usedBytes: 300,
+      maxBytes: 1024 * 1024,
+      availableBytes: 1024 * 1024 - 300,
+      bundleCount: 1,
+      fileCount: 2,
+      bookmarkedBytes: 300,
+      bookmarkedBundleCount: 1,
+      unseenCount: 0,
+      limitBytes: 1024 * 1024,
+    };
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue({
+      items: [storageStats],
+      server: {
+        totalBytes: 1024 * 1024,
+        freeBytes: 1024 * 1024,
+        otherBytes: 0,
+        assignableBytes: 1024 * 1024,
+      },
+    });
+    vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
+      items: [sourceBundle],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({ tags: [{ tag: '여행', count: 1 }] });
+    vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
+    vi.spyOn(apiClient, 'markStorageSeen').mockResolvedValue({ id: 'default', unseenCount: 0 });
+    const sendSpy = vi.mocked(apiClient.sendDirectTransferWithProgress).mockResolvedValue({
+      transfer: {
+        id: 'dt-bundle-1',
+        senderDeviceId: null,
+        senderName: 'Web',
+        targetDeviceId: 'dev-phone',
+        targetDeviceName: '내 갤럭시 S24',
+        status: 'PENDING',
+        totalSize: 205,
+        fileCount: 2,
+        createdAt: 1_700_000_000_000,
+        expiresAt: 1_700_259_200_000,
+        completedAt: null,
+        files: [],
+      },
+      pushStatus: 'sent',
+      directStorage: {
+        usedBytes: 205,
+        maxBytes: 10_000,
+        availableBytes: 9_795,
+        pendingCount: 1,
+        ttlSec: 259_200,
+      },
+    });
+
+    window.history.replaceState({}, '', '/download');
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId('bundle-card-bundle-direct-1')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('bookmark-filter-btn'));
+    fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-direct-1'));
+    fireEvent.click(screen.getByTestId('bundle-direct-btn-bundle-direct-1'));
+
+    expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-2');
+    expect(screen.getByText('보낼 파일 2개 (300 B)')).toBeInTheDocument();
+
+    // Go back to step 1, remove 1 bundle file, and add 1 local file
+    fireEvent.click(screen.getByTestId('direct-prev-step-btn'));
+    expect(screen.getByTestId('direct-bundle-file-block-bf-1')).toBeInTheDocument();
+    expect(screen.getByTestId('direct-bundle-file-block-bf-2')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('direct-remove-bundle-btn-bf-1'));
+    expect(screen.queryByTestId('direct-bundle-file-block-bf-1')).toBeNull();
+    const extraFile = new File(['hello'], 'extra.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('direct-file-input'), { target: { files: [extraFile] } });
+    expect(screen.getByText('보낼 파일 2개 (205 B)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('direct-next-step-btn'));
+    await waitFor(() => expect(screen.getByTestId('direct-target-dev-tab')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('direct-send-btn'));
+    await screen.findByTestId('direct-success-view');
+
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetDeviceId: 'dev-tab',
+        sourceBundleId: 'bundle-direct-1',
+        sourceFileIds: ['bf-2'],
+        files: [extraFile],
+      }),
+    );
+
+    // Confirm returns to download preserving bookmark filter and untouched original bundle
+    fireEvent.click(screen.getByTestId('direct-success-confirm-btn'));
+    expect(screen.getByTestId('download-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('bookmark-filter-btn')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('bundle-card-bundle-direct-1')).toHaveTextContent('2개');
+
+    // Entering direct transfer from lobby afterwards starts clean on step 1
+    fireEvent.click(screen.getByTestId('panel-back-home-btn'));
+    fireEvent.click(screen.getByTestId('pc-nav-direct'));
+    expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-1');
+    expect(screen.getByTestId('direct-empty-dropzone')).toBeInTheDocument();
+  });
+
+  it('opens upward menu near bottom of mobile .inner-scroll, dismisses on Escape/outside, and preserves download filter on popstate', async () => {
+    const mobileBundle = {
+      id: 'bundle-mob-1',
+      title: '모바일 묶음',
+      memo: null,
+      tags: [],
+      bookmarked: true,
+      totalSize: 100,
+      fileCount: 1,
+      createdAt: 1_700_000_000_000,
+      uploadedByDeviceId: null,
+      archiveUrl: '/api/v1/bundles/bundle-mob-1/archive',
+      files: [
+        {
+          id: 'mf-1',
+          bundleId: 'bundle-mob-1',
+          originalName: 'note.txt',
+          mimeType: 'text/plain',
+          size: 100,
+          sha256: 'c'.repeat(64),
+          hasThumbnail: false,
+          width: null,
+          height: null,
+          durationSec: null,
+          sortOrder: 0,
+          createdAt: 1_700_000_000_000,
+          downloadUrl: '/api/v1/files/mf-1/download',
+          thumbnailUrl: null,
+          previewUrl: null,
+          videoManifestUrl: null,
+          videoStreamUrl: null,
+          documentUrl: '/api/v1/files/mf-1/document',
+        },
+      ],
+    };
+    const storageStats = {
+      id: 'default',
+      name: '기본',
+      usedBytes: 100,
+      maxBytes: 1024 * 1024,
+      availableBytes: 1024 * 1024 - 100,
+      bundleCount: 1,
+      fileCount: 1,
+      bookmarkedBytes: 100,
+      bookmarkedBundleCount: 1,
+      unseenCount: 0,
+      limitBytes: 1024 * 1024,
+    };
+    vi.spyOn(apiClient, 'fetchStorages').mockResolvedValue({
+      items: [storageStats],
+      server: {
+        totalBytes: 1024 * 1024,
+        freeBytes: 1024 * 1024,
+        otherBytes: 0,
+        assignableBytes: 1024 * 1024,
+      },
+    });
+    vi.spyOn(apiClient, 'fetchBundles').mockResolvedValue({
+      items: [mobileBundle],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    vi.spyOn(apiClient, 'fetchTags').mockResolvedValue({ tags: [] });
+    vi.spyOn(apiClient, 'fetchDevices').mockResolvedValue({ items: [] });
+    vi.spyOn(apiClient, 'markStorageSeen').mockResolvedValue({ id: 'default', unseenCount: 0 });
+
+    // Force mobile layout (.inner-scroll)
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 599px') || query.includes('orientation: portrait'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('inner-scroll')) {
+        return { top: 80, bottom: 720, left: 0, right: 412, width: 412, height: 640, x: 0, y: 80, toJSON: () => {} };
+      }
+      if (this.classList.contains('bundle-more-wrap')) {
+        return { top: 650, bottom: 680, left: 340, right: 370, width: 30, height: 30, x: 340, y: 650, toJSON: () => {} };
+      }
+      if (this.classList.contains('bundle-more-menu')) {
+        return { top: 684, bottom: 814, left: 226, right: 370, width: 144, height: 130, x: 226, y: 684, toJSON: () => {} };
+      }
+      return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => {} };
+    });
+
+    try {
+      window.history.replaceState({}, '', '/download');
+      render(<App />);
+      await waitFor(() => expect(screen.getByTestId('bundle-card-bundle-mob-1')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('bookmark-filter-btn'));
+      fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-mob-1'));
+      expect(screen.getByTestId('bundle-card-bundle-mob-1')).toHaveClass('menu-open');
+      expect(screen.getByTestId('bundle-more-menu-bundle-mob-1')).toHaveClass('up');
+
+      // Escape dismisses menu
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByTestId('bundle-more-menu-bundle-mob-1')).toBeNull();
+      expect(screen.getByTestId('bundle-card-bundle-mob-1')).not.toHaveClass('menu-open');
+
+      // Outside pointerdown dismisses menu
+      fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-mob-1'));
+      expect(screen.getByTestId('bundle-more-menu-bundle-mob-1')).toBeInTheDocument();
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByTestId('bundle-more-menu-bundle-mob-1')).toBeNull();
+
+      // Open direct transfer then trigger browser popstate back to /download
+      fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-mob-1'));
+      fireEvent.click(screen.getByTestId('bundle-direct-btn-bundle-mob-1'));
+      expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-2');
+
+      window.history.replaceState({ view: 'download' }, '', '/download');
+      fireEvent(window, new PopStateEvent('popstate', { state: { view: 'download' } }));
+      await waitFor(() => expect(screen.getByTestId('download-panel')).toBeInTheDocument());
+      expect(screen.getByTestId('bookmark-filter-btn')).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      rectSpy.mockRestore();
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

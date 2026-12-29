@@ -1,5 +1,6 @@
 package com.arieldrop.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,12 +18,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +47,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.DeviceStatus
@@ -491,9 +497,10 @@ private fun BundleCard(
     }
 }
 
-/** Title with its share, edit and bookmark buttons, date and size, memo and tags. */
+/** Title with its bookmark and more-actions menu, date and size, memo and tags. */
 @Composable
 private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (ArielIntent) -> Unit) {
+    var menuOpen by remember(bundle.id, state.isDeleteMode) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -510,23 +517,7 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
                 .testTag("bundle_title_${bundle.id}"),
         )
         if (!state.isDeleteMode) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                ArielFramelessIconButton(
-                    contentDescription = "외부 공유",
-                    onClick = { onIntent(ArielIntent.OpenShareForm(bundle)) },
-                    touchSize = 30.dp,
-                    modifier = Modifier.testTag("bundle_share_btn_${bundle.id}"),
-                ) {
-                    ArielIconImage(ArielIcon.LINK, ArielColors.InkMuted, 16.dp)
-                }
-                ArielFramelessIconButton(
-                    contentDescription = "묶음 수정",
-                    onClick = { onIntent(ArielIntent.OpenBundleEdit(bundle)) },
-                    touchSize = 30.dp,
-                    modifier = Modifier.testTag("bundle_edit_btn_${bundle.id}"),
-                ) {
-                    ArielIconImage(ArielIcon.PENCIL, ArielColors.InkMuted, 16.dp)
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 ArielFramelessIconButton(
                     contentDescription = if (bundle.bookmarked) "북마크 해제" else "북마크",
                     onClick = { onIntent(ArielIntent.ToggleBundleBookmark(bundle.id)) },
@@ -536,6 +527,66 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
                     modifier = Modifier.testTag("bundle_bookmark_${bundle.id}"),
                 ) {
                     BookmarkIcon(filled = bundle.bookmarked, size = 17f)
+                }
+                Box {
+                    ArielFramelessIconButton(
+                        contentDescription = "더보기",
+                        onClick = { menuOpen = !menuOpen },
+                        touchSize = 30.dp,
+                        modifier = Modifier
+                            .testTag("bundle_more_btn_${bundle.id}")
+                            .background(
+                                if (menuOpen) ArielColors.GoldLine.copy(alpha = 0.14f) else Color.Transparent,
+                                RoundedCornerShape(10.dp),
+                            ),
+                    ) {
+                        ArielIconImage(
+                            icon = ArielIcon.MORE_VERTICAL,
+                            color = if (menuOpen) ArielColors.GoldDeep else ArielColors.InkMuted,
+                            size = 17.dp,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        offset = DpOffset(0.dp, 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = ArielColors.FieldSurface,
+                        border = BorderStroke(1.dp, ArielColors.GoldLine.copy(alpha = 0.44f)),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .widthIn(min = 144.dp)
+                            .padding(horizontal = 6.dp)
+                            .testTag("bundle_more_menu_${bundle.id}"),
+                    ) {
+                        BundleMoreMenuItem(
+                            icon = ArielIcon.PENCIL,
+                            label = "수정",
+                            testTag = "bundle_edit_btn_${bundle.id}",
+                            onClick = {
+                                menuOpen = false
+                                onIntent(ArielIntent.OpenBundleEdit(bundle))
+                            },
+                        )
+                        BundleMoreMenuItem(
+                            icon = ArielIcon.LINK,
+                            label = "외부 공유",
+                            testTag = "bundle_share_btn_${bundle.id}",
+                            onClick = {
+                                menuOpen = false
+                                onIntent(ArielIntent.OpenShareForm(bundle))
+                            },
+                        )
+                        BundleMoreMenuItem(
+                            icon = ArielIcon.SEND,
+                            label = "직접 전송",
+                            testTag = "bundle_direct_btn_${bundle.id}",
+                            onClick = {
+                                menuOpen = false
+                                onIntent(ArielIntent.OpenBundleDirectTransfer(bundle))
+                            },
+                        )
+                    }
                 }
             }
         } else if (bundle.bookmarked) {
@@ -576,6 +627,35 @@ private fun BundleHeading(bundle: BundleDto, state: ArielUiState, onIntent: (Ari
             modifier = Modifier
                 .padding(bottom = 10.dp)
                 .testTag("bundle_tags_${bundle.id}"),
+        )
+    }
+}
+
+@Composable
+private fun BundleMoreMenuItem(
+    icon: ArielIcon,
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .testTag(testTag)
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArielIconImage(icon = icon, color = ArielColors.GoldDeep, size = 15.dp)
+        ArielText(
+            text = label,
+            size = 13.5f,
+            weight = FontWeight.SemiBold,
+            color = ArielColors.Ink,
+            maxLines = 1,
         )
     }
 }

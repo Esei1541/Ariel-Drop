@@ -384,6 +384,7 @@ async function run() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pc-1280-bookmarks.png') });
 
     // Verify browser back from edit screen returns to download preserving bookmark filter
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
     await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
     await page.waitForSelector('[data-testid="bundle-edit-panel"]');
     await page.goBack();
@@ -395,6 +396,7 @@ async function run() {
     );
 
     // Edit bookmarked bundle (title, tag, mark file for delete then undo, add new file, save) while preserving bookmark filter
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
     await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
     await page.waitForSelector('[data-testid="bundle-edit-panel"]');
     await page.locator('[data-testid^="edit-remove-existing-btn-"]').first().click();
@@ -484,6 +486,7 @@ async function run() {
     await page.click('[data-testid="storage-title-btn"]');
     await page.click('[role="option"]:has-text("기본")');
     await waitForCards(1);
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
     await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
     await page.click('[data-testid="storage-title-btn"]');
     await page.click('[role="option"]:has-text("업무")');
@@ -493,6 +496,7 @@ async function run() {
     await page.click('[data-testid="panel-back-home-btn"]');
     await page.click('[data-testid="pc-nav-download"]');
     await waitForCards(1);
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
     await page.locator('[data-testid^="bundle-edit-btn-"]').first().click();
     await page.click('[data-testid="storage-title-btn"]');
     await page.click('[role="option"]:has-text("기본")');
@@ -518,6 +522,22 @@ async function run() {
     await page.click('[data-testid="panel-back-home-btn"]');
     await page.click('[data-testid="pc-nav-download"]');
     await waitForCards(1);
+    // Bundle direct transfer via more menu -> enters Step 2 with bundle files pre-populated, sends without deleting bundle, returns to download
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
+    await page.locator('[data-testid^="bundle-direct-btn-"]').first().click();
+    await page.waitForSelector('[data-testid="direct-slide-track"].step-2');
+    await page.click('[data-testid="direct-prev-step-btn"]');
+    await page.waitForSelector('[data-testid="direct-slide-track"].step-1');
+    assert.ok((await page.locator('[data-testid^="direct-bundle-file-block-"]').count()) >= 1);
+    await page.click('[data-testid="direct-next-step-btn"]');
+    await page.waitForSelector('[data-testid="direct-send-btn"]:not([disabled])');
+    await page.click('[data-testid="direct-send-btn"]');
+    await page.waitForSelector('[data-testid="direct-success-view"]');
+    await page.click('[data-testid="direct-success-confirm-btn"]');
+    await page.waitForSelector('[data-testid="download-panel"]');
+    await waitForCards(1);
+
+    await page.locator('[data-testid^="bundle-more-btn-"]').first().click();
     await page.locator('[data-testid^="bundle-share-btn-"]').first().click();
     await page.click('[data-testid="share-count-5"]');
     await page.click('[data-testid="share-pass-toggle"]');

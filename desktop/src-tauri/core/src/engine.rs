@@ -789,9 +789,16 @@ impl Engine {
         self: &Arc<Self>,
         job: &str,
         target: &str,
+        source: Option<(&str, &[String])>,
         files: Vec<UploadFile>,
     ) -> Result<Value> {
-        let fields = vec![("targetDeviceId", target.to_owned())];
+        let mut fields = vec![("targetDeviceId", target.to_owned())];
+        if let Some((bundle_id, file_ids)) = source {
+            if !file_ids.is_empty() {
+                fields.push(("sourceBundleId", bundle_id.to_owned()));
+                fields.push(("sourceFileIds", json!(file_ids).to_string()));
+            }
+        }
         self.upload(job, Method::POST, "/api/v1/direct-transfers", fields, files).await
     }
 
@@ -1012,6 +1019,10 @@ impl Engine {
             }
         });
         Ok(())
+    }
+
+    pub fn save_folder_path(&self) -> PathBuf {
+        self.lock().saved.save_folder.clone().unwrap_or_else(|| self.default_folder())
     }
 
     pub fn set_save_folder(&self, folder: PathBuf) {

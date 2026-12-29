@@ -1341,3 +1341,93 @@ async fn cached_videos_do_not_hide_the_state_of_the_connection() {
     app.until("the revocation", |app| app.status() == "REVOKED").await;
     assert_eq!(media("bytes=2-3").await.unwrap_err().status, 403);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_direct_copies_bundle_files_without_modifying_source_bundle_and_reports_save_folder_path() {
+    let backend = Backend::start().await;
+    let sender = App::approved(&backend).await;
+    sender.until_connected().await;
+
+    // Register and approve a distinct peer device using a separate data directory
+    let peer_home = backend.dir.path().join("peer-home");
+    let peer_engine = Engine::new(
+        EngineConfig {
+            data_dir: backend.dir.path().join("peer-app"),
+            downloads_dir: peer_home.join("Downloads"),
+            home_dir: peer_home,
+            os_name: "macOS 26".into(),
+            computer_name: "Peer Mac".into(),
+            app_version: "1.0.0".into(),
+            update_target: "darwin-aarch64".into(),
+            fallback_ports: Vec::new(),
+            allow_local_http: true,
+        },
+        Box::new(Host::default()),
+    )
+    .unwrap();
+    peer_engine.register(Some(&backend.proxy), "수신 맥북").await.unwrap();
+    let devices = backend.get("/api/v1/admin/devices").await;
+    let peer_id = devices["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "수신 맥북")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let approve = backend
+        .http
+        .post(format!("{}/api/v1/admin/devices/{peer_id}/approve", backend.internal))
+        .header("X-Ariel-Admin", "1")
+        .send()
+        .await
+        .unwrap();
+    assert!(approve.status().is_success());
+
+    // Default save folder path points to Downloads/ArielDrop and tracks custom selection
+    assert!(sender.engine.save_folder_path().ends_with("ArielDrop"));
+    let custom = sender.downloads.join("custom-save");
+    sender.engine.set_save_folder(custom.clone());
+    assert_eq!(sender.engine.save_folder_path(), custom);
+
+    std::fs::create_dir_all(&sender.downloads).unwrap();
+    let file_path = sender.downloads.join("memo.txt");
+    std::fs::write(&file_path, b"from-bundle").unwrap();
+    let uploaded = sender
+        .engine
+        .upload_bundle(
+            "up-bundle-1",
+            None,
+            "공유 묶음",
+            "",
+            &[],
+            vec![UploadFile {
+                path: file_path,
+                name: "memo.txt".into(),
+                mime_type: "text/plain".into(),
+                size: 11,
+            }],
+        )
+        .await
+        .unwrap();
+    let bundle_id = uploaded["bundle"]["id"].as_str().unwrap().to_owned();
+    let file_id = uploaded["bundle"]["files"][0]["id"].as_str().unwrap().to_owned();
+
+    let targets = sender.engine.request("GET", "/api/v1/direct-transfers/targets", None).await.unwrap();
+    let target_id = targets["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(target_id, peer_id);
+
+    let sent = sender
+        .engine
+        .send_direct("direct-bundle-1", &target_id, Some((&bundle_id, &[file_id])), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(sent["transfer"]["files"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["transfer"]["files"][0]["originalName"], "memo.txt");
+
+    // Original bundle remains intact on the server
+    let listed = sender.engine.request("GET", "/api/v1/bundles", None).await.unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["id"], bundle_id);
+}

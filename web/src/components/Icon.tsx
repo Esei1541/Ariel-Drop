@@ -152,6 +152,21 @@ const SHAPES = {
       <path d="M12 9v11M2 9h13a2 2 0 0 1 2 2v9" />
     </>
   ),
+  arrowLeftRight: (
+    <>
+      <path d="M8 3 4 7l4 4" />
+      <path d="M4 7h16" />
+      <path d="m16 21 4-4-4-4" />
+      <path d="M20 17H4" />
+    </>
+  ),
+  moreVertical: (
+    <>
+      <circle cx="12" cy="12" r="1" fill="currentColor" />
+      <circle cx="12" cy="5" r="1" fill="currentColor" />
+      <circle cx="12" cy="19" r="1" fill="currentColor" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS | keyof typeof SHAPES;

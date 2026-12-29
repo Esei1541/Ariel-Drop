@@ -54,6 +54,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -1563,20 +1564,32 @@ class ArielScreenRenderTest {
     @Test
     fun downloadCardOpensItsEditFromTheButtonBesideTheBookmark() {
         val (state, intents) = renderChanging(taggedState())
-        val edit = bounds("bundle_edit_btn_alpha")
         val bookmark = bounds("bundle_bookmark_alpha")
-        assertEquals(30f, edit.width.value, 0.5f)
-        assertEquals(30f, edit.height.value, 0.5f)
-        assertEquals(edit.right.value + 2f, bookmark.left.value, 0.5f)
-        assertEquals(edit.top.value, bookmark.top.value, 0.5f)
-        assertTrue(bounds("bundle_title_alpha").right <= edit.left)
-        assertTrue(collectTexts().contains("묶음 수정"))
+        val more = bounds("bundle_more_btn_alpha")
+        assertEquals(30f, more.width.value, 0.5f)
+        assertEquals(30f, more.height.value, 0.5f)
+        assertEquals(bookmark.right.value + 2f, more.left.value, 0.5f)
+        assertEquals(bookmark.top.value, more.top.value, 0.5f)
+        assertTrue(bounds("bundle_title_alpha").right <= bookmark.left)
+        composeRule.onNodeWithTag("bundle_edit_btn_alpha").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("bundle_more_btn_alpha").performClick()
         composeRule.onNodeWithTag("bundle_edit_btn_alpha").performClick()
         assertEquals(listOf<ArielIntent>(ArielIntent.OpenBundleEdit(state.value.bundles.first())), intents)
 
+        composeRule.onNodeWithTag("bundle_more_btn_alpha").performClick()
+        composeRule.onNodeWithTag("bundle_direct_btn_alpha").performClick()
+        assertEquals(
+            listOf<ArielIntent>(
+                ArielIntent.OpenBundleEdit(state.value.bundles.first()),
+                ArielIntent.OpenBundleDirectTransfer(state.value.bundles.first()),
+            ),
+            intents,
+        )
+
         state.value = state.value.copy(isDeleteMode = true)
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bundle_more_btn_alpha").assertDoesNotExist()
         composeRule.onNodeWithTag("bundle_edit_btn_alpha").assertDoesNotExist()
         assertCleanText()
     }
@@ -2362,7 +2375,12 @@ class ArielScreenRenderTest {
             },
         )
 
+        val secondImage = fixtureBundles().first().files.first { it.id == "a2" }
         composeRule.onNodeWithTag("file_preview_a1").performClick()
+        composeRule.waitUntil(3_000L) {
+            composeRule.onAllNodesWithTag("lightbox_image").fetchSemanticsNodes().isNotEmpty() &&
+                PreviewByteCache.getMemory(PreviewByteCache.key(secondImage)) != null
+        }
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("lightbox_dialog").assertIsDisplayed()

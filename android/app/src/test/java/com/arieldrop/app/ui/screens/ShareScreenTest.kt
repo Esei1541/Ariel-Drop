@@ -241,12 +241,14 @@ class ShareScreenTest {
     @Test
     fun everyBundleCanBeShared() {
         val (state, intents) = render(ShareSamples.downloads())
-        val edit = bounds("bundle_edit_btn_b1")
-        assertPlace("bundle_share_btn_b1", edit.left.value - 32f, edit.top.value, 30f, 30f)
+        val bookmark = bounds("bundle_bookmark_b1")
+        assertPlace("bundle_more_btn_b1", bookmark.right.value + 2f, bookmark.top.value, 30f, 30f)
+        node("bundle_more_btn_b1").performClick()
         node("bundle_share_btn_b1").performClick()
         assertEquals(listOf<ArielIntent>(ArielIntent.OpenShareForm(state.value.bundles.single())), intents)
 
         state.show(state.value.copy(isDeleteMode = true))
+        node("bundle_more_btn_b1").assertDoesNotExist()
         node("bundle_share_btn_b1").assertDoesNotExist()
     }
 

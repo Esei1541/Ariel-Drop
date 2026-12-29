@@ -509,7 +509,7 @@ private fun LobbyInboxButton(
 ) {
     LobbySideButton(
         label = "전송 목록",
-        icon = ArielIcon.INBOX,
+        icon = ArielIcon.ARROW_LEFT_RIGHT,
         onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.INBOX)) },
         countBadge = state.pendingTransferCount,
         countBadgeTag = "lobby_inbox_badge",

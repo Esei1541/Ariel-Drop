@@ -281,9 +281,24 @@ export const desktop = {
     return runJob<T>('update_bundle', { ...fields, storage: storageId }, newFiles, options);
   },
   sendDirect: <T>(
-    input: { target: string; files: (File | DesktopFile)[] },
+    input: {
+      target: string;
+      sourceBundleId?: string;
+      sourceFileIds?: string[];
+      files: (File | DesktopFile)[];
+    },
     options: Parameters<typeof runJob>[3],
-  ) => runJob<T>('send_direct', { target: input.target }, input.files, options),
+  ) =>
+    runJob<T>(
+      'send_direct',
+      {
+        target: input.target,
+        sourceBundleId: input.sourceBundleId,
+        sourceFileIds: input.sourceFileIds,
+      },
+      input.files,
+      options,
+    ),
   download,
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   setAutoReceive: (enabled: boolean) => invoke<void>('set_auto_receive', { enabled }),
@@ -300,6 +315,7 @@ export const desktop = {
     }));
   },
   pickSaveFolder: () => invoke<boolean>('pick_save_folder'),
+  openSaveFolder: () => invoke<void>('open_save_folder'),
   /**
    * Has the server make a PDF of a document that is locked or not uploaded yet, and keeps it for this
    * app until `closeDocument`. Names either a document of the server or a picked file.

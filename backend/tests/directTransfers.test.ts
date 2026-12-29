@@ -1243,4 +1243,325 @@ describe('Direct transfers & FCM HTTP v1', () => {
     ctx.setNowMs(startMs + 30 * 24 * 60 * 60 * 1000);
     expect((await getInbox(ctx, keeper)).history.map((t) => t.id)).toEqual([old.id]);
   });
+
+  it('copies selected bundle files with optional extra local files without modifying or deleting the source bundle', async () => {
+    const ctx = await createTestContext({ directTransferCleanupIntervalMs: 0 });
+    cleanups.push(ctx.cleanup);
+
+    const sender = await registerAndApproveDevice(ctx, 'Sender Phone');
+    const receiver = await registerAndApproveDevice(ctx, 'Receiver Laptop');
+
+    // Create a second storage and upload a bundle there to verify cross-storage lookup.
+    const storageRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: '/api/v1/storages',
+      payload: { name: '개인', maxBytes: 1024 * 1024 * 1024 },
+    });
+    expect(storageRes.statusCode).toBe(201);
+    const secondStorageId = (storageRes.json() as { storage: { id: string } }).storage.id;
+
+    const pngBuf = await createTestPngBuffer();
+    const uploadMp = buildMultipartPayload([
+      { type: 'field', name: 'title', value: '원본 묶음' },
+      { type: 'file', filename: 'a.txt', content: 'alpha-body', contentType: 'text/plain' },
+      { type: 'file', filename: 'b.png', content: pngBuf, contentType: 'image/png' },
+      { type: 'file', filename: 'c.txt', content: 'gamma-body', contentType: 'text/plain' },
+    ]);
+    const uploadRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: `/api/v1/bundles?storageId=${encodeURIComponent(secondStorageId)}`,
+      headers: { 'content-type': uploadMp.contentType },
+      payload: uploadMp.payload,
+    });
+    expect(uploadRes.statusCode).toBe(201);
+    const bundle = (
+      uploadRes.json() as {
+        bundle: { id: string; files: Array<{ id: string; originalName: string; sha256: string }> };
+      }
+    ).bundle;
+    expect(bundle.files.map((f) => f.originalName)).toEqual(['a.txt', 'b.png', 'c.txt']);
+
+    // Send subset [c.txt, b.png] + new local extra.txt via signed external listener.
+    const mixMp = buildMultipartPayload([
+      { type: 'field', name: 'targetDeviceId', value: receiver.deviceId },
+      { type: 'field', name: 'sourceBundleId', value: bundle.id },
+      {
+        type: 'field',
+        name: 'sourceFileIds',
+        value: JSON.stringify([bundle.files[2]!.id, bundle.files[1]!.id]),
+      },
+      { type: 'file', filename: 'extra.txt', content: 'delta-body', contentType: 'text/plain' },
+    ]);
+    const extRes = await ctx.server.externalApp.inject({
+      method: 'POST',
+      url: '/api/v1/direct-transfers',
+      headers: {
+        ...signRequestHeaders({
+          deviceId: sender.deviceId,
+          privateKey: sender.keys.privateKey,
+          method: 'POST',
+          url: '/api/v1/direct-transfers',
+          timestampSec: Math.floor(ctx.nowMs() / 1000),
+          unsignedPayload: true,
+        }),
+        'content-type': mixMp.contentType,
+      },
+      payload: mixMp.payload,
+    });
+    expect(extRes.statusCode).toBe(201);
+    const transfer = (extRes.json() as { transfer: DirectTransferDto }).transfer;
+    expect(transfer.files.map((f) => f.originalName)).toEqual(['c.txt', 'b.png', 'extra.txt']);
+    expect(transfer.files[0]!.sha256).toBe(sha256Hex('gamma-body'));
+    expect(transfer.files[1]!.sha256).toBe(sha256Hex(pngBuf));
+    expect(transfer.files[2]!.sha256).toBe(sha256Hex('delta-body'));
+
+    // Receiver downloads and ACKs the transfer (deleting direct transfer disk files).
+    for (const file of transfer.files) {
+      const dl = await signedGet(ctx, receiver, file.downloadUrl);
+      expect(dl.statusCode).toBe(200);
+      expect(sha256Hex(dl.rawPayload)).toBe(file.sha256);
+    }
+    await ackTransfer(ctx, receiver, transfer);
+    await expectNoDiskFiles(ctx, transfer);
+
+    // Original bundle and all 3 disk files must remain completely intact!
+    const getBundleRes = await ctx.server.internalApp.inject({
+      method: 'GET',
+      url: `/api/v1/bundles?storageId=${encodeURIComponent(secondStorageId)}`,
+    });
+    expect(getBundleRes.statusCode).toBe(200);
+    const listed = (getBundleRes.json() as { items: Array<{ id: string; files: Array<{ id: string; downloadUrl: string; sha256: string }> }> }).items;
+    expect(listed).toHaveLength(1);
+    expect(listed[0]!.id).toBe(bundle.id);
+    expect(listed[0]!.files).toHaveLength(3);
+    for (const file of listed[0]!.files) {
+      const origDl = await ctx.server.internalApp.inject({ method: 'GET', url: file.downloadUrl });
+      expect(origDl.statusCode).toBe(200);
+      expect(sha256Hex(origDl.rawPayload)).toBe(file.sha256);
+    }
+
+    // Bundle-only direct transfer (0 newly uploaded files) via internal listener also succeeds.
+    const onlyBundleMp = buildMultipartPayload([
+      { type: 'field', name: 'targetDeviceId', value: receiver.deviceId },
+      { type: 'field', name: 'sourceBundleId', value: bundle.id },
+      { type: 'field', name: 'sourceFileIds', value: JSON.stringify([bundle.files[0]!.id]) },
+    ]);
+    const onlyRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: '/api/v1/direct-transfers',
+      headers: { 'content-type': onlyBundleMp.contentType },
+      payload: onlyBundleMp.payload,
+    });
+    expect(onlyRes.statusCode).toBe(201);
+    const onlyTransfer = (onlyRes.json() as { transfer: DirectTransferDto }).transfer;
+    expect(onlyTransfer.files.map((f) => f.originalName)).toEqual(['a.txt']);
+  });
+
+  it('rejects invalid, cross-bundle, missing, and over-capacity sourceBundleId direct transfer requests', async () => {
+    const ctx = await createTestContext({
+      directTransferMaxStorageBytes: 64,
+      directTransferCleanupIntervalMs: 0,
+    });
+    cleanups.push(ctx.cleanup);
+
+    const receiver = await registerAndApproveDevice(ctx, 'Validation Target');
+
+    const b1Mp = buildMultipartPayload([
+      { type: 'file', filename: 'small.txt', content: Buffer.alloc(40, 1) },
+      { type: 'file', filename: 'big.txt', content: Buffer.alloc(100, 2) },
+    ]);
+    const b1 = (
+      (
+        await ctx.server.internalApp.inject({
+          method: 'POST',
+          url: '/api/v1/bundles',
+          headers: { 'content-type': b1Mp.contentType },
+          payload: b1Mp.payload,
+        })
+      ).json() as { bundle: { id: string; files: Array<{ id: string }> } }
+    ).bundle;
+
+    const b2Mp = buildMultipartPayload([{ type: 'file', filename: 'other.txt', content: 'other' }]);
+    const b2 = (
+      (
+        await ctx.server.internalApp.inject({
+          method: 'POST',
+          url: '/api/v1/bundles',
+          headers: { 'content-type': b2Mp.contentType },
+          payload: b2Mp.payload,
+        })
+      ).json() as { bundle: { id: string; files: Array<{ id: string }> } }
+    ).bundle;
+
+    const postMp = async (fields: Array<{ name: string; value: string }>) => {
+      const mp = buildMultipartPayload(fields.map((f) => ({ type: 'field' as const, ...f })));
+      return ctx.server.internalApp.inject({
+        method: 'POST',
+        url: '/api/v1/direct-transfers',
+        headers: { 'content-type': mp.contentType },
+        payload: mp.payload,
+      });
+    };
+
+    // Missing sourceFileIds when sourceBundleId is set
+    const r1 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+    ]);
+    expect(r1.statusCode).toBe(400);
+    expect((r1.json() as { error: { code: string } }).error.code).toBe('INVALID_SOURCE_FILES');
+
+    // Duplicate file IDs
+    const r2 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify([b1.files[0]!.id, b1.files[0]!.id]) },
+    ]);
+    expect(r2.statusCode).toBe(400);
+    expect((r2.json() as { error: { code: string } }).error.code).toBe('INVALID_SOURCE_FILES');
+
+    // File ID from another bundle (must not allow cross-bundle access)
+    const r3 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify([b2.files[0]!.id]) },
+    ]);
+    expect(r3.statusCode).toBe(404);
+    expect((r3.json() as { error: { code: string } }).error.code).toBe('FILE_NOT_FOUND');
+
+    // Nonexistent bundle
+    const r4 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: 'missing-bundle' },
+      { name: 'sourceFileIds', value: JSON.stringify(['f1']) },
+    ]);
+    expect(r4.statusCode).toBe(404);
+    expect((r4.json() as { error: { code: string } }).error.code).toBe('BUNDLE_NOT_FOUND');
+
+    // Empty sourceFileIds with no uploaded files
+    const r5 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify([]) },
+    ]);
+    expect(r5.statusCode).toBe(400);
+    expect((r5.json() as { error: { code: string } }).error.code).toBe('EMPTY_TRANSFER');
+
+    // Exceeding direct transfer storage capacity -> 413, staging cleaned, and original bundle untouched
+    const r6 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify([b1.files[1]!.id]) },
+    ]);
+    expect(r6.statusCode).toBe(413);
+    expect((r6.json() as { error: { code: string } }).error.code).toBe(
+      'DIRECT_TRANSFER_STORAGE_EXCEEDED',
+    );
+    const stagingDir = path.join(ctx.dataDir, 'direct-transfers', 'staging');
+    expect(await fs.readdir(stagingDir)).toEqual([]);
+    const checkB1 = await ctx.server.internalApp.inject({ method: 'GET', url: '/api/v1/bundles' });
+    expect((checkB1.json() as { items: unknown[] }).items).toHaveLength(2);
+
+    // Non-array JSON sourceFileIds -> 400 INVALID_SOURCE_FILES
+    const r7 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify({ id: b1.files[0]!.id }) },
+    ]);
+    expect(r7.statusCode).toBe(400);
+    expect((r7.json() as { error: { code: string } }).error.code).toBe('INVALID_SOURCE_FILES');
+
+    // sourceFileIds alone without sourceBundleId -> 400 INVALID_SOURCE_FILES
+    const r8 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceFileIds', value: JSON.stringify([b1.files[0]!.id]) },
+    ]);
+    expect(r8.statusCode).toBe(400);
+    expect((r8.json() as { error: { code: string } }).error.code).toBe('INVALID_SOURCE_FILES');
+
+    // Missing source file on disk (ENOENT) -> 404 FILE_NOT_FOUND and staging cleaned
+    const bundleDetail = ctx.server.storages.getByBundle(b1.id).bundles.getBundleById(b1.id)!;
+    const diskPath = ctx.server.storage.resolveFilePath(bundleDetail.files[0]!.storageKey);
+    await fs.rm(diskPath, { force: true });
+    const r9 = await postMp([
+      { name: 'targetDeviceId', value: receiver.deviceId },
+      { name: 'sourceBundleId', value: b1.id },
+      { name: 'sourceFileIds', value: JSON.stringify([b1.files[0]!.id]) },
+    ]);
+    expect(r9.statusCode).toBe(404);
+    expect((r9.json() as { error: { code: string } }).error.code).toBe('FILE_NOT_FOUND');
+    expect(await fs.readdir(stagingDir)).toEqual([]);
+  });
+
+  it('aborts server-side bundle copy and skips commit when client disconnects mid-copy', async () => {
+    const ctx = await createTestContext({
+      maxStorageBytes: 64 * 1024 * 1024,
+      directTransferMaxStorageBytes: 64 * 1024 * 1024,
+    });
+    cleanups.push(ctx.cleanup);
+
+    const receiver = await registerAndApproveDevice(ctx, 'Disconnect Target');
+    // Upload a moderately large bundle file so server-side copy spans multiple chunks
+    const largePayload = Buffer.alloc(12 * 1024 * 1024, 0x5a);
+    const up = buildMultipartPayload([
+      { type: 'field', name: 'title', value: '큰 묶음' },
+      { type: 'file', name: 'files', filename: 'large.bin', contentType: 'application/octet-stream', content: largePayload },
+    ]);
+    const upRes = await ctx.server.internalApp.inject({
+      method: 'POST',
+      url: '/api/v1/bundles',
+      headers: { 'content-type': up.contentType },
+      payload: up.payload,
+    });
+    expect(upRes.statusCode).toBe(201);
+    const bundle = (upRes.json() as { bundle: { id: string; files: Array<{ id: string }> } }).bundle;
+
+    await ctx.server.internalApp.listen({ host: '127.0.0.1', port: 0 });
+    const address = ctx.server.internalApp.server.address();
+    expect(address && typeof address === 'object').toBe(true);
+    const port = (address as { port: number }).port;
+
+    const mp = buildMultipartPayload([
+      { type: 'field', name: 'targetDeviceId', value: receiver.deviceId },
+      { type: 'field', name: 'sourceBundleId', value: bundle.id },
+      { type: 'field', name: 'sourceFileIds', value: JSON.stringify([bundle.files[0]!.id]) },
+    ]);
+
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/v1/direct-transfers',
+          method: 'POST',
+          headers: {
+            'content-type': mp.contentType,
+            'content-length': String(mp.payload.length),
+          },
+        },
+        () => resolve(),
+      );
+      req.on('error', () => resolve());
+      req.end(mp.payload, () => {
+        // Destroy socket immediately after request body finishes, while server copies the 12 MiB file
+        setTimeout(() => {
+          req.destroy();
+          resolve();
+        }, 1);
+      });
+    });
+
+    // Give the server a short moment to unwind staging cleanup
+    await new Promise((r) => setTimeout(r, 150));
+
+    const statsRes = await ctx.server.internalApp.inject({
+      method: 'GET',
+      url: '/api/v1/direct-transfers/storage',
+    });
+    const stats = statsRes.json() as { pendingCount: number; usedBytes: number };
+    expect(stats.pendingCount).toBe(0);
+    expect(stats.usedBytes).toBe(0);
+    const stagingDir = path.join(ctx.dataDir, 'direct-transfers', 'staging');
+    expect(await fs.readdir(stagingDir)).toEqual([]);
+  });
 });

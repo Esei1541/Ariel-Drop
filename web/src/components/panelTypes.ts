@@ -106,6 +106,7 @@ export interface DownloadPanelProps extends PanelCommonProps, Partial<StorageScr
   /** Tags of the server for the suggestions. Without them the ones of `bundles` are counted. */
   tagCounts?: TagCountDto[] | null;
   onEditBundle?: (bundle: BundleDto) => void;
+  onDirectTransferBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onBundlesDeleted: (bundleIds: string[], nextStorage: StorageStats) => void;
   /** Opens the setting for the address of the links. */
@@ -129,6 +130,10 @@ export interface DirectTransferPanelProps
   /** Shown instead of the device list. */
   notice?: ReactNode;
   onDraftChange?: (hasDraft: boolean) => void;
+  /** Bundle handed to this screen from the download screen's more menu. */
+  initialBundle?: BundleDto | null;
+  /** Accessible label for the back button when returning somewhere other than the lobby. */
+  backLabel?: string;
   /** Files handed to this screen from the OS context menu or Quick Action. */
   incomingFiles?: { id: number; files: DesktopFile[] } | null;
   onConsumeIncomingFiles?: (id: number) => void;

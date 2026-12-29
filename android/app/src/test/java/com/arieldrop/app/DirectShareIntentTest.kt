@@ -11,6 +11,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
@@ -54,6 +55,7 @@ class DirectShareIntentTest {
 
     @Before
     fun setUp() {
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         Robolectric.buildContentProvider(SharedFilesProvider::class.java).create(AUTHORITY)
         backend = FakeDirectBackend(
             me = device(DeviceStatus.APPROVED),

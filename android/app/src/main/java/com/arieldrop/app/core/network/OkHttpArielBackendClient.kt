@@ -606,12 +606,16 @@ class OkHttpArielBackendClient(
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
         onProgress: (TransferProgress) -> Unit,
+        sourceBundleId: String?,
+        sourceFileIds: List<String>,
     ): CreateDirectTransferResponse {
         val normalizedTarget = targetDeviceId.trim()
         if (normalizedTarget.isEmpty()) {
             throw ArielApiException(400, "TARGET_DEVICE_REQUIRED", "수신 기기를 선택해 주세요")
         }
-        if (files.isEmpty()) {
+        val normalizedBundleId = sourceBundleId?.trim()?.takeIf { it.isNotEmpty() }
+        val hasSourceFiles = normalizedBundleId != null && sourceFileIds.isNotEmpty()
+        if (!hasSourceFiles && files.isEmpty()) {
             throw ArielApiException(400, "EMPTY_DIRECT_TRANSFER", "전송할 파일을 한 개 이상 선택해 주세요")
         }
 
@@ -621,6 +625,13 @@ class OkHttpArielBackendClient(
             .setType(MultipartBody.FORM)
             .apply {
                 addFormDataPart("targetDeviceId", normalizedTarget)
+                if (normalizedBundleId != null && sourceFileIds.isNotEmpty()) {
+                    addFormDataPart("sourceBundleId", normalizedBundleId)
+                    addFormDataPart(
+                        "sourceFileIds",
+                        apiJson.encodeToString(ListSerializer(String.serializer()), sourceFileIds),
+                    )
+                }
                 for (draft in files) {
                     addFormDataPart(
                         "files",

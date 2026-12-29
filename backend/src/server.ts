@@ -287,6 +287,8 @@ export async function createArielDropServer(
       await registerShareRoutes(scope, { shares, addresses: shareAddresses, nowProvider });
       await registerDirectTransferRoutes(scope, {
         db,
+        storages,
+        storage,
         directStorage,
         video,
         documents,
@@ -395,6 +397,8 @@ export async function createArielDropServer(
       await registerShareRoutes(protectedApp, { shares, addresses: shareAddresses, nowProvider });
       await registerDirectTransferRoutes(protectedApp, {
         db,
+        storages,
+        storage,
         directStorage,
         video,
         documents,

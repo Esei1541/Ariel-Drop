@@ -107,7 +107,7 @@ export function MobileLobbyCharacter({
       <div className="lobby-side-actions">
         <SideActionButton
           testId="mobile-nav-transfers"
-          icon="inbox"
+          icon="arrowLeftRight"
           label="전송 목록"
           pendingCount={inboxPendingCount}
           badgeLabel={`아직 안 받은 전송 ${inboxPendingCount}건`}

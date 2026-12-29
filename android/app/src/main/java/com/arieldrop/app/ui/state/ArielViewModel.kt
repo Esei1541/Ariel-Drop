@@ -496,6 +496,7 @@ class ArielViewModel(
             }
             is ArielIntent.NotificationPermissionResult -> Unit
 
+            is ArielIntent.OpenBundleDirectTransfer -> openBundleDirectTransfer(intent.bundle)
             ArielIntent.PickDirectFiles -> {
                 if (!_state.value.directTransfer.isSending) effectChannel.trySend(ArielEffect.OpenDirectFilePicker)
             }
@@ -503,6 +504,18 @@ class ArielViewModel(
                 if (!_state.value.directTransfer.isSending) effectChannel.trySend(ArielEffect.OpenDirectMediaPicker)
             }
             is ArielIntent.DirectFilesPicked -> onDirectFilesPicked(intent.files)
+            is ArielIntent.RemoveDirectBundleFile -> _state.update { current ->
+                if (current.directTransfer.isSending) {
+                    current
+                } else {
+                    current.copy(
+                        directTransfer = current.directTransfer.copy(
+                            bundleFiles = current.directTransfer.bundleFiles.filterNot { it.id == intent.fileId },
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
             is ArielIntent.RemoveDirectFile -> _state.update { current ->
                 if (current.directTransfer.isSending) {
                     current
@@ -521,6 +534,7 @@ class ArielViewModel(
                 } else {
                     current.copy(
                         directTransfer = current.directTransfer.copy(
+                            bundleFiles = emptyList(),
                             files = emptyList(),
                             errorMessage = null,
                         ),
@@ -554,18 +568,8 @@ class ArielViewModel(
                     )
                 }
             }
-            ArielIntent.FinishDirectTransfer -> {
-                explicitDirectTargetRequested = false
-                _state.update {
-                    it.copy(
-                        directTransfer = DirectTransferUiState(
-                            targets = it.directTransfer.targets,
-                            selectedTargetId = it.directTransfer.selectedTargetId,
-                        ),
-                    )
-                }
-                goHome()
-            }
+            ArielIntent.LeaveDirectTransfer -> leaveDirectTransfer(resetDraft = false)
+            ArielIntent.FinishDirectTransfer -> leaveDirectTransfer(resetDraft = true)
             is ArielIntent.OpenIncomingDirectTransfer -> openIncomingDirectTransfer(intent.transferId)
             ArielIntent.AcceptIncomingDirectTransfer -> acceptIncomingDirectTransfer()
             ArielIntent.RejectIncomingDirectTransfer -> rejectIncomingDirectTransfer()
@@ -654,7 +658,8 @@ class ArielViewModel(
         if (files.isEmpty() || isTransferInProgress()) return
         if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
             stageDirectShare(files, targetDeviceId)
-            navigate(ScreenRoute.DIRECT_TRANSFER)
+            setRoute(ScreenRoute.DIRECT_TRANSFER)
+            refreshDirectTargets()
         } else {
             isLatestPendingShareDirect = true
             _state.update {
@@ -672,7 +677,10 @@ class ArielViewModel(
         explicitDirectTargetRequested = targetDeviceId != null
         _state.update {
             val held = it.directTransfer
-            val draft = if (held.phase == DirectTransferPhase.COMPOSE) {
+            val draft = if (
+                held.phase == DirectTransferPhase.COMPOSE &&
+                (!held.returnToDownload || it.route == ScreenRoute.DIRECT_TRANSFER)
+            ) {
                 held
             } else {
                 DirectTransferUiState(targets = held.targets, selectedTargetId = held.selectedTargetId)
@@ -837,9 +845,11 @@ class ArielViewModel(
         cancelEvictionCheck()
         shareCheckJob?.cancel()
         updateShownStorage {
+            val keepViewStorage = route in STORAGE_VIEW_ROUTES ||
+                (route == ScreenRoute.DIRECT_TRANSFER && it.directTransfer.returnToDownload)
             it.withoutDeleteMode().withoutStorageOverlays().withoutShareOverlays().copy(
                 route = route,
-                viewStorageId = it.viewStorageId.takeIf { route in STORAGE_VIEW_ROUTES },
+                viewStorageId = it.viewStorageId.takeIf { keepViewStorage },
             )
         }
         updatePolling()
@@ -1055,7 +1065,14 @@ class ArielViewModel(
                 noticeMessage = null,
                 directTransfer = when {
                     route != ScreenRoute.DIRECT_TRANSFER || it.directTransfer.isSending -> it.directTransfer
-                    it.directTransfer.hasUnseenResult -> it.directTransfer.copy(hasUnseenResult = false)
+                    it.directTransfer.hasUnseenResult -> it.directTransfer.copy(
+                        hasUnseenResult = false,
+                        returnToDownload = false,
+                    )
+                    it.directTransfer.returnToDownload -> DirectTransferUiState(
+                        targets = it.directTransfer.targets,
+                        selectedTargetId = it.directTransfer.selectedTargetId,
+                    )
                     it.directTransfer.phase != DirectTransferPhase.COMPOSE -> DirectTransferUiState(
                         targets = it.directTransfer.targets,
                         selectedTargetId = it.directTransfer.selectedTargetId,
@@ -1216,7 +1233,8 @@ class ArielViewModel(
         val opensDirect = directFiles.isNotEmpty() && (isLatestPendingShareDirect || !hasShared)
         if (directFiles.isNotEmpty()) stageDirectShare(directFiles, directTargetId)
         if (opensDirect) {
-            navigate(ScreenRoute.DIRECT_TRANSFER)
+            setRoute(ScreenRoute.DIRECT_TRANSFER)
+            refreshDirectTargets()
         } else if (hasShared) {
             setRoute(ScreenRoute.UPLOAD)
         }
@@ -3581,6 +3599,64 @@ class ArielViewModel(
     private fun DirectTransferUiState.failureReasonOr(message: String?): String? =
         if (phase == DirectTransferPhase.FAILED) errorMessage else message
 
+    private fun openBundleDirectTransfer(bundle: BundleDto) {
+        if (_state.value.directTransfer.isSending) return
+        clearStatusDialogueRevert()
+        explicitDirectTargetRequested = false
+        _state.update { current ->
+            current.copy(
+                errorMessage = null,
+                noticeMessage = null,
+                directTransfer = DirectTransferUiState(
+                    step = 2,
+                    phase = DirectTransferPhase.COMPOSE,
+                    sourceBundleId = bundle.id,
+                    bundleFiles = bundle.files.sortedBy { it.sortOrder },
+                    returnToDownload = true,
+                    targets = current.directTransfer.targets,
+                    selectedTargetId = current.directTransfer.selectedTargetId,
+                ),
+            )
+        }
+        setRoute(ScreenRoute.DIRECT_TRANSFER)
+        if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+            refreshDirectTargets()
+        }
+    }
+
+    private fun leaveDirectTransfer(resetDraft: Boolean) {
+        val current = _state.value
+        if (current.directTransfer.isSending) return
+        val backToDownload = current.directTransfer.returnToDownload
+        if (resetDraft || backToDownload) {
+            explicitDirectTargetRequested = false
+            _state.update {
+                it.copy(
+                    directTransfer = DirectTransferUiState(
+                        targets = it.directTransfer.targets,
+                        selectedTargetId = it.directTransfer.selectedTargetId,
+                    ),
+                )
+            }
+        }
+        if (backToDownload) {
+            clearStatusDialogueRevert()
+            _state.update {
+                it.copy(
+                    dialogue = line(DialogueAction.ENTER_DOWNLOAD),
+                    errorMessage = null,
+                    noticeMessage = null,
+                )
+            }
+            setRoute(ScreenRoute.DOWNLOAD)
+            if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+                loadData(allowStorageHighLine = false, quiet = true)
+            }
+        } else {
+            goHome()
+        }
+    }
+
     private fun submitDirectTransfer() {
         val snapshot = _state.value
         val dt = snapshot.directTransfer
@@ -3590,7 +3666,7 @@ class ArielViewModel(
             _state.update { it.copy(directTransfer = it.directTransfer.copy(errorMessage = "기기 승인이 필요합니다")) }
             return
         }
-        if (dt.files.isEmpty()) {
+        if (!dt.hasFiles) {
             _state.update {
                 it.copy(
                     directTransfer = it.directTransfer.copy(
@@ -3617,6 +3693,8 @@ class ArielViewModel(
             return
         }
 
+        val bundleIdSnapshot = dt.sourceBundleId?.takeIf { dt.bundleFiles.isNotEmpty() }
+        val bundleFilesSnapshot = dt.bundleFiles
         val filesSnapshot = dt.files
         val token = ++directSendToken
         directSendJob?.cancel()
@@ -3644,6 +3722,8 @@ class ArielViewModel(
                             files = filesSnapshot,
                             sourceReader = uploadSourceReader,
                             onProgress = {},
+                            sourceBundleId = bundleIdSnapshot,
+                            sourceFileIds = bundleFilesSnapshot.map { it.id },
                         )
                     }
                 }
@@ -3653,7 +3733,9 @@ class ArielViewModel(
                     cur.copy(
                         directTransfer = cur.directTransfer.copy(
                             phase = DirectTransferPhase.SUCCESS,
+                            sentBundleFiles = bundleFilesSnapshot,
                             sentFiles = filesSnapshot,
+                            bundleFiles = emptyList(),
                             files = emptyList(),
                             lastTargetName = response.transfer.targetDeviceName?.takeIf { it.isNotBlank() } ?: target.name,
                             isSending = false,
@@ -3676,7 +3758,11 @@ class ArielViewModel(
                 val message = when {
                     e is ArielApiException && e.statusCode == 413 ->
                         "직접 전송 임시 저장소 용량(10GB)이 부족해서 보낼 수 없어요."
-                    e is ArielApiException && e.statusCode == 400 ->
+                    e is ArielApiException && e.code == "BUNDLE_NOT_FOUND" ->
+                        "원본 묶음을 찾을 수 없습니다."
+                    e is ArielApiException && e.code == "FILE_NOT_FOUND" ->
+                        "원본 파일을 찾을 수 없습니다."
+                    e is ArielApiException && (e.statusCode == 400 || e.statusCode == 404) ->
                         e.message
                     else -> describeError(e, FailureContext.UPLOAD)
                 }

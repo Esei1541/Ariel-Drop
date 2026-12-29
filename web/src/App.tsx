@@ -216,6 +216,9 @@ export function App() {
   /** The settings open for the address of the links, which the download screen lacked. */
   const [focusShareAddress, setFocusShareAddress] = useState(false);
   const [editingBundle, setEditingBundle] = useState<BundleDto | null>(null);
+  const [directSourceBundle, setDirectSourceBundle] = useState<BundleDto | null>(null);
+  const directSourceBundleRef = useRef<BundleDto | null>(null);
+  directSourceBundleRef.current = directSourceBundle;
   /** What `bundles` is the answer to. */
   const [loadedQuery, setLoadedQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
   const loadedQueryRef = useRef(loadedQuery);
@@ -648,7 +651,13 @@ export function App() {
 
   /** Call after the screen has changed. True when that brought the storage of the lobby back. */
   const leaveViewStorage = useCallback((): boolean => {
-    if (isStorageScreen(activeViewRef.current) || viewStorageRef.current === null) return false;
+    if (
+      isStorageScreen(activeViewRef.current) ||
+      (activeViewRef.current === 'direct' && directSourceBundleRef.current !== null) ||
+      viewStorageRef.current === null
+    ) {
+      return false;
+    }
     viewStorageRef.current = null;
     return syncStorage();
   }, [syncStorage]);
@@ -742,12 +751,21 @@ export function App() {
         return;
       }
       historyIndexRef.current = historyIndex();
+      const leavingDirectToDownload =
+        activeViewRef.current === 'direct' &&
+        directSourceBundleRef.current !== null &&
+        view === 'download';
       const stayingInDownloadFlow =
-        isDownloadOrEdit(activeViewRef.current) && isDownloadOrEdit(view);
+        (isDownloadOrEdit(activeViewRef.current) && isDownloadOrEdit(view)) ||
+        leavingDirectToDownload;
       if (view !== activeViewRef.current && !stayingInDownloadFlow && resetBundleQuery()) {
         void refreshBundles();
       }
       if (view !== 'edit') setEditingBundle(null);
+      if (view !== 'direct') {
+        directSourceBundleRef.current = null;
+        setDirectSourceBundle(null);
+      }
       activeViewRef.current = view;
       setActiveView(view);
       if (leaveViewStorage()) loadShownStorage();
@@ -796,6 +814,10 @@ export function App() {
       const stayingInDownloadFlow = isDownloadOrEdit(activeView) && isDownloadOrEdit(nextView);
       const listWasFiltered = stayingInDownloadFlow ? false : resetBundleQuery();
       if (nextView !== 'edit') setEditingBundle(null);
+      if (nextView !== 'direct') {
+        directSourceBundleRef.current = null;
+        setDirectSourceBundle(null);
+      }
       activeViewRef.current = nextView;
       setActiveView(nextView);
       const storageChanged = leaveViewStorage();
@@ -943,6 +965,47 @@ export function App() {
     void refreshTags();
   }, [popEditHistory, refreshTags, refreshUnfoldedBundles, triggerDialogue]);
 
+  const openBundleDirect = useCallback(
+    (bundle: BundleDto) => {
+      if (directSendingRef.current) return;
+      clearStatusRevert();
+      directSourceBundleRef.current = bundle;
+      setDirectSourceBundle(bundle);
+      activeViewRef.current = 'direct';
+      setActiveView('direct');
+      historyIndexRef.current += 1;
+      window.history.pushState(
+        { view: 'direct', fromDownload: true, index: historyIndexRef.current },
+        '',
+        '/direct',
+      );
+      triggerDialogue('enterUpload');
+      void refreshDevices();
+    },
+    [clearStatusRevert, refreshDevices, triggerDialogue],
+  );
+
+  const handleDirectBack = useCallback(() => {
+    if (directSendingRef.current) return;
+    if (directSourceBundleRef.current !== null) {
+      directSourceBundleRef.current = null;
+      setDirectSourceBundle(null);
+      activeViewRef.current = 'download';
+      setActiveView('download');
+      const state = window.history.state as { view?: string; fromDownload?: boolean } | null;
+      if (state?.view === 'direct' && state.fromDownload) {
+        skipNextPopStateRef.current = true;
+        historyIndexRef.current = Math.max(0, historyIndexRef.current - 1);
+        window.history.back();
+      }
+      triggerDialogue('enterDownload');
+      void refreshUnfoldedBundles(true);
+      void refreshTags();
+      return;
+    }
+    navigateTo('lobby');
+  }, [navigateTo, refreshTags, refreshUnfoldedBundles, triggerDialogue]);
+
   const handleEditComplete = useCallback(
     (result: { bundle: BundleDto; evictedBundleIds: string[]; storage: StorageStats }) => {
       applyStorage(result.storage);
@@ -1040,6 +1103,18 @@ export function App() {
           ? { id: nextId, files: [...current.files, ...batch.files] }
           : { id: nextId, files: batch.files };
       if (batch.mode === 'direct') {
+        const keepBundleDraft =
+          activeViewRef.current === 'direct' &&
+          directSourceBundleRef.current !== null &&
+          hasDraftRef.current;
+        if (!keepBundleDraft) {
+          const hadBundle = directSourceBundleRef.current !== null;
+          directSourceBundleRef.current = null;
+          setDirectSourceBundle(null);
+          if (activeViewRef.current === 'direct' && hadBundle) {
+            leaveViewStorage();
+          }
+        }
         setExternalDirect(append);
       } else {
         setExternalUpload(append);
@@ -1327,7 +1402,10 @@ export function App() {
 
               {activeView === 'direct' && (
                 <DirectTransferPanel
-                  onBackHome={goHome}
+                  key={directSourceBundle ? `bundle:${directSourceBundle.id}` : 'direct-lobby'}
+                  onBackHome={handleDirectBack}
+                  backLabel={directSourceBundle ? '다운로드로' : '홈으로'}
+                  initialBundle={directSourceBundle}
                   onTriggerDialogue={triggerDialogue}
                   onSendingChange={handleDirectSendingChange}
                   online={desktopState?.online ?? true}
@@ -1380,6 +1458,7 @@ export function App() {
                   resultQuery={loadedQuery}
                   tagCounts={tagCounts}
                   onEditBundle={openBundleEdit}
+                  onDirectTransferBundle={openBundleDirect}
                   onBundleUpdated={handleBundleUpdated}
                   onBundlesDeleted={handleBundlesDeleted}
                   onOpenShareSettings={openShareSettings}

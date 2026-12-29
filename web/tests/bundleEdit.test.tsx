@@ -113,14 +113,21 @@ describe('BundleEditPanel & Download edit flow', () => {
       />,
     );
 
-    const editBtn = screen.getByTestId('bundle-edit-btn-bundle-edit-1');
     const bookmarkBtn = screen.getByTestId('bundle-bookmark-btn-bundle-edit-1');
-    expect(editBtn.nextElementSibling).toBe(bookmarkBtn);
+    const moreBtn = screen.getByTestId('bundle-more-btn-bundle-edit-1');
+    expect(bookmarkBtn.nextElementSibling?.contains(moreBtn)).toBe(true);
+    expect(screen.queryByTestId('bundle-edit-btn-bundle-edit-1')).toBeNull();
+
+    fireEvent.click(moreBtn);
+    const editBtn = screen.getByTestId('bundle-edit-btn-bundle-edit-1');
+    expect(screen.getByTestId('bundle-share-btn-bundle-edit-1')).toHaveTextContent('외부 공유');
+    expect(screen.getByTestId('bundle-direct-btn-bundle-edit-1')).toHaveTextContent('직접 전송');
 
     fireEvent.click(editBtn);
     expect(onEditBundle).toHaveBeenCalledWith(editableBundle);
 
     fireEvent.click(screen.getByTestId('bulk-delete-mode-btn'));
+    expect(screen.queryByTestId('bundle-more-btn-bundle-edit-1')).toBeNull();
     expect(screen.queryByTestId('bundle-edit-btn-bundle-edit-1')).toBeNull();
   });
 
@@ -330,6 +337,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     await waitFor(() => expect(screen.getByTestId('bundle-card-bundle-edit-1')).toBeInTheDocument());
 
     // Enter edit and cancel -> bookmark filter and search input remain intact
+    fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-edit-1'));
     fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
     expect(screen.getByTestId('bundle-edit-panel')).toBeInTheDocument();
     expect(screen.getByTestId('pc-speech-bubble')).toHaveTextContent(
@@ -342,6 +350,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     expect(screen.getByTestId('download-search-input')).toHaveValue('기존');
 
     // Enter edit again and trigger browser back -> returns to download keeping filter
+    fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-edit-1'));
     fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
     expect(screen.getByTestId('bundle-edit-panel')).toBeInTheDocument();
     window.history.replaceState({ view: 'download', index: 0 }, '', '/download');
@@ -351,6 +360,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     expect(screen.getByTestId('download-search-input')).toHaveValue('기존');
 
     // Enter edit again and save -> updated title appears and filter remains
+    fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-edit-1'));
     fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
     fireEvent.change(screen.getByTestId('edit-title-input'), { target: { value: '기존 묶음 수정됨' } });
     fireEvent.click(screen.getByTestId('edit-submit-btn'));
@@ -392,6 +402,7 @@ describe('BundleEditPanel & Download edit flow', () => {
     );
 
     tagSpy.mockClear();
+    fireEvent.click(screen.getByTestId('bundle-more-btn-bundle-edit-1'));
     fireEvent.click(screen.getByTestId('bundle-edit-btn-bundle-edit-1'));
     expect(tagSpy).toHaveBeenCalledWith({ storageId: 'default', bookmarked: false });
     // The tags of the whole server are suggested, except those the bundle has.

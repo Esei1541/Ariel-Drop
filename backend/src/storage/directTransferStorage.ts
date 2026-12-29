@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
@@ -64,7 +64,7 @@ function resolveInside(baseDir: string, key: string): string {
   return resolved;
 }
 
-class DirectStagingSession implements StagingSession {
+export class DirectStagingSession implements StagingSession {
   private readonly staged: StagedFileInfo[] = [];
   private committedBytes = 0;
   private reservedBytes = 0;
@@ -89,10 +89,15 @@ class DirectStagingSession implements StagingSession {
     stream: Readable;
     originalName: string;
     mimeType: string;
+    signal?: AbortSignal;
   }): Promise<StagedFileInfo> {
     if (this.cleanedUp) {
       input.stream.destroy();
       throw new Error('Staging session has already been cleaned up');
+    }
+    if (input.signal?.aborted) {
+      input.stream.destroy();
+      throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected during transfer');
     }
 
     const fileId = randomUUID();
@@ -116,13 +121,20 @@ class DirectStagingSession implements StagingSession {
     const output = createWriteStream(stagedFilePath, { flags: 'wx' });
 
     try {
-      await pipeline(input.stream, meter, output);
+      if (input.signal) {
+        await pipeline(input.stream, meter, output, { signal: input.signal });
+      } else {
+        await pipeline(input.stream, meter, output);
+      }
     } catch (error) {
       input.stream.destroy();
       output.destroy();
       if (!output.closed) await once(output, 'close').catch(() => {});
       await fs.rm(stagedFilePath, { force: true }).catch(() => {});
       this.reservedBytes -= fileBytes;
+      if (input.signal?.aborted || (error as { name?: string })?.name === 'AbortError') {
+        throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected during transfer');
+      }
       throw error;
     }
 
@@ -143,6 +155,54 @@ class DirectStagingSession implements StagingSession {
     this.staged.push(info);
     this.staged.sort((a, b) => a.sortOrder - b.sortOrder);
     return info;
+  }
+
+  async prependLocalFiles(
+    items: ReadonlyArray<{ filePath: string; originalName: string; mimeType: string }>,
+    options?: { signal?: AbortSignal },
+  ): Promise<StagedFileInfo[]> {
+    if (items.length === 0) return [];
+    const signal = options?.signal;
+    const existing = [...this.staged];
+    const added: StagedFileInfo[] = [];
+    for (const item of items) {
+      if (signal?.aborted) {
+        throw new BadRequestError('INCOMPLETE_UPLOAD', 'Client disconnected during transfer');
+      }
+      let stat;
+      try {
+        stat = await fs.stat(item.filePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new NotFoundError('FILE_NOT_FOUND', 'Source file not found');
+        }
+        throw error;
+      }
+      if (!stat.isFile()) {
+        throw new NotFoundError('FILE_NOT_FOUND', 'Source file not found');
+      }
+      const stream = createReadStream(item.filePath);
+      try {
+        const staged = await this.stageFileStream({
+          stream,
+          originalName: item.originalName,
+          mimeType: item.mimeType,
+          signal,
+        });
+        added.push(staged);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new NotFoundError('FILE_NOT_FOUND', 'Source file not found');
+        }
+        throw error;
+      }
+    }
+    const ordered = [...added, ...existing];
+    ordered.forEach((entry, index) => {
+      entry.sortOrder = index;
+    });
+    this.staged.sort((a, b) => a.sortOrder - b.sortOrder);
+    return added;
   }
 
   async cleanup(): Promise<void> {
@@ -197,7 +257,7 @@ export class DirectTransferStorageService {
     return resolveInside(this.thumbsDir, thumbKey);
   }
 
-  async createStagingSession(): Promise<StagingSession> {
+  async createStagingSession(): Promise<DirectStagingSession> {
     const stagingId = randomUUID();
     const sessionDir = path.join(this.stagingDir, stagingId);
     await fs.mkdir(sessionDir, { recursive: true });

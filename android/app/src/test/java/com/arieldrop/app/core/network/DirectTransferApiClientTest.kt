@@ -145,6 +145,60 @@ class DirectTransferApiClientTest {
     }
 
     @Test
+    fun createDirectTransferSupportsSourceBundleFileIdsWithoutLocalFiles() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """
+                {
+                  "transfer": {
+                    "id": "tr-bundle",
+                    "senderDeviceId": "dev-1",
+                    "senderName": "Pixel",
+                    "targetDeviceId": "dev-2",
+                    "targetDeviceName": "Galaxy Tab S9",
+                    "status": "PENDING",
+                    "totalSize": 100,
+                    "fileCount": 2,
+                    "createdAt": 1700000000000,
+                    "expiresAt": 1700259200000,
+                    "files": []
+                  },
+                  "pushStatus": "sent",
+                  "directStorage": {
+                    "usedBytes": 100,
+                    "maxBytes": 10737418240,
+                    "availableBytes": 10737418140,
+                    "pendingCount": 1,
+                    "ttlSec": 259200
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val response = client.createDirectTransfer(
+            serverUrl = server.url("/").toString(),
+            deviceId = "dev-1",
+            targetDeviceId = "dev-2",
+            files = emptyList(),
+            sourceReader = object : UploadSourceReader {
+                override fun openInputStream(draft: UploadFileDraft) = error("no local files")
+            },
+            onProgress = {},
+            sourceBundleId = "bundle-42",
+            sourceFileIds = listOf("f-1", "f-2"),
+        )
+
+        assertEquals("tr-bundle", response.transfer.id)
+        val req = server.takeRequest()
+        val rawBody = req.body.readUtf8()
+        assertTrue(rawBody.contains("name=\"sourceBundleId\""))
+        assertTrue(rawBody.contains("bundle-42"))
+        assertTrue(rawBody.contains("name=\"sourceFileIds\""))
+        assertTrue(rawBody.contains("[\"f-1\",\"f-2\"]"))
+    }
+
+    @Test
     fun inboxIsSignedAndAcceptsATransferWithoutTargetName() = runTest {
         server.enqueue(
             MockResponse().setBody(

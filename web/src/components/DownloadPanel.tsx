@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ApiClientError,
   batchDeleteBundles,
@@ -14,6 +14,7 @@ import {
   type DesktopDownload,
 } from '../desktop/bridge';
 import { DownloadStatus } from '../desktop/DownloadStatus';
+import { useDismiss } from '../hooks/useDismiss';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { BundleDto, FileDto, StorageStats } from '../types/api';
 import {
@@ -53,8 +54,12 @@ interface BundleCardProps {
   downloads: DesktopDownload[];
   /** Set while bundles are picked for deletion. The whole card then only toggles its pick. */
   picking: { selected: boolean; disabled: boolean; onToggle: () => void } | null;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
   onSearchTag: (tag: string) => void;
   onEditBundle?: (bundle: BundleDto) => void;
+  onDirectTransferBundle?: (bundle: BundleDto) => void;
   onBundleUpdated?: (bundle: BundleDto, nextStorage: StorageStats) => void;
   onOpenShareSettings?: () => void;
   onTriggerDialogue: (action: WebDialogueAction) => void;
@@ -65,8 +70,12 @@ function BundleCard({
   bundle,
   downloads,
   picking,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
   onSearchTag,
   onEditBundle,
+  onDirectTransferBundle,
   onBundleUpdated,
   onOpenShareSettings,
   onTriggerDialogue,
@@ -78,6 +87,30 @@ function BundleCard({
   const [sharing, setSharing] = useState<'asking' | 'form' | 'no-address' | null>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  const [menuUp, setMenuUp] = useState(false);
+  const moreWrapRef = useRef<HTMLSpanElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useDismiss(menuOpen, moreWrapRef, onCloseMenu);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setMenuUp(false);
+      return;
+    }
+    const menu = moreMenuRef.current;
+    const wrap = moreWrapRef.current;
+    if (!menu || !wrap) return;
+    const container = wrap.closest('.pc-panel-scroll, .inner-scroll');
+    const cRect = container
+      ? container.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight };
+    const wRect = wrap.getBoundingClientRect();
+    const mHeight = menu.getBoundingClientRect().height;
+    const spaceBelow = cRect.bottom - wRect.bottom - 8;
+    const spaceAbove = wRect.top - cRect.top - 8;
+    setMenuUp(spaceBelow < mHeight + 4 && spaceAbove > spaceBelow);
+  }, [menuOpen]);
 
   const timersRef = useRef<number[]>([]);
 
@@ -177,9 +210,12 @@ function BundleCard({
     onAnnounceStatus?.(`${file.originalName} 다운로드를 시작했어요.`, 'smile');
   };
 
-  const cardClass = picking
-    ? `delete-selectable ${picking.selected ? 'selected-for-delete' : ''}`
-    : '';
+  const cardClass = [
+    picking ? `delete-selectable ${picking.selected ? 'selected-for-delete' : ''}` : '',
+    menuOpen ? 'menu-open' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <article
@@ -222,27 +258,6 @@ function BundleCard({
             <span className="bundle-corner-actions">
               <button
                 type="button"
-                className="icon-btn-frameless share-btn"
-                data-testid={`bundle-share-btn-${bundle.id}`}
-                aria-label="외부 공유"
-                title="외부 공유"
-                disabled={sharing === 'asking'}
-                onClick={() => void openShare()}
-              >
-                <Icon name="link" size={16} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn-frameless edit-btn"
-                data-testid={`bundle-edit-btn-${bundle.id}`}
-                aria-label="묶음 수정"
-                title="수정"
-                onClick={() => onEditBundle?.(bundle)}
-              >
-                <Icon name="pencil" size={16} />
-              </button>
-              <button
-                type="button"
                 className={`icon-btn-frameless bookmark-btn ${bundle.bookmarked ? 'on' : ''}`}
                 data-testid={`bundle-bookmark-btn-${bundle.id}`}
                 aria-label="북마크"
@@ -253,6 +268,70 @@ function BundleCard({
               >
                 <Icon name={bundle.bookmarked ? 'bookmarkFilled' : 'bookmark'} size={17} />
               </button>
+              <span className="bundle-more-wrap" ref={moreWrapRef}>
+                <button
+                  type="button"
+                  className={`icon-btn-frameless more-btn ${menuOpen ? 'open' : ''}`}
+                  data-testid={`bundle-more-btn-${bundle.id}`}
+                  aria-label="더보기"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  title="더보기"
+                  onClick={onToggleMenu}
+                >
+                  <Icon name="moreVertical" size={17} />
+                </button>
+                {menuOpen && (
+                  <div
+                    ref={moreMenuRef}
+                    className={`bundle-more-menu ${menuUp ? 'up' : ''}`}
+                    role="menu"
+                    aria-label="묶음 작업 메뉴"
+                    data-testid={`bundle-more-menu-${bundle.id}`}
+                  >
+                    <button
+                      type="button"
+                      className="bundle-more-item"
+                      role="menuitem"
+                      data-testid={`bundle-edit-btn-${bundle.id}`}
+                      onClick={() => {
+                        onCloseMenu();
+                        onEditBundle?.(bundle);
+                      }}
+                    >
+                      <Icon name="pencil" size={15} />
+                      <span>수정</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="bundle-more-item"
+                      role="menuitem"
+                      data-testid={`bundle-share-btn-${bundle.id}`}
+                      disabled={sharing === 'asking'}
+                      onClick={() => {
+                        onCloseMenu();
+                        void openShare();
+                      }}
+                    >
+                      <Icon name="link" size={15} />
+                      <span>외부 공유</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="bundle-more-item"
+                      role="menuitem"
+                      data-testid={`bundle-direct-btn-${bundle.id}`}
+                      onClick={() => {
+                        onCloseMenu();
+                        onDirectTransferBundle?.(bundle);
+                      }}
+                    >
+                      <Icon name="send" size={15} />
+                      <span>직접 전송</span>
+                    </button>
+                  </div>
+                )}
+              </span>
             </span>
           )}
         </div>
@@ -431,6 +510,7 @@ export function DownloadPanel({
   resultQuery,
   tagCounts,
   onEditBundle,
+  onDirectTransferBundle,
   onBundleUpdated,
   onBundlesDeleted,
   onOpenShareSettings,
@@ -441,6 +521,7 @@ export function DownloadPanel({
   const [localQuery, setLocalQuery] = useState<BundleQuery>(EMPTY_BUNDLE_QUERY);
   const query = controlledQuery ?? localQuery;
   const [deleteMode, setDeleteMode] = useState(false);
+  const [openMenuBundleId, setOpenMenuBundleId] = useState<string | null>(null);
   /** Picked bundles with their bookmark. They stay picked while another search hides them. */
   const [selectedMap, setSelectedMap] = useState(NOTHING_SELECTED);
   const [deleting, setDeleting] = useState(false);
@@ -483,6 +564,7 @@ export function DownloadPanel({
   };
 
   const enterDeleteMode = () => {
+    setOpenMenuBundleId(null);
     setSelectedMap(NOTHING_SELECTED);
     setDeleteError(null);
     setDeleteMode(true);
@@ -711,8 +793,16 @@ export function DownloadPanel({
                 }
               : null
           }
+          menuOpen={!deleteMode && openMenuBundleId === bundle.id}
+          onToggleMenu={() =>
+            setOpenMenuBundleId((prev) => (prev === bundle.id ? null : bundle.id))
+          }
+          onCloseMenu={() =>
+            setOpenMenuBundleId((prev) => (prev === bundle.id ? null : prev))
+          }
           onSearchTag={(tag) => searchBarRef.current?.searchTag(tag)}
           onEditBundle={onEditBundle}
+          onDirectTransferBundle={onDirectTransferBundle}
           onBundleUpdated={onBundleUpdated}
           onOpenShareSettings={onOpenShareSettings}
           onTriggerDialogue={onTriggerDialogue}

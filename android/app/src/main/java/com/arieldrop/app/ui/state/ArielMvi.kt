@@ -62,8 +62,12 @@ data class SettingsUiState(
 data class DirectTransferUiState(
     val step: Int = 1,
     val phase: DirectTransferPhase = DirectTransferPhase.COMPOSE,
+    val sourceBundleId: String? = null,
+    val bundleFiles: List<FileDto> = emptyList(),
+    val sentBundleFiles: List<FileDto> = emptyList(),
     val files: List<UploadFileDraft> = emptyList(),
     val sentFiles: List<UploadFileDraft> = emptyList(),
+    val returnToDownload: Boolean = false,
     val targets: List<DirectTransferTargetDto> = emptyList(),
     val isLoadingTargets: Boolean = false,
     val selectedTargetId: String? = null,
@@ -72,7 +76,13 @@ data class DirectTransferUiState(
     /** A transfer ended while another screen was open, so its result is still to be shown. */
     val hasUnseenResult: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    val totalFileCount: Int
+        get() = bundleFiles.size + files.size
+
+    val hasFiles: Boolean
+        get() = bundleFiles.isNotEmpty() || files.isNotEmpty()
+}
 
 data class DirectReceiveUiState(
     val transferId: String? = null,
@@ -639,9 +649,11 @@ sealed interface ArielIntent {
     ) : ArielIntent
     data class NotificationPermissionResult(val granted: Boolean) : ArielIntent
 
+    data class OpenBundleDirectTransfer(val bundle: BundleDto) : ArielIntent
     data object PickDirectFiles : ArielIntent
     data object PickDirectMedia : ArielIntent
     data class DirectFilesPicked(val files: List<UploadFileDraft>) : ArielIntent
+    data class RemoveDirectBundleFile(val fileId: String) : ArielIntent
     data class RemoveDirectFile(val uriString: String) : ArielIntent
     data object ClearDirectFiles : ArielIntent
     data class SetDirectStep(val step: Int) : ArielIntent
@@ -650,6 +662,7 @@ sealed interface ArielIntent {
     data object RetryDirectTransfer : ArielIntent
     data object CancelDirectTransfer : ArielIntent
     data object BackToDirectTargetSelect : ArielIntent
+    data object LeaveDirectTransfer : ArielIntent
     data object FinishDirectTransfer : ArielIntent
 
     data class OpenIncomingDirectTransfer(val transferId: String) : ArielIntent

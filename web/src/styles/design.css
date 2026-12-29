@@ -3174,6 +3174,18 @@
   text-overflow: ellipsis;
 }
 
+.desk-folder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--pc-scale));
+  flex-shrink: 0;
+}
+
+.desk-folder-actions .ariel-btn.small {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .desk-new-badge {
   padding: calc(4px * var(--pc-scale)) calc(10px * var(--pc-scale));
   border-radius: 999px;
@@ -3551,6 +3563,102 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
+}
+
+.inner-card.menu-open {
+  position: relative;
+  z-index: 40;
+}
+
+.bundle-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.icon-btn-frameless.more-btn {
+  width: 30px;
+  height: 30px;
+  color: #948590;
+}
+
+.icon-btn-frameless.more-btn:hover,
+.icon-btn-frameless.more-btn.open {
+  color: var(--gold-deep);
+  background: rgba(206, 162, 78, 0.12);
+}
+
+.screen-pc .icon-btn-frameless.bookmark-btn,
+.screen-pc .icon-btn-frameless.more-btn {
+  width: calc(30px * var(--pc-scale));
+  height: calc(30px * var(--pc-scale));
+}
+
+.bundle-more-menu {
+  --bm: 1;
+  position: absolute;
+  top: calc(100% + calc(4px * var(--bm)));
+  right: 0;
+  z-index: 50;
+  min-width: calc(144px * var(--bm));
+  padding: calc(6px * var(--bm));
+  border-radius: calc(14px * var(--bm));
+  background: rgba(255, 254, 250, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(206, 162, 78, 0.44);
+  box-shadow: 0 14px 32px rgba(150, 108, 36, 0.18);
+  display: flex;
+  flex-direction: column;
+}
+
+.bundle-more-menu.up {
+  top: auto;
+  bottom: calc(100% + calc(4px * var(--bm)));
+}
+
+.screen-pc .bundle-more-menu {
+  --bm: var(--pc-scale);
+  min-width: calc(152px * var(--bm));
+}
+
+.screen-mobile .bundle-more-menu {
+  --bm: var(--ms, 1);
+}
+
+.bundle-more-item {
+  width: 100%;
+  height: calc(38px * var(--bm));
+  padding: 0 calc(11px * var(--bm));
+  border: none;
+  border-radius: calc(10px * var(--bm));
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: calc(13.5px * var(--bm));
+  font-weight: 600;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--bm));
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bundle-more-item:hover {
+  background: rgba(206, 162, 78, 0.12);
+}
+
+.bundle-more-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bundle-more-item svg {
+  width: calc(15px * var(--bm));
+  height: calc(15px * var(--bm));
+  color: var(--gold-deep);
   flex-shrink: 0;
 }
 

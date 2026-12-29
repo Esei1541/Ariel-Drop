@@ -218,7 +218,7 @@ pub async fn run_quick_send(app: &AppHandle) {
 
     let count = files.len();
     let job = format!("quick-send-{}", uuid::Uuid::new_v4());
-    let sent = engine.send_direct(&job, &target_id, files).await;
+    let sent = engine.send_direct(&job, &target_id, None, files).await;
 
     for path in ephemeral_paths {
         let _ = std::fs::remove_file(path);

@@ -309,10 +309,16 @@ async fn send_direct(
     picked: State<'_, PickedFiles>,
     job: String,
     target: String,
+    source_bundle_id: Option<String>,
+    source_file_ids: Option<Vec<String>>,
     files: Vec<String>,
 ) -> Result<Value> {
     let files = picked.take(&files)?;
-    engine.send_direct(&job, &target, files).await
+    let source = match (source_bundle_id.as_deref(), source_file_ids.as_deref()) {
+        (Some(bundle_id), Some(file_ids)) if !file_ids.is_empty() => Some((bundle_id, file_ids)),
+        _ => None,
+    };
+    engine.send_direct(&job, &target, source, files).await
 }
 
 #[tauri::command]
@@ -410,6 +416,20 @@ async fn pick_save_folder(app: AppHandle, engine: App<'_>) -> Result<bool> {
 }
 
 #[tauri::command]
+fn open_save_folder(app: AppHandle, engine: App<'_>) -> Result<()> {
+    let folder = engine.save_folder_path();
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    #[cfg(feature = "smoke")]
+    {
+        let _ = &app;
+        crate::smoke::record_opened_folder(folder);
+        return Ok(());
+    }
+    #[cfg(not(feature = "smoke"))]
+    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(failed)
+}
+
+#[tauri::command]
 async fn accept_transfer(engine: App<'_>, id: String) -> Result<u32> {
     engine.accept(&id).await
 }
@@ -484,6 +504,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         set_quick_send,
         take_external_intake,
         pick_save_folder,
+        open_save_folder,
         accept_transfer,
         reject_transfer,
         check_update,
@@ -509,5 +530,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_quick_send,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_notifications,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_opened_folders,
     ]
 }

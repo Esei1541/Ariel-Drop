@@ -66,6 +66,7 @@ const DEFAULT_ERROR_MESSAGES: Record<string, string> = {
   TOO_MANY_TAGS: '태그는 최대 20개까지 추가할 수 있습니다.',
   INVALID_TAGS: '태그 형식이 올바르지 않습니다.',
   INVALID_KEEP_FILES: '유지할 파일 목록이 올바르지 않습니다.',
+  INVALID_SOURCE_FILES: '전송할 묶음 파일 정보가 올바르지 않습니다.',
   BUNDLE_NOT_FOUND: '묶음을 찾을 수 없습니다.',
   FILE_NOT_FOUND: '파일을 찾을 수 없습니다.',
   DEVICE_NOT_FOUND: '기기를 찾을 수 없습니다.',
@@ -411,6 +412,8 @@ export function fetchDirectTransferInbox(): Promise<DirectTransferInboxResponse>
 
 export function sendDirectTransferWithProgress(input: {
   targetDeviceId: string;
+  sourceBundleId?: string;
+  sourceFileIds?: string[];
   files: (File | DesktopFile)[];
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
@@ -426,7 +429,8 @@ export function sendDirectTransferWithProgress(input: {
       );
       return;
     }
-    if (input.files.length === 0) {
+    const hasSourceFiles = Boolean(input.sourceBundleId && input.sourceFileIds && input.sourceFileIds.length > 0);
+    if (!hasSourceFiles && input.files.length === 0) {
       reject(
         new ApiClientError(
           400,
@@ -441,7 +445,12 @@ export function sendDirectTransferWithProgress(input: {
       resolve(
         fromDesktop(
           desktop.sendDirect<CreateDirectTransferResponse>(
-            { target: input.targetDeviceId, files: input.files },
+            {
+              target: input.targetDeviceId,
+              sourceBundleId: hasSourceFiles ? input.sourceBundleId : undefined,
+              sourceFileIds: hasSourceFiles ? input.sourceFileIds : undefined,
+              files: input.files,
+            },
             { onProgress: desktopProgress(input.onProgress), signal: input.signal },
           ),
           '네트워크 연결이 불안정하거나 서버 응답이 지연됐어요.',
@@ -452,6 +461,10 @@ export function sendDirectTransferWithProgress(input: {
 
     const formData = new FormData();
     formData.append('targetDeviceId', input.targetDeviceId);
+    if (hasSourceFiles && input.sourceBundleId && input.sourceFileIds) {
+      formData.append('sourceBundleId', input.sourceBundleId);
+      formData.append('sourceFileIds', JSON.stringify(input.sourceFileIds));
+    }
     for (const file of input.files as File[]) {
       formData.append('files', file, file.name);
     }

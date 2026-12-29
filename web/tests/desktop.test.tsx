@@ -1391,4 +1391,71 @@ describe('desktop app transfer list', () => {
     expect(quickSendCalls).toHaveLength(1);
     expect(quickSendCalls[0]?.[1]).toMatchObject({ shortcut: 'CommandOrControl+Shift+K' });
   });
+
+  it('shows SYSTEM kicker, opens the direct receive save folder, and uses arrowLeftRight icon on transfer list', async () => {
+    await open(makeState());
+    const transfersBtn = screen.getByTestId('pc-nav-transfers');
+    expect(transfersBtn.querySelector('svg path[d="M8 3 4 7l4 4"]')).not.toBeNull();
+
+    await click(screen.getByTestId('pc-nav-settings'));
+    expect(screen.getByTestId('desk-system-card').querySelector('.section-kicker')).toHaveTextContent(
+      'SYSTEM',
+    );
+    await click(screen.getByTestId('desk-open-save-folder-btn'));
+    expect(called('open_save_folder')).toEqual([{}]);
+
+    app.commands.open_save_folder = () =>
+      Promise.reject({ status: 0, code: 'SYSTEM_ERROR', message: '폴더를 열지 못했습니다' });
+    await click(screen.getByTestId('desk-open-save-folder-btn'));
+    expect(screen.getByRole('alert')).toHaveTextContent('폴더를 열지 못했습니다');
+  });
+
+  it('preserves bundle direct draft on --direct intake and protects failed transfer drafts from --upload intake', async () => {
+    app.commands.request = ({ path }) => {
+      if (path === '/api/v1/storages') return storageList(STORAGE);
+      if (String(path).startsWith('/api/v1/bundles')) return { items: [BUNDLE], total: 1, limit: 50, offset: 0 };
+      if (String(path).startsWith('/api/v1/tags')) return { tags: [] };
+      if (path === '/api/v1/direct-transfers/targets') {
+        return {
+          items: [
+            {
+              id: 'dev-phone',
+              name: 'Galaxy S25',
+              model: 'SM-S938N',
+              directReceiveEnabled: true,
+              hasFcmToken: true,
+            },
+          ],
+        };
+      }
+      return { items: [] };
+    };
+    app.commands.send_direct = () =>
+      Promise.reject({ status: 413, code: 'DIRECT_TRANSFER_STORAGE_EXCEEDED', message: '직접 전송 용량 부족' });
+
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await waitFor(() => expect(screen.getByTestId('bundle-more-btn-b1')).toBeInTheDocument());
+    await click(screen.getByTestId('bundle-more-btn-b1'));
+    await click(screen.getByTestId('bundle-direct-btn-b1'));
+    expect(screen.getByTestId('direct-slide-track')).toHaveClass('step-2');
+
+    // External --direct intake while on bundle direct transfer keeps bundle file and appends external file
+    const added = { id: 'ext-1', name: 'added.txt', mimeType: 'text/plain', size: 50 };
+    await emit('external-files', { mode: 'direct', files: [added] });
+    await click(screen.getByTestId('direct-prev-step-btn'));
+    expect(screen.getByTestId('direct-bundle-file-block-f1')).toBeInTheDocument();
+    expect(screen.getByText('added.txt')).toBeInTheDocument();
+
+    // Fail the send and verify failed draft still blocks external --upload intake
+    await click(screen.getByTestId('direct-next-step-btn'));
+    await waitFor(() => expect(screen.getByTestId('direct-send-btn')).toBeEnabled());
+    await click(screen.getByTestId('direct-send-btn'));
+    await waitFor(() => expect(screen.getByTestId('direct-failed-view')).toBeInTheDocument());
+
+    const uploadCandidate = { id: 'ext-up-1', name: 'blocked.txt', mimeType: 'text/plain', size: 10 };
+    await emit('external-files', { mode: 'upload', files: [uploadCandidate] });
+    expect(screen.getByTestId('direct-failed-view')).toBeInTheDocument();
+    expect(called('forget_files')).toEqual([{ ids: ['ext-up-1'] }]);
+  });
 });

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -17,13 +18,15 @@ import { useDesktopDrop } from '../desktop/useDesktop';
 import { useDraftFiles } from '../hooks/useDraftFiles';
 import { useHasFinePointer, useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { usePastedFiles } from '../hooks/usePastedFiles';
-import type { DirectTransferTargetDto } from '../types/api';
+import { isPreviewableFile } from '../document/documentTypes';
+import type { DirectTransferTargetDto, FileDto } from '../types/api';
 import { formatBytes, withRo } from '../utils/format';
-import { DraftFileList, DraftFileRail } from './DraftFileList';
 import { EmptyFileBox } from './EmptyFileBox';
+import { FileCard } from './FileCard';
 import { FilePicker, type FilePickerHandle } from './FilePicker';
+import { FileRail } from './FileRail';
 import { deviceIconName, Icon } from './Icon';
-import { LightboxModal } from './LightboxModal';
+import { LightboxModal, type LightboxFile } from './LightboxModal';
 import type { DirectTransferPanelProps } from './panelTypes';
 
 const SWIPE_AXIS_LOCK_PX = 8;
@@ -147,13 +150,19 @@ export function DirectTransferPanel({
   online = true,
   notice,
   onDraftChange,
+  initialBundle = null,
+  backLabel = '홈으로',
   incomingFiles,
   onConsumeIncomingFiles,
 }: DirectTransferPanelProps) {
   const isMobile = useIsMobileViewport();
   const hasFinePointer = useHasFinePointer();
-  const draft = useDraftFiles(onDraftChange);
-  const [step, setStep] = useState<1 | 2>(1);
+  const draft = useDraftFiles();
+  const [bundleFiles, setBundleFiles] = useState<FileDto[]>(() =>
+    initialBundle ? [...initialBundle.files].sort((a, b) => a.sortOrder - b.sortOrder) : [],
+  );
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [step, setStep] = useState<1 | 2>(() => (initialBundle ? 2 : 1));
   const [status, setStatus] = useState<DirectScreenStatus>('compose');
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
   const [targetsLoading, setTargetsLoading] = useState(true);
@@ -213,13 +222,15 @@ export function DirectTransferPanel({
     }
   }, []);
 
-  useEffect(() => {
-    void loadTargets();
-  }, [loadTargets]);
-
-  // The device step shows the list at hand and refreshes it in the background on every entry.
+  // Load once on mount and refresh whenever entering the device step.
   const choosingDevice = status === 'compose' && step === 2;
+  const targetLoadInitializedRef = useRef(false);
   useEffect(() => {
+    if (!targetLoadInitializedRef.current) {
+      targetLoadInitializedRef.current = true;
+      void loadTargets();
+      return;
+    }
     if (choosingDevice) void loadTargets();
   }, [choosingDevice, loadTargets]);
 
@@ -233,7 +244,60 @@ export function DirectTransferPanel({
   }, [online, targets.length, targetsError, status, loadTargets]);
 
   const selectedDevice = targets.find((device) => device.id === selectedDeviceId) ?? null;
-  const fileSummary = `보낼 파일 ${draft.items.length}개 (${formatBytes(draft.totalBytes)})`;
+  const totalFileCount = bundleFiles.length + draft.items.length;
+  const totalBytes =
+    bundleFiles.reduce((sum, file) => sum + file.size, 0) + draft.totalBytes;
+  const fileSummary = `보낼 파일 ${totalFileCount}개 (${formatBytes(totalBytes)})`;
+
+  const hasActiveDraft = status !== 'success' && totalFileCount > 0;
+  useEffect(() => {
+    if (!hasActiveDraft) return undefined;
+    onDraftChange?.(true);
+    return () => onDraftChange?.(false);
+  }, [hasActiveDraft, onDraftChange]);
+
+  const lightboxFiles = useMemo<LightboxFile[]>(() => {
+    const fromBundle: LightboxFile[] = bundleFiles
+      .filter((file) => isPreviewableFile(file))
+      .map((file) => ({
+        ...file,
+        id: `bundle:${file.id}`,
+      }));
+    const fromLocal: LightboxFile[] = draft.lightboxFiles.map((file) => ({
+      ...file,
+      id: `local:${file.id}`,
+    }));
+    return [...fromBundle, ...fromLocal];
+  }, [bundleFiles, draft.lightboxFiles]);
+
+  const previewIndex =
+    previewKey === null ? -1 : lightboxFiles.findIndex((item) => item.id === previewKey);
+
+  const removeBundleFile = (fileId: string) => {
+    const removedKey = `bundle:${fileId}`;
+    if (previewKey === removedKey) {
+      const idx = lightboxFiles.findIndex((item) => item.id === removedKey);
+      const remaining = lightboxFiles.filter((item) => item.id !== removedKey);
+      setPreviewKey(remaining[Math.min(Math.max(idx, 0), remaining.length - 1)]?.id ?? null);
+    }
+    setBundleFiles((prev) => prev.filter((file) => file.id !== fileId));
+  };
+
+  const removeLocalFile = (id: number) => {
+    const removedKey = `local:${id}`;
+    if (previewKey === removedKey) {
+      const idx = lightboxFiles.findIndex((item) => item.id === removedKey);
+      const remaining = lightboxFiles.filter((item) => item.id !== removedKey);
+      setPreviewKey(remaining[Math.min(Math.max(idx, 0), remaining.length - 1)]?.id ?? null);
+    }
+    draft.remove(id);
+  };
+
+  const clearAllFiles = () => {
+    setBundleFiles([]);
+    draft.clear();
+    setPreviewKey(null);
+  };
 
   const addFiles = (files: (File | DesktopFile)[]) => {
     if (files.length === 0) return;
@@ -248,7 +312,10 @@ export function DirectTransferPanel({
   usePastedFiles(
     !sending && status === 'compose',
     addFiles,
-    () => draft.items.map((item) => item.file.name),
+    () => [
+      ...bundleFiles.map((file) => file.originalName),
+      ...draft.items.map((item) => item.file.name),
+    ],
   );
 
   const consumedIncomingRef = useRef<number | null>(null);
@@ -257,32 +324,32 @@ export function DirectTransferPanel({
     if (consumedIncomingRef.current === incomingFiles.id) return;
     consumedIncomingRef.current = incomingFiles.id;
     if (status !== 'compose') {
+      setBundleFiles([]);
       draft.clear();
+      setPreviewKey(null);
       setStatus('compose');
       setFailureMessage(null);
-      // Success cleared App's draft flag while items stayed listed; restore it for the new draft.
-      onDraftChange?.(true);
     }
     draft.add(incomingFiles.files);
     setStep(2);
     onConsumeIncomingFiles?.(incomingFiles.id);
-  }, [incomingFiles, sending, status, onConsumeIncomingFiles, onDraftChange]);
+  }, [incomingFiles, sending, status, onConsumeIncomingFiles]);
 
   const startSend = async () => {
-    if (controllerRef.current || draft.items.length === 0 || !selectedDevice) return;
+    if (controllerRef.current || totalFileCount === 0 || !selectedDevice) return;
     const controller = new AbortController();
     controllerRef.current = controller;
     setSending(true);
     try {
       await sendDirectTransferWithProgress({
         targetDeviceId: selectedDevice.id,
+        sourceBundleId: bundleFiles.length > 0 ? initialBundle?.id : undefined,
+        sourceFileIds: bundleFiles.length > 0 ? bundleFiles.map((file) => file.id) : undefined,
         files: draft.items.map((item) => item.file),
         signal: controller.signal,
       });
       if (!mountedRef.current) return;
       setStatus('success');
-      // The files stay listed, but leaving the screen does not lose them anymore.
-      onDraftChange?.(false);
       onTriggerDialogue('uploadSuccess');
     } catch (err) {
       if (!mountedRef.current) return;
@@ -385,11 +452,75 @@ export function DirectTransferPanel({
 
   const openPicker = () => pickerRef.current?.open();
 
+  const renderDirectRail = (editable: boolean) => (
+    <FileRail testId="direct-file-rail" itemCount={totalFileCount}>
+      {bundleFiles.map((file) => {
+        const canPreview = isPreviewableFile(file);
+        return (
+          <FileCard
+            key={`bundle:${file.id}`}
+            id={file.id}
+            testIdPrefix="direct-bundle-"
+            name={file.originalName}
+            size={file.size}
+            mimeType={file.mimeType}
+            thumbnailUrl={file.thumbnailUrl}
+            durationSec={file.durationSec}
+            onPreview={canPreview ? () => setPreviewKey(`bundle:${file.id}`) : undefined}
+            action={
+              editable && (
+                <button
+                  type="button"
+                  className="remove-circle"
+                  data-rail-no-drag="true"
+                  data-testid={`direct-remove-bundle-btn-${file.id}`}
+                  aria-label={`${file.originalName} 제거`}
+                  title="목록에서 제거"
+                  onClick={() => removeBundleFile(file.id)}
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              )
+            }
+          />
+        );
+      })}
+      {draft.items.map(({ id, file, previewUrl, isImage, isVideo, documentKind, durationSec }) => (
+        <FileCard
+          key={`local:${id}`}
+          id={id}
+          testIdPrefix="direct-"
+          name={file.name}
+          size={file.size}
+          mimeType={file.type || 'application/octet-stream'}
+          thumbnailUrl={previewUrl}
+          durationSec={durationSec}
+          onPreview={isImage || isVideo || documentKind ? () => setPreviewKey(`local:${id}`) : undefined}
+          action={
+            editable && (
+              <button
+                type="button"
+                className="remove-circle"
+                data-rail-no-drag="true"
+                data-testid={`direct-remove-btn-${id}`}
+                aria-label={`${file.name} 제거`}
+                title="목록에서 제거"
+                onClick={() => removeLocalFile(id)}
+              >
+                <Icon name="x" size={13} />
+              </button>
+            )
+          }
+        />
+      ))}
+    </FileRail>
+  );
+
   const fileStep = (
     <div className="slide-page">
       <div className="slide-page-center">
         <h2 className="direct-result-title">어떤 파일을 보낼까요?</h2>
-        {draft.items.length === 0 ? (
+        {totalFileCount === 0 ? (
           <EmptyFileBox
             testId="direct-empty-dropzone"
             text={
@@ -400,12 +531,23 @@ export function DirectTransferPanel({
             onPick={openPicker}
           />
         ) : (
-          <DraftFileList
-            testIdPrefix="direct-"
-            draft={draft}
-            onRemove={draft.remove}
-            onClear={draft.clear}
-          />
+          <div data-testid="direct-file-list">
+            <div className="meta-row">
+              <div className="meta-left">
+                <span>{totalFileCount}개</span>
+                <span>{formatBytes(totalBytes)}</span>
+              </div>
+              <button
+                type="button"
+                className="clear-link"
+                data-testid="direct-clear-btn"
+                onClick={clearAllFiles}
+              >
+                전체 비우기
+              </button>
+            </div>
+            {renderDirectRail(true)}
+          </div>
         )}
         <button
           type="button"
@@ -492,7 +634,7 @@ export function DirectTransferPanel({
           type="button"
           className="ariel-btn royal direct-send"
           data-testid="direct-send-btn"
-          disabled={draft.items.length === 0 || (!selectedDevice && !targetsLoading)}
+          disabled={totalFileCount === 0 || (!selectedDevice && !targetsLoading)}
           onClick={() => void startSend()}
         >
           <Icon name="send" size={15} />
@@ -511,12 +653,12 @@ export function DirectTransferPanel({
         <div>
           <div className="meta-row">
             <div className="meta-left">
-              <span>{draft.items.length}개</span>
-              <span>{formatBytes(draft.totalBytes)}</span>
+              <span>{totalFileCount}개</span>
+              <span>{formatBytes(totalBytes)}</span>
             </div>
             <span className="direct-sent-label">전송 완료</span>
           </div>
-          <DraftFileRail testIdPrefix="direct-" draft={draft} />
+          {renderDirectRail(false)}
         </div>
       </div>
       <div className="direct-step-footer center">
@@ -681,7 +823,7 @@ export function DirectTransferPanel({
                     className="direct-back-btn"
                     data-testid="direct-back-home-btn"
                     disabled={sending}
-                    aria-label="홈으로"
+                    aria-label={backLabel}
                     onClick={onBackHome}
                   >
                     <Icon name="arrowLeft" size={20} />
@@ -745,7 +887,7 @@ export function DirectTransferPanel({
                       className="icon-btn-frameless"
                       data-testid="direct-pc-back-home-btn"
                       disabled={sending}
-                      aria-label="홈으로"
+                      aria-label={backLabel}
                       onClick={onBackHome}
                     >
                       <Icon name="arrowLeft" size={20} />
@@ -761,13 +903,19 @@ export function DirectTransferPanel({
         </section>
       )}
 
-      {draft.previewIndex >= 0 && (
+      {previewIndex >= 0 && (
         <LightboxModal
-          files={draft.lightboxFiles}
-          initialIndex={draft.previewIndex}
-          onClose={draft.closePreview}
+          files={lightboxFiles}
+          initialIndex={previewIndex}
+          onClose={() => setPreviewKey(null)}
           readOnly={sending || status !== 'compose'}
-          onRemoveFile={(file) => draft.remove(Number(file.id))}
+          onRemoveFile={(file) => {
+            if (file.id.startsWith('bundle:')) {
+              removeBundleFile(file.id.slice('bundle:'.length));
+            } else if (file.id.startsWith('local:')) {
+              removeLocalFile(Number(file.id.slice('local:'.length)));
+            }
+          }}
         />
       )}
     </>

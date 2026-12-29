@@ -133,6 +133,17 @@ pub fn smoke_notifications() -> Vec<Value> {
     std::mem::take(&mut *NOTIFICATIONS.lock().unwrap())
 }
 
+static OPENED_FOLDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn record_opened_folder(path: PathBuf) {
+    OPENED_FOLDERS.lock().unwrap().push(path.to_string_lossy().into_owned());
+}
+
+#[tauri::command]
+pub fn smoke_opened_folders() -> Vec<String> {
+    std::mem::take(&mut *OPENED_FOLDERS.lock().unwrap())
+}
+
 /// Simulates OS context menu / Quick Action file intake.
 #[tauri::command]
 pub fn smoke_intake(app: AppHandle, mode: String, paths: Vec<PathBuf>) -> bool {

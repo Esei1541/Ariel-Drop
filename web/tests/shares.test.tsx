@@ -131,6 +131,7 @@ describe('making a link', () => {
       body: { share: makeShare({ maxDownloads: 10, usedDownloads: 0, hasPassword: true }) },
     });
     await openAt('/download');
+    await pick('bundle-more-btn-b1');
     await pick('bundle-share-btn-b1');
     const dialog = screen.getByTestId('share-dialog');
     expect(dialog).toHaveTextContent('여행');
@@ -175,6 +176,7 @@ describe('making a link', () => {
   it('sends no limit and no password by default, and keeps the form after a failure', async () => {
     replies['POST /api/v1/bundles/b1/shares'] = () => failure(404, 'BUNDLE_NOT_FOUND');
     await openAt('/download');
+    await pick('bundle-more-btn-b1');
     await pick('bundle-share-btn-b1');
     await pick('share-count-unlimited');
     await pick('share-submit-btn');
@@ -189,6 +191,7 @@ describe('making a link', () => {
   it('leads to the settings while there is no address', async () => {
     address = makeShareAddress({ defaultUrl: null, url: null });
     await openAt('/download');
+    await pick('bundle-more-btn-b1');
     await pick('bundle-share-btn-b1');
     expect(screen.getByTestId('alert-dialog')).toHaveTextContent(
       '외부 공유 주소를 먼저 정해 주세요',
@@ -201,6 +204,7 @@ describe('making a link', () => {
   it('asks for the address when it got lost meanwhile', async () => {
     replies['POST /api/v1/bundles/b1/shares'] = () => failure(409, 'SHARE_ADDRESS_MISSING');
     await openAt('/download');
+    await pick('bundle-more-btn-b1');
     await pick('bundle-share-btn-b1');
     await pick('share-submit-btn');
     expect(screen.queryByTestId('share-dialog')).toBeNull();

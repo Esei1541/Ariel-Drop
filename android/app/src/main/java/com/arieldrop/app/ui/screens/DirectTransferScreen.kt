@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.arieldrop.app.R
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DirectTransferTargetDto
+import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.UploadFileDraft
 import com.arieldrop.app.core.model.formatWithKoreanRo
 import com.arieldrop.app.ui.components.ArielCharacterAssets
@@ -81,14 +82,18 @@ import com.arieldrop.app.ui.components.DirectPushMood
 import com.arieldrop.app.ui.components.FileMetaRow
 import com.arieldrop.app.ui.components.FilePickerSheet
 import com.arieldrop.app.ui.components.FileRail
+import com.arieldrop.app.ui.components.ImageLightboxDialog
 import com.arieldrop.app.ui.components.RailAction
+import com.arieldrop.app.ui.components.RailFile
 import com.arieldrop.app.ui.components.ThoughtDots
 import com.arieldrop.app.ui.components.TopCloud
 import com.arieldrop.app.ui.components.UploadDraftLightboxDialog
 import com.arieldrop.app.ui.components.deviceIcon
 import com.arieldrop.app.ui.components.formatBytes
+import com.arieldrop.app.ui.components.isDocumentFile
 import com.arieldrop.app.ui.components.isPreviewable
 import com.arieldrop.app.ui.components.isVideoFile
+import com.arieldrop.app.ui.components.loadCachedThumbnail
 import com.arieldrop.app.ui.components.loadLocalDraftMedia
 import com.arieldrop.app.ui.components.loadLocalDraftThumbnail
 import com.arieldrop.app.ui.components.toRailFiles
@@ -124,16 +129,41 @@ private val DesignCharacterHeight = 432.dp
 /** Below this size only a sliver of Ariel shows, so the caption and the dots keep to the left edge. */
 private val MinAnchorCharacterHeight = 120.dp
 
+private const val BUNDLE_KEY_PREFIX = "bundle:"
+
+private fun FileDto.toDirectRailFile(prefix: String) = RailFile(
+    key = "$BUNDLE_KEY_PREFIX$id",
+    name = originalName,
+    sizeBytes = size,
+    mimeType = mimeType,
+    isImage = isImageFile(),
+    isVideo = isVideoFile(),
+    isDocument = isDocumentFile(),
+    durationSec = durationSec,
+    blockTag = "${prefix}_bundle_file_block_$id",
+    previewTag = "${prefix}_bundle_file_preview_$id",
+    actionTag = "${prefix}_bundle_file_remove_$id",
+    extensionTag = "${prefix}_bundle_file_ext_$id",
+)
+
+private fun combinedTotalBytesOrNull(bundleFiles: List<FileDto>, localFiles: List<UploadFileDraft>): Long? {
+    val localBytes = if (localFiles.isEmpty()) 0L else localFiles.totalBytesOrNull() ?: return null
+    return bundleFiles.sumOf { it.size } + localBytes
+}
+
 @Composable
 fun DirectTransferScreen(
     state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
+    loadThumbnail: suspend (String) -> ByteArray? = { null },
+    loadPreview: suspend (FileDto) -> ByteArray? = { null },
 ) {
     val context = LocalContext.current.applicationContext
     val dt = state.directTransfer
     var showPickerSheet by rememberSaveable { mutableStateOf(false) }
     var previewUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewBundleFileId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(context) {
         ArielCharacterAssets.preload(
@@ -141,7 +171,9 @@ fun DirectTransferScreen(
             DirectPushMood.entries.map(ArielCharacterAssets::directPushMobilePath),
         )
     }
+    val activeBundleFiles = if (dt.phase == DirectTransferPhase.SUCCESS) dt.sentBundleFiles else dt.bundleFiles
     val activeFiles = if (dt.phase == DirectTransferPhase.SUCCESS) dt.sentFiles else dt.files
+    val previewableBundleFiles = remember(activeBundleFiles) { activeBundleFiles.filter { it.isPreviewable() } }
     val previewableFiles = remember(activeFiles) { activeFiles.filter { it.isPreviewable() } }
 
     LaunchedEffect(dt.isSending) {
@@ -152,14 +184,20 @@ fun DirectTransferScreen(
             previewUri = null
         }
     }
+    LaunchedEffect(previewableBundleFiles, previewBundleFileId) {
+        if (previewBundleFileId != null && previewableBundleFiles.none { it.id == previewBundleFileId }) {
+            previewBundleFileId = null
+        }
+    }
     BackHandler {
         when {
             // Only the cancel button leaves a running transfer.
             dt.isSending -> Unit
-            dt.phase == DirectTransferPhase.COMPOSE && dt.step == 2 -> onIntent(ArielIntent.SetDirectStep(1))
+            dt.phase == DirectTransferPhase.COMPOSE && dt.step == 2 && !dt.returnToDownload ->
+                onIntent(ArielIntent.SetDirectStep(1))
             dt.phase == DirectTransferPhase.FAILED -> onIntent(ArielIntent.BackToDirectTargetSelect)
             dt.phase == DirectTransferPhase.SUCCESS -> onIntent(ArielIntent.FinishDirectTransfer)
-            else -> onIntent(ArielIntent.GoHome)
+            else -> onIntent(ArielIntent.LeaveDirectTransfer)
         }
     }
 
@@ -238,12 +276,16 @@ fun DirectTransferScreen(
                         dt = dt,
                         onIntent = onIntent,
                         onOpenPicker = { showPickerSheet = true },
-                        onPreview = { previewUri = it },
+                        onPreviewLocal = { previewUri = it },
+                        onPreviewBundle = { previewBundleFileId = it },
+                        loadThumbnail = loadThumbnail,
                         modifier = page,
                     )
                     DirectTransferPhase.SUCCESS -> SuccessPage(
                         dt = dt,
-                        onPreview = { previewUri = it },
+                        onPreviewLocal = { previewUri = it },
+                        onPreviewBundle = { previewBundleFileId = it },
+                        loadThumbnail = loadThumbnail,
                         onConfirm = { onIntent(ArielIntent.FinishDirectTransfer) },
                         modifier = page,
                     )
@@ -317,6 +359,19 @@ fun DirectTransferScreen(
         )
     }
 
+    val bundlePreviewIndex = previewableBundleFiles.indexOfFirst { it.id == previewBundleFileId }
+    if (bundlePreviewIndex >= 0) {
+        ImageLightboxDialog(
+            files = previewableBundleFiles,
+            initialIndex = bundlePreviewIndex,
+            downloadEnabled = false,
+            loadPreview = loadPreview,
+            loadThumbnail = loadThumbnail,
+            onDownload = null,
+            onDismiss = { previewBundleFileId = null },
+        )
+    }
+
     val initialIndex = previewableFiles.indexOfFirst { it.uriString == previewUri }
     if (initialIndex >= 0) {
         UploadDraftLightboxDialog(
@@ -355,13 +410,13 @@ private fun DirectHeader(dt: DirectTransferUiState, onIntent: (ArielIntent) -> U
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ArielFramelessIconButton(
-                    contentDescription = "홈으로",
+                    contentDescription = if (dt.returnToDownload) "다운로드로" else "홈으로",
                     onClick = {
                         onIntent(
                             if (dt.phase == DirectTransferPhase.SUCCESS) {
                                 ArielIntent.FinishDirectTransfer
                             } else {
-                                ArielIntent.GoHome
+                                ArielIntent.LeaveDirectTransfer
                             },
                         )
                     },
@@ -453,7 +508,9 @@ private fun ComposePager(
     dt: DirectTransferUiState,
     onIntent: (ArielIntent) -> Unit,
     onOpenPicker: () -> Unit,
-    onPreview: (String) -> Unit,
+    onPreviewLocal: (String) -> Unit,
+    onPreviewBundle: (String) -> Unit,
+    loadThumbnail: suspend (String) -> ByteArray?,
     modifier: Modifier,
 ) {
     val pagerState = rememberPagerState(initialPage = (dt.step - 1).coerceIn(0, 1)) { 2 }
@@ -470,7 +527,7 @@ private fun ComposePager(
         modifier = modifier.testTag("direct_pager"),
     ) { page ->
         if (page == 0) {
-            FilesPage(dt, onIntent, onOpenPicker, onPreview)
+            FilesPage(dt, onIntent, onOpenPicker, onPreviewLocal, onPreviewBundle, loadThumbnail)
         } else {
             TargetsPage(dt, onIntent)
         }
@@ -580,9 +637,10 @@ private fun ArrowLink(
     }
 }
 
-private fun sendSummary(files: List<UploadFileDraft>): String {
-    val total = files.totalBytesOrNull()
-    return if (total == null) "보낼 파일 ${files.size}개" else "보낼 파일 ${files.size}개 (${formatBytes(total)})"
+private fun sendSummary(bundleFiles: List<FileDto>, files: List<UploadFileDraft>): String {
+    val count = bundleFiles.size + files.size
+    val total = combinedTotalBytesOrNull(bundleFiles, files)
+    return if (total == null) "보낼 파일 ${count}개" else "보낼 파일 ${count}개 (${formatBytes(total)})"
 }
 
 @Composable
@@ -590,9 +648,14 @@ private fun FilesPage(
     dt: DirectTransferUiState,
     onIntent: (ArielIntent) -> Unit,
     onOpenPicker: () -> Unit,
-    onPreview: (String) -> Unit,
+    onPreviewLocal: (String) -> Unit,
+    onPreviewBundle: (String) -> Unit,
+    loadThumbnail: suspend (String) -> ByteArray?,
 ) {
     val context = LocalContext.current.applicationContext
+    val combinedRailFiles = remember(dt.bundleFiles, dt.files) {
+        dt.bundleFiles.map { it.toDirectRailFile("direct") } + dt.files.toRailFiles("direct")
+    }
     DirectPage(
         tag = "direct_step1_page",
         title = "어떤 파일을 보낼까요?",
@@ -607,7 +670,7 @@ private fun FilesPage(
             )
         },
     ) {
-        if (dt.files.isEmpty()) {
+        if (!dt.hasFiles) {
             DashedBox(
                 icon = ArielIcon.FILE_IMAGE,
                 text = "선택한 파일이 여기에 표시됩니다",
@@ -617,8 +680,8 @@ private fun FilesPage(
         } else {
             Column {
                 FileMetaRow(
-                    count = dt.files.size,
-                    totalBytes = dt.files.totalBytesOrNull(),
+                    count = dt.totalFileCount,
+                    totalBytes = combinedTotalBytesOrNull(dt.bundleFiles, dt.files),
                     countTag = "direct_file_count",
                 ) {
                     ClearFilesLink(
@@ -628,11 +691,30 @@ private fun FilesPage(
                     )
                 }
                 FileRail(
-                    files = dt.files.toRailFiles("direct"),
-                    loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
-                    onPreview = { onPreview(it.key) },
+                    files = combinedRailFiles,
+                    loadThumbnail = { card ->
+                        if (card.key.startsWith(BUNDLE_KEY_PREFIX)) {
+                            val fileId = card.key.removePrefix(BUNDLE_KEY_PREFIX)
+                            dt.bundleFiles.find { it.id == fileId }?.let { loadCachedThumbnail(it, loadThumbnail) }
+                        } else {
+                            loadLocalDraftThumbnail(context, card.key, isVideo = card.isVideo)
+                        }
+                    },
+                    onPreview = { card ->
+                        if (card.key.startsWith(BUNDLE_KEY_PREFIX)) {
+                            onPreviewBundle(card.key.removePrefix(BUNDLE_KEY_PREFIX))
+                        } else {
+                            onPreviewLocal(card.key)
+                        }
+                    },
                     action = RailAction.REMOVE,
-                    onAction = { onIntent(ArielIntent.RemoveDirectFile(it.key)) },
+                    onAction = { card ->
+                        if (card.key.startsWith(BUNDLE_KEY_PREFIX)) {
+                            onIntent(ArielIntent.RemoveDirectBundleFile(card.key.removePrefix(BUNDLE_KEY_PREFIX)))
+                        } else {
+                            onIntent(ArielIntent.RemoveDirectFile(card.key))
+                        }
+                    },
                     modifier = Modifier.testTag("direct_file_rail"),
                 )
             }
@@ -667,7 +749,7 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
                     if (dt.targets.isNotEmpty()) onIntent(ArielIntent.SubmitDirectTransfer)
                 },
                 style = ArielButtonStyle.ROYAL,
-                enabled = dt.files.isNotEmpty() && (dt.targets.isNotEmpty() || dt.isLoadingTargets),
+                enabled = dt.hasFiles && (dt.targets.isNotEmpty() || dt.isLoadingTargets),
                 icon = { ArielIconImage(ArielIcon.SEND, it, 15.dp) },
                 modifier = Modifier
                     .widthIn(min = 118.dp)
@@ -702,7 +784,7 @@ private fun TargetsPage(dt: DirectTransferUiState, onIntent: (ArielIntent) -> Un
             )
         }
         ArielText(
-            text = sendSummary(dt.files),
+            text = sendSummary(dt.bundleFiles, dt.files),
             size = 12f,
             color = ArielColors.InkSub,
             modifier = Modifier.padding(horizontal = 2.dp),
@@ -826,11 +908,16 @@ private fun SendingPage(onCancel: () -> Unit, modifier: Modifier) {
 @Composable
 private fun SuccessPage(
     dt: DirectTransferUiState,
-    onPreview: (String) -> Unit,
+    onPreviewLocal: (String) -> Unit,
+    onPreviewBundle: (String) -> Unit,
+    loadThumbnail: suspend (String) -> ByteArray?,
     onConfirm: () -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current.applicationContext
+    val sentRailFiles = remember(dt.sentBundleFiles, dt.sentFiles) {
+        dt.sentBundleFiles.map { it.toDirectRailFile("direct_sent") } + dt.sentFiles.toRailFiles("direct_sent")
+    }
     DirectPage(
         tag = "direct_success_view",
         title = "${formatWithKoreanRo(dt.lastTargetName ?: "기기")} 파일을 보냈어요.",
@@ -848,13 +935,29 @@ private fun SuccessPage(
         },
     ) {
         Column {
-            FileMetaRow(count = dt.sentFiles.size, totalBytes = dt.sentFiles.totalBytesOrNull()) {
+            FileMetaRow(
+                count = dt.sentBundleFiles.size + dt.sentFiles.size,
+                totalBytes = combinedTotalBytesOrNull(dt.sentBundleFiles, dt.sentFiles),
+            ) {
                 ArielText("전송 완료", size = 12f, weight = FontWeight.Bold, color = ArielColors.Green)
             }
             FileRail(
-                files = dt.sentFiles.toRailFiles("direct_sent"),
-                loadThumbnail = { loadLocalDraftThumbnail(context, it.key, isVideo = it.isVideo) },
-                onPreview = { onPreview(it.key) },
+                files = sentRailFiles,
+                loadThumbnail = { card ->
+                    if (card.key.startsWith(BUNDLE_KEY_PREFIX)) {
+                        val fileId = card.key.removePrefix(BUNDLE_KEY_PREFIX)
+                        dt.sentBundleFiles.find { it.id == fileId }?.let { loadCachedThumbnail(it, loadThumbnail) }
+                    } else {
+                        loadLocalDraftThumbnail(context, card.key, isVideo = card.isVideo)
+                    }
+                },
+                onPreview = { card ->
+                    if (card.key.startsWith(BUNDLE_KEY_PREFIX)) {
+                        onPreviewBundle(card.key.removePrefix(BUNDLE_KEY_PREFIX))
+                    } else {
+                        onPreviewLocal(card.key)
+                    }
+                },
                 modifier = Modifier.testTag("direct_success_rail"),
             )
         }
@@ -921,7 +1024,7 @@ private fun FailedPage(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    ArielText(sendSummary(dt.files), size = 12f, color = ArielColors.InkSub)
+                    ArielText(sendSummary(dt.bundleFiles, dt.files), size = 12f, color = ArielColors.InkSub)
                 }
             }
             ArielText(

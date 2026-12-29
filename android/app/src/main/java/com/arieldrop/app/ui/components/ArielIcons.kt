@@ -153,6 +153,11 @@ enum class ArielIcon(val pathData: String, val filled: Boolean = false) {
     SIGNAL("M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"),
     PROPORTIONS("M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 9v11M2 9h13a2 2 0 0 1 2 2v9"),
     ARCHIVE("M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"),
+    ARROW_LEFT_RIGHT("M8 3L4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"),
+    MORE_VERTICAL(
+        "M11 5a1 1 0 1 0 2 0a1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M11 19a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+        filled = true,
+    ),
 }
 
 @Composable

@@ -1315,7 +1315,8 @@ ul.file-rail {
     font-size: calc(20px * var(--ms));
   }
 
-  :where(.screen-mobile) .icon-btn-frameless {
+  :where(.screen-mobile) .icon-btn-frameless,
+  .screen-mobile .icon-btn-frameless:is(.bookmark-btn, .more-btn) {
     width: calc(36px * var(--ms));
     height: calc(36px * var(--ms));
   }

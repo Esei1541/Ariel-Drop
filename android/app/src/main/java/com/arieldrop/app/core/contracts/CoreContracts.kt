@@ -144,6 +144,8 @@ interface ArielBackendClient {
         files: List<UploadFileDraft>,
         sourceReader: UploadSourceReader,
         onProgress: (TransferProgress) -> Unit,
+        sourceBundleId: String? = null,
+        sourceFileIds: List<String> = emptyList(),
     ): CreateDirectTransferResponse = throw UnsupportedOperationException("Direct transfer upload is not configured")
 
     suspend fun listPendingDirectTransfers(

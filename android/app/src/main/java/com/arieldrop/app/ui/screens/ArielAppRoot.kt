@@ -100,7 +100,7 @@ fun ArielAppRoot(
                     ScreenRoute.UPLOAD -> UploadScreen(state, onIntent, screen)
                     ScreenRoute.DOWNLOAD -> DownloadScreen(state, onIntent, loadThumbnail, screen, loadPreview)
                     ScreenRoute.BUNDLE_EDIT -> BundleEditScreen(state, onIntent, loadThumbnail, screen, loadPreview)
-                    ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen)
+                    ScreenRoute.DIRECT_TRANSFER -> DirectTransferScreen(state, onIntent, screen, loadThumbnail, loadPreview)
                     ScreenRoute.DIRECT_RECEIVE -> DirectReceiveScreen(
                         state = state,
                         onIntent = onIntent,

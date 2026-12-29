@@ -592,6 +592,9 @@ class DirectTransferViewModelTest {
         override suspend fun downloadAllFiles(serverUrl: String, deviceId: String, bundle: BundleDto, destination: DownloadDestination, onProgress: (TransferProgress) -> Unit): SaveAllReport = error("unused")
         override suspend fun fetchThumbnailBytes(serverUrl: String, deviceId: String, fileId: String): ByteArray? = null
         override suspend fun listDirectTransferTargets(serverUrl: String, deviceId: String) = targets
+        var lastSourceBundleId: String? = null
+        var lastSourceFileIds: List<String> = emptyList()
+        var lastDirectFiles: List<UploadFileDraft> = emptyList()
         override suspend fun createDirectTransfer(
             serverUrl: String,
             deviceId: String,
@@ -599,7 +602,14 @@ class DirectTransferViewModelTest {
             files: List<UploadFileDraft>,
             sourceReader: UploadSourceReader,
             onProgress: (TransferProgress) -> Unit,
-        ) = onSend()
+            sourceBundleId: String?,
+            sourceFileIds: List<String>,
+        ): CreateDirectTransferResponse {
+            lastSourceBundleId = sourceBundleId
+            lastSourceFileIds = sourceFileIds
+            lastDirectFiles = files
+            return onSend()
+        }
         override suspend fun getDirectTransfer(serverUrl: String, deviceId: String, transferId: String) =
             inbox.pending.firstOrNull { it.id == transferId } ?: incoming ?: error("not found")
         override suspend fun downloadDirectTransferFileToCache(
@@ -972,5 +982,233 @@ class DirectTransferViewModelTest {
             assertTrue(state.pendingSharedFiles.isEmpty())
             assertEquals(null, state.pendingDirectTargetDeviceId)
         }
+    }
+
+    @Test
+    fun openBundleDirectTransferEntersStep2SendsBundleFilesAndReturnsToDownloadPreservingFilter() = runTest(dispatcher) {
+        val backend = FakeDirectBackend(
+            me = approvedDevice(),
+            targets = listOf(target("dev-2")),
+            onSend = {
+                CreateDirectTransferResponse(
+                    transfer = DirectTransferDto(
+                        id = "tr-bundle-1",
+                        senderName = "Galaxy S25",
+                        targetDeviceId = "dev-2",
+                        targetDeviceName = "dev-2",
+                        totalSize = 340L,
+                        fileCount = 2,
+                        createdAt = 1L,
+                        expiresAt = 2L,
+                    ),
+                    pushStatus = "sent",
+                    directStorage = DirectStorageStatsDto(340L, 10L * 1024 * 1024 * 1024, 10L * 1024 * 1024 * 1024 - 340L, 1, 259200L),
+                )
+            },
+        )
+        val prefs = InMemoryPrefs("https://drop.example.com", registration(DeviceStatus.APPROVED))
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+
+        val f1 = com.arieldrop.app.core.model.FileDto(
+            id = "bf-1",
+            bundleId = "bundle-1",
+            originalName = "one.jpg",
+            mimeType = "image/jpeg",
+            size = 120L,
+            sha256 = "a".repeat(64),
+            hasThumbnail = true,
+            width = 100,
+            height = 100,
+            sortOrder = 0,
+            createdAt = 1_700_000_000_000L,
+            downloadUrl = "/api/v1/files/bf-1/download",
+            thumbnailUrl = "/api/v1/files/bf-1/thumb",
+        )
+        val f2 = f1.copy(id = "bf-2", originalName = "two.pdf", mimeType = "application/pdf", size = 240L, sortOrder = 1)
+        val bundle = com.arieldrop.app.core.model.BundleDto(
+            id = "bundle-1",
+            title = "여행 묶음",
+            memo = null,
+            tags = listOf("여행"),
+            bookmarked = true,
+            totalSize = 360L,
+            fileCount = 2,
+            createdAt = 1_700_000_000_000L,
+            uploadedByDeviceId = null,
+            archiveUrl = "/api/v1/bundles/bundle-1/archive",
+            files = listOf(f1, f2),
+        )
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DOWNLOAD))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.ToggleBookmarkFilter)
+        vm.onIntent(ArielIntent.OpenBundleDirectTransfer(bundle))
+        advanceUntilIdle()
+
+        assertEquals(ScreenRoute.DIRECT_TRANSFER, vm.state.value.route)
+        assertEquals(2, vm.state.value.directTransfer.step)
+        assertTrue(vm.state.value.directTransfer.returnToDownload)
+        assertEquals(listOf("bf-1", "bf-2"), vm.state.value.directTransfer.bundleFiles.map { it.id })
+
+        // Remove 1 bundle file and add 1 local file, then submit
+        vm.onIntent(ArielIntent.RemoveDirectBundleFile("bf-1"))
+        vm.onIntent(ArielIntent.DirectFilesPicked(listOf(sharedDraft("extra"))))
+        vm.onIntent(ArielIntent.SubmitDirectTransfer)
+        advanceUntilIdle()
+
+        assertEquals("bundle-1", backend.lastSourceBundleId)
+        assertEquals(listOf("bf-2"), backend.lastSourceFileIds)
+        assertEquals(listOf("extra"), backend.lastDirectFiles.map { it.displayName })
+        assertEquals(DirectTransferPhase.SUCCESS, vm.state.value.directTransfer.phase)
+        assertEquals(listOf("bf-2"), vm.state.value.directTransfer.sentBundleFiles.map { it.id })
+
+        // Confirm returns to Download preserving bookmark filter
+        vm.onIntent(ArielIntent.FinishDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.DOWNLOAD, vm.state.value.route)
+        assertTrue(vm.state.value.bookmarkOnly)
+        assertTrue(vm.state.value.directTransfer.bundleFiles.isEmpty())
+        assertFalse(vm.state.value.directTransfer.returnToDownload)
+    }
+
+    @Test
+    fun externalDirectShareWhileOnBundleDirectTransferKeepsBothFilesAndLobbyBackPreservesDraft() = runTest(dispatcher) {
+        val backend = FakeDirectBackend(
+            me = approvedDevice(),
+            targets = listOf(target("dev-2"), target("dev-3")),
+        )
+        val prefs = InMemoryPrefs("https://drop.example.com", registration(DeviceStatus.APPROVED))
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+
+        val f1 = com.arieldrop.app.core.model.FileDto(
+            id = "bf-10",
+            bundleId = "bundle-10",
+            originalName = "keep.jpg",
+            mimeType = "image/jpeg",
+            size = 120L,
+            sha256 = "b".repeat(64),
+            hasThumbnail = false,
+            width = null,
+            height = null,
+            sortOrder = 0,
+            createdAt = 1_700_000_000_000L,
+            downloadUrl = "/api/v1/files/bf-10/download",
+            thumbnailUrl = null,
+        )
+        val bundle = com.arieldrop.app.core.model.BundleDto(
+            id = "bundle-10",
+            title = "유지 묶음",
+            memo = null,
+            tags = emptyList(),
+            bookmarked = false,
+            totalSize = 120L,
+            fileCount = 1,
+            createdAt = 1_700_000_000_000L,
+            uploadedByDeviceId = null,
+            archiveUrl = "/api/v1/bundles/bundle-10/archive",
+            files = listOf(f1),
+        )
+
+        vm.onIntent(ArielIntent.OpenBundleDirectTransfer(bundle))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.OnDirectSharedFilesReceived(listOf(sharedDraft("from-gallery")), "dev-3"))
+        advanceUntilIdle()
+
+        assertEquals(ScreenRoute.DIRECT_TRANSFER, vm.state.value.route)
+        assertEquals(listOf("bf-10"), vm.state.value.directTransfer.bundleFiles.map { it.id })
+        assertEquals(listOf("from-gallery"), vm.state.value.directTransfer.files.map { it.displayName })
+        assertEquals("dev-3", vm.state.value.directTransfer.selectedTargetId)
+
+        // Leaving bundle direct transfer resets bundle draft; lobby direct transfer keeps compose draft on back
+        vm.onIntent(ArielIntent.LeaveDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.DOWNLOAD, vm.state.value.route)
+        assertTrue(vm.state.value.directTransfer.bundleFiles.isEmpty())
+
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.DirectFilesPicked(listOf(sharedDraft("lobby-draft"))))
+        vm.onIntent(ArielIntent.LeaveDirectTransfer)
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.LOBBY, vm.state.value.route)
+        assertEquals(listOf("lobby-draft"), vm.state.value.directTransfer.files.map { it.displayName })
+    }
+
+    @Test
+    fun bundleTransferResultThatEndsBehindAnotherScreenIsShownOnceOnReturn() = runTest(dispatcher) {
+        val held = HeldTransfer()
+        val incoming = DirectTransferDto(
+            id = "in-99",
+            senderName = "Other",
+            targetDeviceId = "dev-1",
+            totalSize = 10L,
+            fileCount = 1,
+            createdAt = 1L,
+            expiresAt = 2L,
+        )
+        val backend = FakeDirectBackend(
+            me = approvedDevice(),
+            targets = listOf(target("dev-2")),
+            incoming = incoming,
+            onSend = { held.send() },
+        )
+        val prefs = InMemoryPrefs("https://drop.example.com", registration(DeviceStatus.APPROVED))
+        val vm = createViewModel(prefs, backend)
+        advanceUntilIdle()
+
+        val f1 = com.arieldrop.app.core.model.FileDto(
+            id = "bf-20",
+            bundleId = "bundle-20",
+            originalName = "clip.bin",
+            mimeType = "application/octet-stream",
+            size = 200L,
+            sha256 = "c".repeat(64),
+            hasThumbnail = false,
+            width = null,
+            height = null,
+            sortOrder = 0,
+            createdAt = 1_700_000_000_000L,
+            downloadUrl = "/api/v1/files/bf-20/download",
+            thumbnailUrl = null,
+        )
+        val bundle = com.arieldrop.app.core.model.BundleDto(
+            id = "bundle-20",
+            title = "백그라운드 묶음",
+            memo = null,
+            tags = emptyList(),
+            bookmarked = false,
+            totalSize = 200L,
+            fileCount = 1,
+            createdAt = 1_700_000_000_000L,
+            uploadedByDeviceId = null,
+            archiveUrl = "/api/v1/bundles/bundle-20/archive",
+            files = listOf(f1),
+        )
+
+        vm.onIntent(ArielIntent.OpenBundleDirectTransfer(bundle))
+        advanceUntilIdle()
+        vm.onIntent(ArielIntent.SubmitDirectTransfer)
+        runCurrent()
+        assertTrue(vm.state.value.directTransfer.isSending)
+
+        // Open incoming transfer notification while bundle transfer is still sending
+        vm.onIntent(ArielIntent.OpenIncomingDirectTransfer("in-99"))
+        advanceUntilIdle()
+        assertEquals(ScreenRoute.DIRECT_RECEIVE, vm.state.value.route)
+
+        // Fail the in-flight bundle transfer behind the receive screen
+        held.answers.single().completeExceptionally(ArielApiException(413, "DIRECT_TRANSFER_STORAGE_EXCEEDED", "full"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.directTransfer.hasUnseenResult)
+        assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
+
+        // Returning to DIRECT_TRANSFER from lobby displays the unseen failure once with retryable bundle files
+        vm.onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER))
+        advanceUntilIdle()
+        assertEquals(DirectTransferPhase.FAILED, vm.state.value.directTransfer.phase)
+        assertFalse(vm.state.value.directTransfer.hasUnseenResult)
+        assertEquals(listOf("bf-20"), vm.state.value.directTransfer.bundleFiles.map { it.id })
     }
 }

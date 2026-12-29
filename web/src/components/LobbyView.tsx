@@ -129,7 +129,7 @@ export function PcLobbyPanel({
         <div className="pc-rect-btn-wrap">
           <PcRectButton
             testId="pc-nav-transfers"
-            icon="inbox"
+            icon="arrowLeftRight"
             caption="TRANSFER"
             title="전송 목록"
             onClick={() => onNavigate('transfers')}
