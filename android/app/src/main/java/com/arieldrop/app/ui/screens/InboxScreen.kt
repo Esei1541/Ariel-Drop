@@ -26,25 +26,34 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.DirectTransferDto
@@ -126,6 +135,15 @@ private fun DirectTransferFileDto.toInboxRailFile() = RailFile(
 /** Below the tabs of the transfer list. */
 internal val TransferListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)
 
+/** Absorbs leftover sideways drag on a file rail so dragging it never flips the transfer tab. */
+private val BlockParentHorizontalSwipe = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        Offset(available.x, 0f)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(available.x, 0f)
+}
+
 private suspend fun decodeInboxThumbnail(bytes: ByteArray?): ImageBitmap? = bytes?.let {
     withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
 }
@@ -181,6 +199,23 @@ fun InboxScreen(
     val shares = state.shares
     var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
+    val tabs = TransferTab.entries
+    val pagerState = rememberPagerState(initialPage = tabs.indexOf(state.transferTab).coerceAtLeast(0)) { tabs.size }
+    val currentTab by rememberUpdatedState(state.transferTab)
+    LaunchedEffect(state.transferTab) {
+        val target = tabs.indexOf(state.transferTab).coerceAtLeast(0)
+        // A tap that turns back half way leaves currentPage on the target while the pager is between pages.
+        if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
+        // A tap during an animation stops the pager between two pages for a moment. Nobody chose that page.
+        if (pagerState.isScrollInProgress || pagerState.currentPageOffsetFraction != 0f) return@LaunchedEffect
+        val settledTab = tabs.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        if (settledTab != currentTab) onIntent(ArielIntent.SetTransferTab(settledTab))
+    }
+
     InnerScreen(
         title = "전송 목록",
         state = state,
@@ -207,55 +242,64 @@ fun InboxScreen(
     ) { bodyModifier ->
         Column(bodyModifier.testTag("inbox_screen")) {
             TransferTabs(state, onIntent)
-            when {
-                state.transferTab == TransferTab.SHARE ->
-                    ShareList(shares, onIntent, Modifier.fillMaxSize())
-                inbox.isLoading && inbox.pending.isEmpty() && inbox.history.isEmpty() -> {
-                    CenteredStatus(
-                        text = "받은 전송을 불러오는 중이에요...",
-                        above = { ArielSpinner(size = 36.dp, strokeWidth = 3.5.dp) },
-                        modifier = Modifier
-                            .padding(TransferListPadding)
-                            .testTag("inbox_loading")
-                            .fillMaxSize()
-                            .innerCard()
-                            .padding(18.dp),
-                    )
-                }
-                inbox.pending.isEmpty() && inbox.history.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(TransferListPadding),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        val errorMsg = inbox.errorMessage
-                        if (errorMsg != null) {
-                            RoseNotice(
-                                message = errorMsg,
-                                modifier = Modifier.testTag("inbox_error_message"),
-                            )
-                        } else {
-                            CenteredStatus(
-                                text = "받은 전송이 없어요",
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .testTag("inbox_empty")
-                                    .innerCard()
-                                    .padding(18.dp),
-                            )
+            // The pages bring their own side margins, so that a swipe is not cut off before the screen ends.
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("transfer_pager"),
+            ) { page ->
+                when {
+                    tabs[page] == TransferTab.SHARE ->
+                        ShareList(shares, onIntent, Modifier.fillMaxSize())
+                    inbox.isLoading && inbox.pending.isEmpty() && inbox.history.isEmpty() -> {
+                        CenteredStatus(
+                            text = "받은 전송을 불러오는 중이에요...",
+                            above = { ArielSpinner(size = 36.dp, strokeWidth = 3.5.dp) },
+                            modifier = Modifier
+                                .padding(TransferListPadding)
+                                .testTag("inbox_loading")
+                                .fillMaxSize()
+                                .innerCard()
+                                .padding(18.dp),
+                        )
+                    }
+                    inbox.pending.isEmpty() && inbox.history.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(TransferListPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val errorMsg = inbox.errorMessage
+                            if (errorMsg != null) {
+                                RoseNotice(
+                                    message = errorMsg,
+                                    modifier = Modifier.testTag("inbox_error_message"),
+                                )
+                            } else {
+                                CenteredStatus(
+                                    text = "받은 전송이 없어요",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .testTag("inbox_empty")
+                                        .innerCard()
+                                        .padding(18.dp),
+                                )
+                            }
                         }
                     }
-                }
-                else -> {
-                    InboxListBody(
-                        inbox = inbox,
-                        onIntent = onIntent,
-                        loadDirectThumbnail = loadDirectThumbnail,
-                        onPreview = { transferId, fileId -> previewTarget = transferId to fileId },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    else -> {
+                        InboxListBody(
+                            inbox = inbox,
+                            onIntent = onIntent,
+                            loadDirectThumbnail = loadDirectThumbnail,
+                            onPreview = { transferId, fileId -> previewTarget = transferId to fileId },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -552,7 +596,9 @@ private fun InboxPendingCard(
                     }
                 },
                 onPreview = { onPreview(it.key) },
-                modifier = Modifier.testTag("inbox_file_rail_${transfer.id}"),
+                modifier = Modifier
+                    .nestedScroll(BlockParentHorizontalSwipe)
+                    .testTag("inbox_file_rail_${transfer.id}"),
             )
         }
 

@@ -1,23 +1,30 @@
 package com.arieldrop.app.ui.screens
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,34 +68,61 @@ fun SettingsScreen(
 ) {
     val busy = state.isRegistering || state.isRenamingDevice || state.isRefreshing
     val tab = state.settings.selectedTab
+    val tabs = SettingsTab.entries
+    val pagerState = rememberPagerState(initialPage = tabs.indexOf(tab).coerceAtLeast(0)) { tabs.size }
+    val currentTab by rememberUpdatedState(tab)
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(tab) {
+        // The pager keeps a page with a focused field, so the keyboard would stay up over the other tab.
+        if (tab != SettingsTab.SERVER) focusManager.clearFocus()
+        val target = tabs.indexOf(tab).coerceAtLeast(0)
+        // A tap that turns back half way leaves currentPage on the target while the pager is between pages.
+        if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
+        // A tap during an animation stops the pager between two pages for a moment. Nobody chose that page.
+        if (pagerState.isScrollInProgress || pagerState.currentPageOffsetFraction != 0f) return@LaunchedEffect
+        val settledTab = tabs.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        if (settledTab != currentTab) onIntent(ArielIntent.SetSettingsTab(settledTab))
+    }
     InnerScreen(title = "설정", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
         Column(bodyModifier) {
             SettingsTabs(tab, onIntent)
-            // Each tab starts at its top.
-            val scrollState = key(tab) { rememberScrollState() }
-            Column(
+            // The pages bring their own side margins, so that a swipe is not cut off before the screen ends.
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalEdgeFade(scrollState)
-                    .verticalScroll(scrollState)
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (tab) {
-                    SettingsTab.GENERAL -> {
-                        DirectReceiveCard(state.settings, onIntent)
-                        VideoStreamingCard(state.settings, onIntent)
-                        AppUpdateCard(
-                            update = state.appUpdate,
-                            canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
-                            onIntent = onIntent,
-                        )
-                    }
-                    SettingsTab.SERVER -> if (state.deviceStatus == DeviceStatus.APPROVED) {
-                        StorageSettingsCard(state, onIntent)
-                        ShareAddressCard(state.shareAddress, onIntent)
-                        SnsMediaSettingsCard(state.snsSettings, onIntent)
+                    .testTag("settings_pager"),
+            ) { page ->
+                // Each tab starts at its top once the pager disposes and re-enters it.
+                val scrollState = remember { ScrollState(0) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalEdgeFade(scrollState)
+                        .verticalScroll(scrollState)
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (tabs[page]) {
+                        SettingsTab.GENERAL -> {
+                            DirectReceiveCard(state.settings, onIntent)
+                            VideoStreamingCard(state.settings, onIntent)
+                            AppUpdateCard(
+                                update = state.appUpdate,
+                                canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
+                                onIntent = onIntent,
+                            )
+                        }
+                        SettingsTab.SERVER -> if (state.deviceStatus == DeviceStatus.APPROVED) {
+                            StorageSettingsCard(state, onIntent)
+                            ShareAddressCard(state.shareAddress, onIntent)
+                            SnsMediaSettingsCard(state.snsSettings, onIntent)
+                        }
                     }
                 }
             }

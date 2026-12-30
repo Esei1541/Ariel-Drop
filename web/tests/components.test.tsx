@@ -1176,7 +1176,11 @@ describe('ArielDrop Web UI Components', () => {
     expect(screen.getByRole('status')).toHaveTextContent('기기 목록을 불러오는 중이에요...');
     rerender(panel(false, [sampleDevices[1]!]));
     fireEvent.click(screen.getByRole('tab', { name: /대기/ }));
-    expect(screen.getByText('해당하는 기기가 없습니다.').parentElement).toHaveClass('list-center');
+    const page = document.querySelector<HTMLElement>('.tab-slide-page[data-active="true"]')!;
+    const center = within(page).getByText('해당하는 기기가 없습니다.').parentElement!;
+    expect(center).toHaveClass('list-center');
+    // Right inside the scrolling body, whose fade goes away for it.
+    expect(center.parentElement).toHaveClass('pc-panel-scroll');
   });
 
   it('handles device filtering, approve, revoke, and delete flows in DevicesPanel', async () => {
@@ -1209,21 +1213,29 @@ describe('ArielDrop Web UI Components', () => {
       />,
     );
 
-    expect(screen.getByTestId('device-card-dev-pending')).toHaveTextContent('PENDING APPROVAL');
-    expect(screen.getByTestId('device-card-dev-revoked')).toHaveTextContent('재승인');
+    // A device has a card on each page it belongs to, of which one page is open.
+    const page = () => {
+      const open = document.querySelectorAll<HTMLElement>('.tab-slide-page:not([inert])');
+      expect(open).toHaveLength(1);
+      expect(open[0]).not.toHaveAttribute('aria-hidden');
+      return within(open[0]!);
+    };
+    expect(page().getByTestId('device-card-dev-pending')).toHaveTextContent('PENDING APPROVAL');
+    expect(page().getByTestId('device-card-dev-revoked')).toHaveTextContent('재승인');
     fireEvent.click(screen.getByRole('tab', { name: /차단/ }));
-    expect(screen.queryByTestId('device-card-dev-pending')).toBeNull();
+    expect(page().getByTestId('device-card-dev-revoked')).toBeInTheDocument();
+    expect(page().queryByTestId('device-card-dev-pending')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /전체/ }));
 
-    fireEvent.click(screen.getByTestId('device-approve-btn-dev-pending'));
+    fireEvent.click(page().getByTestId('device-approve-btn-dev-pending'));
     await waitFor(() => expect(onDeviceUpdated).toHaveBeenCalled());
     expect(onTriggerDialogue).toHaveBeenCalledWith('approveDevice');
 
-    fireEvent.click(screen.getByTestId('device-revoke-btn-dev-approved'));
+    fireEvent.click(page().getByTestId('device-revoke-btn-dev-approved'));
     await waitFor(() => expect(onTriggerDialogue).toHaveBeenCalledWith('revokeDevice'));
 
-    fireEvent.click(screen.getByTestId('device-delete-btn-dev-revoked'));
-    fireEvent.click(screen.getByTestId('device-delete-confirm-btn-dev-revoked'));
+    fireEvent.click(page().getByTestId('device-delete-btn-dev-revoked'));
+    fireEvent.click(page().getByTestId('device-delete-confirm-btn-dev-revoked'));
     await waitFor(() => expect(onDeviceDeleted).toHaveBeenCalledWith('dev-revoked'));
     expect(onTriggerDialogue).toHaveBeenCalledWith('pendingDevice');
   });

@@ -1209,7 +1209,11 @@ describe('desktop app settings', () => {
   it('sorts its cards into three tabs and starts each one at its top', async () => {
     await open(makeState({ quickSend: makeQuickSend() }));
     await click(screen.getByTestId('pc-nav-settings'));
-    const body = () => document.querySelector('.desk-panel-body')!;
+    const body = () => {
+      const open = document.querySelectorAll('.tab-slide-page:not([aria-hidden]):not([inert])');
+      expect(open).toHaveLength(1);
+      return open[0]!.querySelector('.desk-panel-body')!;
+    };
     const kickers = () =>
       [...body().querySelectorAll('.inner-card > .section-kicker')].map((item) => item.textContent);
     const tabs = within(screen.getByRole('tablist')).getAllByRole('tab');
@@ -1235,12 +1239,17 @@ describe('desktop app settings', () => {
     expect(within(body() as HTMLElement).queryByRole('switch')).toBeNull();
 
     await openTab('server');
+    expect(body()).toContainElement(screen.getByTestId('storage-settings-card'));
     expect(screen.getByTestId('storage-settings-card').nextElementSibling).toBe(
       screen.getByTestId('share-settings-card'),
     );
     expect(screen.getByTestId('share-settings-card').nextElementSibling).toBe(
       screen.getByTestId('sns-settings-card'),
     );
+
+    // Coming back to a scrolled tab starts at its top again.
+    await openTab('general');
+    expect(body().scrollTop).toBe(0);
   });
 
   it('opens the server tab for the address of the links, and asks for it only once', async () => {

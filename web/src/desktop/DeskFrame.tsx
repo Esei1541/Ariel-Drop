@@ -61,7 +61,7 @@ export function DeskFrame({
   title,
   onBackHome,
   tabs,
-  bodyKey,
+  slideBody,
   children,
 }: {
   testId: string;
@@ -69,9 +69,9 @@ export function DeskFrame({
   onBackHome: () => void;
   /** Row between the title row and the scrolling body. */
   tabs?: ReactNode;
-  /** Another key starts the scrolling body over, at its top. */
-  bodyKey?: string;
-  children: ReactNode;
+  /** Pages of the tabs, which take the place of the scrolling body. */
+  slideBody?: ReactNode;
+  children?: ReactNode;
 }) {
   const isMobile = useIsMobileViewport();
   return (
@@ -90,14 +90,13 @@ export function DeskFrame({
         <h1 className={isMobile ? 'inner-title' : undefined}>{title}</h1>
       </header>
       {tabs}
-      <div className={isMobile ? 'mobile-panel-body' : 'desk-panel-body-wrap'}>
-        <div
-          key={bodyKey}
-          className={isMobile ? 'inner-scroll desk-mobile-scroll' : 'desk-panel-body'}
-        >
-          {children}
+      {slideBody ?? (
+        <div className={isMobile ? 'mobile-panel-body' : 'desk-panel-body-wrap'}>
+          <div className={isMobile ? 'inner-scroll desk-mobile-scroll' : 'desk-panel-body'}>
+            {children}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }

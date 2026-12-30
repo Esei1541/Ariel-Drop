@@ -341,14 +341,19 @@ describe('picking a storage', () => {
 
       fireEvent.click(screen.getByTestId('mobile-nav-settings'));
       const settings = screen.getByTestId('web-settings-panel');
-      expect(settings).toHaveTextContent('Wi-Fi / 유선 기본 화질');
-      expect(settings).not.toHaveTextContent('스토리지 설정');
+      const page = () => {
+        const open = settings.querySelectorAll('.tab-slide-page:not([aria-hidden]):not([inert])');
+        expect(open).toHaveLength(1);
+        return open[0]!;
+      };
+      expect(page()).toHaveTextContent('Wi-Fi / 유선 기본 화질');
+      expect(page()).not.toHaveTextContent('스토리지 설정');
       expect(window.location.pathname).toBe('/settings');
       fireEvent.click(screen.getByTestId('web-quality-cellular-360p'));
       expect(window.localStorage.getItem('ariel-drop.video-quality.cellular')).toBe('360p');
       fireEvent.click(screen.getByTestId('settings-tab-server'));
-      expect(settings).toHaveTextContent('스토리지 설정');
-      expect(settings).not.toHaveTextContent('Wi-Fi / 유선 기본 화질');
+      expect(page()).toHaveTextContent('스토리지 설정');
+      expect(page()).not.toHaveTextContent('Wi-Fi / 유선 기본 화질');
     } finally {
       restore();
     }

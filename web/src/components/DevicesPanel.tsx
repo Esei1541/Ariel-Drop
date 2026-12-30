@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiClientError, approveDevice, deleteDevice, revokeDevice } from '../api/client';
 import type { DeviceStatus, PublicDeviceDto } from '../types/api';
+import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { formatDateTime, formatShortFingerprint } from '../utils/format';
 import { deviceIconName, Icon } from './Icon';
 import { ListCenter } from './ListCenter';
 import { PanelFrame } from './PanelFrame';
 import type { DevicesPanelProps } from './panelTypes';
+import { TabSlide } from './TabSlide';
 
 type DeviceFilter = 'ALL' | DeviceStatus;
 
@@ -173,8 +175,9 @@ export function DevicesPanel({
   onDeviceUpdated,
   onDeviceDeleted,
 }: DevicesPanelProps) {
+  const isMobile = useIsMobileViewport();
   const [filter, setFilter] = useState<DeviceFilter>('ALL');
-  // Request state lives in the panel so it survives cards unmounting on a filter change.
+  // Request state lives in the panel, as a device has a card on more than one page.
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const inFlightRef = useRef(new Set<string>());
@@ -236,8 +239,55 @@ export function DevicesPanel({
   };
   for (const device of devices) counts[device.status] += 1;
 
-  const visibleDevices =
-    filter === 'ALL' ? devices : devices.filter((device) => device.status === filter);
+  const renderPage = (key: DeviceFilter) => {
+    const visibleDevices =
+      key === 'ALL' ? devices : devices.filter((device) => device.status === key);
+    const banner = errorMessage !== null && (
+      <div role="alert" className="notice-banner rose">
+        {errorMessage}
+      </div>
+    );
+    if (visibleDevices.length > 0) {
+      return (
+        <>
+          {banner}
+          <div className="device-list">
+            {visibleDevices.map((device) => (
+              <DeviceCard
+                // Remount on status change so a stale delete confirmation never carries over.
+                key={`${device.id}:${device.status}`}
+                device={device}
+                busy={busyIds.has(device.id)}
+                error={errors[device.id] ?? null}
+                onApprove={() => handleApprove(device.id)}
+                onRevoke={() => handleRevoke(device.id)}
+                onDelete={() => handleDelete(device.id)}
+              />
+            ))}
+          </div>
+        </>
+      );
+    }
+    const center =
+      loading && devices.length === 0 ? (
+        <ListCenter loading title="기기 목록을 불러오는 중이에요..." />
+      ) : (
+        (errorMessage === null || devices.length > 0) && (
+          <ListCenter
+            title={devices.length === 0 ? '등록된 기기가 없습니다.' : '해당하는 기기가 없습니다.'}
+          />
+        )
+      );
+    // Alone it takes the whole page, and below a banner the space that is left.
+    return banner && center ? (
+      <>
+        {banner}
+        <div className="device-list">{center}</div>
+      </>
+    ) : (
+      banner || center
+    );
+  };
 
   return (
     <PanelFrame
@@ -246,56 +296,31 @@ export function DevicesPanel({
       onBackHome={onBackHome}
       onRefresh={() => void onRefresh()}
       refreshing={loading}
-      tight
-    >
-      <div role="tablist" className="filter-tabs">
-        {FILTERS.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={filter === key}
-            className={`filter-tab ${filter === key ? 'active' : ''}`}
-            onClick={() => setFilter(key)}
-          >
-            <span>{label}</span>
-            <span className="count">{counts[key]}</span>
-          </button>
-        ))}
-      </div>
-
-      {errorMessage !== null && (
-        <div role="alert" className="notice-banner rose">
-          {errorMessage}
-        </div>
-      )}
-
-      <div className="device-list">
-        {visibleDevices.map((device) => (
-          <DeviceCard
-            // Remount on status change so a stale delete confirmation never carries over.
-            key={`${device.id}:${device.status}`}
-            device={device}
-            busy={busyIds.has(device.id)}
-            error={errors[device.id] ?? null}
-            onApprove={() => handleApprove(device.id)}
-            onRevoke={() => handleRevoke(device.id)}
-            onDelete={() => handleDelete(device.id)}
-          />
-        ))}
-        {visibleDevices.length === 0 &&
-          (loading && devices.length === 0 ? (
-            <ListCenter loading title="기기 목록을 불러오는 중이에요..." />
-          ) : (
-            (errorMessage === null || devices.length > 0) && (
-              <ListCenter
-                title={
-                  devices.length === 0 ? '등록된 기기가 없습니다.' : '해당하는 기기가 없습니다.'
-                }
-              />
-            )
+      beforeScroll={
+        <div role="tablist" aria-label="기기 상태" className="filter-tabs devices-tabs">
+          {FILTERS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={filter === key}
+              className={`filter-tab ${filter === key ? 'active' : ''}`}
+              onClick={() => setFilter(key)}
+            >
+              <span>{label}</span>
+              <span className="count">{counts[key]}</span>
+            </button>
           ))}
-      </div>
-    </PanelFrame>
+        </div>
+      }
+      slideBody={
+        <TabSlide
+          activeIndex={FILTERS.findIndex(({ key }) => key === filter)}
+          onPick={(index) => setFilter(FILTERS[index]!.key)}
+          scrollClass={isMobile ? 'inner-scroll' : 'pc-panel-scroll tight'}
+          pages={FILTERS.map(({ key }) => ({ key, content: renderPage(key) }))}
+        />
+      }
+    />
   );
 }

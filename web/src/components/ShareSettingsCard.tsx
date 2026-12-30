@@ -13,6 +13,8 @@ import { CopyButton } from './ShareParts';
 export interface ShareSettingsCardProps extends Pick<PanelCommonProps, 'onAnnounceStatus'> {
   /** The screen was opened to enter a domain. */
   focusShareAddress?: boolean;
+  /** False while another tab of settings is open. */
+  active?: boolean;
 }
 
 type AddressTab = ShareAddressDto['mode'];
@@ -34,6 +36,7 @@ function StatusPill({ dot, label }: { dot: string; label: string }) {
 /** Settings card with the address of the links: the one of the server, or a domain of the user. */
 export function ShareSettingsCard({
   focusShareAddress = false,
+  active = true,
   onAnnounceStatus,
 }: ShareSettingsCardProps) {
   const [address, setAddress] = useState<ShareAddressDto | null>(null);
@@ -49,42 +52,76 @@ export function ShareSettingsCard({
   /** The check that may still save its domain. Typing or leaving gives it up. */
   const checkRef = useRef<AbortController | null>(null);
   const wantsFocusRef = useRef(focusShareAddress);
+  const openedForFocusRef = useRef(focusShareAddress);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const wasActiveRef = useRef(active);
 
   const giveUpCheck = () => {
     checkRef.current?.abort();
     checkRef.current = null;
   };
 
-  useEffect(() => {
-    let left = false;
+  const loadAddress = () => {
+    const seq = ++loadSeqRef.current;
+    setLoadFailed(false);
     fetchShareAddress().then(
       (loaded) => {
-        if (left) return;
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
         setAddress(loaded);
         setTab(wantsFocusRef.current ? 'custom' : loaded.mode);
       },
       () => {
-        if (!left) setLoadFailed(true);
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setLoadFailed(true);
       },
     );
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    loadAddress();
     return () => {
-      left = true;
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
       giveUpCheck();
     };
   }, []);
 
+  // Leaving the server tab gives up a running check; returning retries after an earlier load failure.
+  useEffect(() => {
+    const opened = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (!active) {
+      wantsFocusRef.current = false;
+      if (checkRef.current) {
+        giveUpCheck();
+        setPhase(null);
+      }
+      return;
+    }
+    if (opened && openedForFocusRef.current && !saving && address !== null) {
+      openedForFocusRef.current = false;
+      setTab(address.mode);
+      setInput(null);
+      setPhase(null);
+      setError(null);
+    }
+    if (opened && address === null && loadFailed) loadAddress();
+  }, [active, address, loadFailed, saving]);
+
   const failure = phase === 'checking' ? null : phase;
   // The part below the field may open under the end of the screen.
   useEffect(() => {
-    if (failure !== null) cardRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [failure]);
+    if (active && failure !== null) cardRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, failure]);
 
   useEffect(() => {
-    if (address === null || tab !== 'custom' || !wantsFocusRef.current) return;
+    if (!active || address === null || tab !== 'custom' || !wantsFocusRef.current) return;
     wantsFocusRef.current = false;
     cardRef.current?.scrollIntoView?.({ block: 'nearest' });
     inputRef.current?.focus({ preventScroll: true });
-  }, [address, tab]);
+  }, [active, address, tab]);
 
   if (address === null) {
     return (
@@ -108,6 +145,7 @@ export function ShareSettingsCard({
 
   /** Shows the address that is in use now. */
   const settle = (next: ShareAddressDto) => {
+    openedForFocusRef.current = false;
     setAddress(next);
     setTab(next.mode);
     setInput(null);

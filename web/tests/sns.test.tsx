@@ -568,8 +568,16 @@ describe('SNS card of the web settings', () => {
     expect(screen.getByRole('tablist')).not.toHaveClass('cols-3');
     expect(screen.getByTestId('settings-tab-server')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('storage-settings-card')).toBeInTheDocument();
-    expect(screen.queryByTestId('web-video-card')).toBeNull();
-    const body = () => document.querySelector('.desk-panel-body')!;
+    const pageOf = (testId: string) => screen.getByTestId(testId).closest('.tab-slide-page')!;
+    const expectOpen = (testId: string, open: boolean) => {
+      expect(pageOf(testId)).toHaveAttribute('data-active', String(open));
+      expect(pageOf(testId).hasAttribute('inert')).toBe(!open);
+      expect(pageOf(testId).getAttribute('aria-hidden')).toBe(open ? null : 'true');
+    };
+    expectOpen('web-video-card', false);
+    expectOpen('storage-settings-card', true);
+    const body = () =>
+      document.querySelector('.tab-slide-page[data-active="true"] > .desk-panel-body')!;
     expect(body()).not.toContainElement(screen.getByRole('tablist'));
 
     body().scrollTop = 90;
@@ -577,6 +585,12 @@ describe('SNS card of the web settings', () => {
     expect(body().scrollTop).toBe(0);
     expect(body().children).toHaveLength(1);
     expect(body()).toContainElement(screen.getByTestId('web-video-card'));
+    expectOpen('web-video-card', true);
+    expectOpen('storage-settings-card', false);
+
+    // Coming back to the server tab starts at its top again.
+    await click('settings-tab-server');
+    expect(body().scrollTop).toBe(0);
   });
 
   it('comes last, saves typed cookies and removes a login', async () => {

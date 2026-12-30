@@ -330,6 +330,13 @@ a.ariel-btn {
   mask-image: none;
 }
 
+/* The pages of tabs slide over the whole width. Their scrolling body brings its padding and fade along. */
+.mobile-panel .tab-slide-viewport {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
 .mobile-action-bar {
   position: relative;
   z-index: 15;
@@ -480,6 +487,41 @@ a.ariel-btn {
     scrollbar-gutter: stable;
     scrollbar-width: thin;
     scrollbar-color: rgba(197, 143, 46, 0.38) transparent;
+  }
+}
+
+/* A page of tabs reaches to the border of the panel, so its padding takes the place of the one there. */
+.screen-pc .tab-slide-page > .pc-panel-scroll {
+  min-height: 0;
+  margin: 0;
+  padding: calc(12px * var(--pc-scale)) calc(32px * var(--pc-scale) - 6px)
+    calc(26px * var(--pc-scale)) calc(32px * var(--pc-scale));
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 calc(12px * var(--pc-scale)),
+    #000 100%
+  );
+}
+
+.screen-pc .tab-slide-page > .pc-panel-scroll:has(> .list-center) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.screen-pc .tab-slide-page > .pc-panel-scroll::-webkit-scrollbar-track {
+  margin-bottom: calc(22px * var(--pc-scale));
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .screen-pc .tab-slide-page > .pc-panel-scroll {
+    padding-right: calc(32px * var(--pc-scale));
   }
 }
 
@@ -1352,7 +1394,7 @@ ul.file-rail {
     --pc-scale: var(--ms);
   }
 
-  .screen-mobile :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel, .share-dialog, .transfer-tabs, .settings-tabs, .share-set, .sns-box, .sns-set),
+  .screen-mobile :is(.storage-switch, .storage-title, .storage-options, .storage-set, .alert-panel, .share-dialog, .transfer-tabs, .settings-tabs, .devices-tabs, .share-set, .sns-box, .sns-set),
   .sheet-panel :is(.storage-options, .share-dialog) {
     --ss: var(--ms);
   }
@@ -1370,6 +1412,7 @@ ul.file-rail {
   .screen-mobile .mobile-panel .download-search-wrap,
   .screen-mobile .mobile-panel .transfer-tabs,
   .screen-mobile .mobile-panel .settings-tabs,
+  .screen-mobile .mobile-panel .devices-tabs,
   .screen-mobile .mobile-panel .mobile-action-bar,
   .screen-mobile .portrait-dock-inner {
     width: 100%;
@@ -1565,6 +1608,10 @@ ul.file-rail {
 
   .screen-mobile .mobile-panel .settings-tabs {
     padding: calc(4px * var(--ms)) calc(18px * var(--ms)) calc(2px * var(--ms));
+  }
+
+  .screen-mobile .mobile-panel .devices-tabs {
+    padding: calc(4px * var(--ms)) calc(18px * var(--ms)) calc(4px * var(--ms));
   }
 
   .screen-mobile .mobile-panel .inner-scroll {

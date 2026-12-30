@@ -32,6 +32,11 @@ interface InboxPanelProps extends Pick<PanelCommonProps, 'onBackHome' | 'onAnnou
   onLoadingChange?: (loading: boolean) => void;
 }
 
+interface InboxOptions extends Omit<InboxPanelProps, 'tabs' | 'onBackHome'> {
+  /** The inbox is on the screen, not behind another tab. */
+  active?: boolean;
+}
+
 const STATUS_META: Record<
   DirectTransferStatus,
   { label: string; cls: string; dot: string }
@@ -81,15 +86,15 @@ function isTerminalTransferError(err: unknown): boolean {
   );
 }
 
-export function InboxPanel({
+/** The transfers sent to this computer: the body of their list, and the preview to show over it. */
+export function useInbox({
   state,
-  tabs,
   answerRef,
-  onBackHome,
   onAnnounceStatus,
   onDialogueChange,
   onLoadingChange,
-}: InboxPanelProps) {
+  active = true,
+}: InboxOptions) {
   const canLoad = state.status === 'APPROVED';
   const [pending, setPending] = useState<DirectTransferDto[]>(
     () => (canLoad && answerRef?.current?.pending) || [],
@@ -166,11 +171,20 @@ export function InboxPanel({
     void loadInbox(isFirst ? 'initial' : 'silent');
   }, [loadInbox, pendingSignature]);
 
+  // Opening its tab brings the list up to date.
+  const wasActiveRef = useRef(active);
   useEffect(() => {
+    const opened = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (opened) void loadInbox('initial');
+  }, [active, loadInbox]);
+
+  useEffect(() => {
+    if (!active) return;
     onDialogueChange?.(
       inboxDialogueFor(loading, loadError !== null, pending.length, history.length),
     );
-  }, [history.length, loadError, loading, onDialogueChange, pending.length]);
+  }, [active, history.length, loadError, loading, onDialogueChange, pending.length]);
 
   useEffect(() => onLoadingChange?.(loading), [loading, onLoadingChange]);
 
@@ -236,18 +250,12 @@ export function InboxPanel({
   const isEmpty = !loading && loadError === null && pending.length === 0 && history.length === 0;
   const isBusyAny = busyAction !== null || state.receiving !== null;
 
-  return (
-    <>
-      <PanelFrame
-        testId="desk-inbox-panel"
-        title="전송 목록"
-        onBackHome={onBackHome}
-        onRefresh={canLoad ? () => void loadInbox('refresh') : undefined}
-        refreshing={refreshing}
-        beforeScroll={tabs}
-        bodyClass="inbox-list"
-        bodyTestId="desk-inbox-list"
-      >
+  return {
+    loading,
+    refreshing,
+    onRefresh: canLoad ? () => void loadInbox('refresh') : undefined,
+    body: (
+      <>
         {loadError !== null && <RoseNotice>{loadError}</RoseNotice>}
 
               {loading ? (
@@ -475,16 +483,36 @@ export function InboxPanel({
                   )}
                 </>
         )}
-      </PanelFrame>
+      </>
+    ),
+    preview: previewIndex >= 0 && (
+      <LightboxModal
+        files={previewFiles.map((file) => ({ ...file, bundleId: file.transferId }))}
+        initialIndex={previewIndex}
+        onClose={() => setPreviewTarget(null)}
+        readOnly
+      />
+    ),
+  };
+}
 
-      {previewIndex >= 0 && (
-        <LightboxModal
-          files={previewFiles.map((file) => ({ ...file, bundleId: file.transferId }))}
-          initialIndex={previewIndex}
-          onClose={() => setPreviewTarget(null)}
-          readOnly
-        />
-      )}
+export function InboxPanel({ tabs, onBackHome, ...options }: InboxPanelProps) {
+  const { refreshing, onRefresh, body, preview } = useInbox(options);
+  return (
+    <>
+      <PanelFrame
+        testId="desk-inbox-panel"
+        title="전송 목록"
+        onBackHome={onBackHome}
+        onRefresh={onRefresh}
+        refreshing={refreshing}
+        beforeScroll={tabs}
+        bodyClass="inbox-list"
+        bodyTestId="desk-inbox-list"
+      >
+        {body}
+      </PanelFrame>
+      {preview}
     </>
   );
 }

@@ -24,7 +24,8 @@ interface PanelFrameProps
   pcFooter?: ReactNode;
   /** Takes the place of the scrolling body on PC. */
   customBody?: ReactNode;
-  tight?: boolean;
+  /** Pages of the tabs, which take the place of the scrolling body on mobile and PC. */
+  slideBody?: ReactNode;
   /** Class of the scrolling body. */
   bodyClass?: string;
   /** Test id placed on the scrolling body. */
@@ -46,7 +47,7 @@ export function PanelFrame({
   mobileFooter,
   pcFooter,
   customBody,
-  tight = false,
+  slideBody,
   bodyClass = '',
   bodyTestId,
   ...dropHandlers
@@ -104,11 +105,13 @@ export function PanelFrame({
         </header>
         {beforeScroll}
         {/* The same depth as on PC, so that turning a phone keeps an open preview playing. */}
-        <div className="mobile-panel-body">
-          <div className={`inner-scroll ${bodyClass}`} data-testid={bodyTestId}>
-            {children}
+        {slideBody ?? (
+          <div className="mobile-panel-body">
+            <div className={`inner-scroll ${bodyClass}`} data-testid={bodyTestId}>
+              {children}
+            </div>
           </div>
-        </div>
+        )}
         {mobileFooter}
       </section>
     );
@@ -129,12 +132,9 @@ export function PanelFrame({
         )}
       </header>
       {beforeScroll}
-      {customBody ?? (
+      {slideBody ?? customBody ?? (
         <div className="pc-panel-body">
-          <div
-            className={`pc-panel-scroll ${tight ? 'tight' : ''} ${bodyClass}`}
-            data-testid={bodyTestId}
-          >
+          <div className={`pc-panel-scroll ${bodyClass}`} data-testid={bodyTestId}>
             {children}
           </div>
         </div>

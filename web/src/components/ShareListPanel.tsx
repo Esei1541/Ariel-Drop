@@ -156,19 +156,12 @@ function ShareCard({
   );
 }
 
-/** Transfer list with the links to bundles. The desktop app has `tabs` to its inbox above them. */
-export function ShareListPanel({
+/** The links to bundles: the body of their list, and the dialogs to show over it. */
+export function useShareList({
   shares,
-  canLoad,
-  tabs,
-  onBackHome,
   onAnnounceStatus,
-}: Pick<PanelCommonProps, 'onBackHome' | 'onAnnounceStatus'> & {
-  shares: SharesState;
-  canLoad: boolean;
-  tabs?: ReactNode;
-}) {
-  const { items, clockOffset, loading, refreshing, error, setError, load, change } = shares;
+}: Pick<PanelCommonProps, 'onAnnounceStatus'> & { shares: SharesState }) {
+  const { items, clockOffset, loading, error, setError, load, change } = shares;
   const [editing, setEditing] = useState<ShareDto | null>(null);
   const [revoking, setRevoking] = useState<ShareDto | null>(null);
   const [busy, setBusy] = useState(false);
@@ -189,59 +182,87 @@ export function ShareListPanel({
     setRevoking(null);
   };
 
-  return (
-    <PanelFrame
-      testId="transfer-panel"
-      title="전송 목록"
-      onBackHome={onBackHome}
-      onRefresh={canLoad ? () => void load() : undefined}
-      refreshing={refreshing}
-      beforeScroll={tabs}
-      bodyClass="inbox-list"
-    >
-      {error !== null && (
-        <div role="alert" className="notice-banner rose">
-          {error}
-        </div>
-      )}
-      {loading ? (
-        <ListCenter title="공유 목록을 불러오는 중이에요..." loading testId="shares-loading" />
-      ) : items.length === 0 ? (
-        error === null && <ListCenter title="공유 중인 링크가 없어요" testId="shares-empty" />
-      ) : (
-        items.map((share) => (
-          <ShareCard
-            key={share.id}
-            share={share}
-            now={Date.now() + clockOffset}
-            onEdit={() => setEditing(share)}
-            onRevoke={() => setRevoking(share)}
+  return {
+    body: (
+      <>
+        {error !== null && (
+          <div role="alert" className="notice-banner rose">
+            {error}
+          </div>
+        )}
+        {loading ? (
+          <ListCenter title="공유 목록을 불러오는 중이에요..." loading testId="shares-loading" />
+        ) : items.length === 0 ? (
+          error === null && <ListCenter title="공유 중인 링크가 없어요" testId="shares-empty" />
+        ) : (
+          items.map((share) => (
+            <ShareCard
+              key={share.id}
+              share={share}
+              now={Date.now() + clockOffset}
+              onEdit={() => setEditing(share)}
+              onRevoke={() => setRevoking(share)}
+            />
+          ))
+        )}
+      </>
+    ),
+    dialogs: (
+      <>
+        {editing && (
+          <EditShareDialog
+            share={editing}
+            clockOffset={clockOffset}
+            onClose={() => setEditing(null)}
+            onSaved={(saved) => {
+              change((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+              setEditing(null);
+              onAnnounceStatus?.('바꿔 뒀어요. 링크는 그대로 쓰면 돼요.', 'smile');
+            }}
           />
-        ))
-      )}
+        )}
+        {revoking && (
+          <AlertDialog
+            title={`'${shareHeading(revoking)}' 링크를 회수할까요?`}
+            text="이 링크로는 더 이상 받을 수 없게 됩니다."
+            confirmLabel="회수"
+            busy={busy}
+            onConfirm={() => void revoke(revoking)}
+            onCancel={() => setRevoking(null)}
+          />
+        )}
+      </>
+    ),
+  };
+}
 
-      {editing && (
-        <EditShareDialog
-          share={editing}
-          clockOffset={clockOffset}
-          onClose={() => setEditing(null)}
-          onSaved={(saved) => {
-            change((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
-            setEditing(null);
-            onAnnounceStatus?.('바꿔 뒀어요. 링크는 그대로 쓰면 돼요.', 'smile');
-          }}
-        />
-      )}
-      {revoking && (
-        <AlertDialog
-          title={`'${shareHeading(revoking)}' 링크를 회수할까요?`}
-          text="이 링크로는 더 이상 받을 수 없게 됩니다."
-          confirmLabel="회수"
-          busy={busy}
-          onConfirm={() => void revoke(revoking)}
-          onCancel={() => setRevoking(null)}
-        />
-      )}
-    </PanelFrame>
+/** Transfer list with the links to bundles. `tabs` go above them. */
+export function ShareListPanel({
+  shares,
+  canLoad,
+  tabs,
+  onBackHome,
+  onAnnounceStatus,
+}: Pick<PanelCommonProps, 'onBackHome' | 'onAnnounceStatus'> & {
+  shares: SharesState;
+  canLoad: boolean;
+  tabs?: ReactNode;
+}) {
+  const { body, dialogs } = useShareList({ shares, onAnnounceStatus });
+  return (
+    <>
+      <PanelFrame
+        testId="transfer-panel"
+        title="전송 목록"
+        onBackHome={onBackHome}
+        onRefresh={canLoad ? () => void shares.load() : undefined}
+        refreshing={shares.refreshing}
+        beforeScroll={tabs}
+        bodyClass="inbox-list"
+      >
+        {body}
+      </PanelFrame>
+      {dialogs}
+    </>
   );
 }

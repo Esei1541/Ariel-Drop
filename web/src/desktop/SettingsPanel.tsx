@@ -3,10 +3,12 @@ import { fetchDirectTransferTargets } from '../api/client';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
 import { QualityTabs } from '../components/QualityTabs';
-import { SettingsTabs, useSettingsTab } from '../components/SettingsTabs';
+import { SettingsTabs, useSettingsTab, type SettingsTab } from '../components/SettingsTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from '../components/ShareSettingsCard';
 import { SnsSettingsCard } from '../components/SnsSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
+import { TabSlide } from '../components/TabSlide';
+import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { DirectTransferTargetDto } from '../types/api';
 import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopQuickSend, type DesktopState } from './bridge';
@@ -145,6 +147,8 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
 }
 
 type QuickSendProps = Omit<SettingsPanelProps, 'onBackHome'>;
+/** The tab of the cards is open. The cards stay in the page behind the other tabs. */
+type TabCardsProps = QuickSendProps & { active: boolean };
 
 /** The quick send settings and how to change them. */
 function useQuickSend({ state, onAnnounceStatus }: QuickSendProps) {
@@ -177,10 +181,13 @@ function useQuickSend({ state, onAnnounceStatus }: QuickSendProps) {
   return { quickSend, saving, error, setError, save };
 }
 
-function QuickSendCard({ state, onAnnounceStatus }: QuickSendProps) {
+function QuickSendCard({ state, onAnnounceStatus, active }: TabCardsProps) {
   const { quickSend, saving, error, setError, save } = useQuickSend({ state, onAnnounceStatus });
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(false);
+
+  // Another tab ends the error of the last try.
+  useEffect(() => setError(null), [active, setError]);
 
   const loadTargets = useCallback(async () => {
     setLoadingTargets(true);
@@ -329,12 +336,18 @@ const SHORTCUT_CARDS: { kicker: string; testId: string; rows: ShortcutRow[] }[] 
 const SHORTCUT_ROWS = SHORTCUT_CARDS.flatMap(({ rows }) => rows);
 
 /** The global shortcuts. They can be changed while quick send is off, too. */
-function ShortcutCards({ state, onAnnounceStatus }: QuickSendProps) {
+function ShortcutCards({ state, onAnnounceStatus, active }: TabCardsProps) {
   const { quickSend, saving, error, setError, save } = useQuickSend({ state, onAnnounceStatus });
   const platform = state.osMenu?.platform ?? 'other';
   const [recording, setRecording] = useState<ShortcutField | null>(null);
   /** The shortcut recorded last, whose card shows the error. */
   const [recorded, setRecorded] = useState<ShortcutField | null>(null);
+
+  // Another tab ends a recording and the error of the last one.
+  useEffect(() => {
+    setRecording(null);
+    setError(null);
+  }, [active, setError]);
 
   const record = (field: ShortcutField, accelerator: string) => {
     setRecorded(field);
@@ -447,7 +460,7 @@ function ShortcutCards({ state, onAnnounceStatus }: QuickSendProps) {
   ));
 }
 
-function GeneralCards({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBackHome'>) {
+function GeneralCards({ state, onAnnounceStatus, active }: TabCardsProps) {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [osMenuError, setOsMenuError] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -611,12 +624,14 @@ function GeneralCards({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onB
       </div>
       {/* Only an approved device gets an answer about the devices to send to. */}
       {state.status === 'APPROVED' && (
-        <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} />
+        <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} active={active} />
       )}
       <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
     </>
   );
 }
+
+const TABS: SettingsTab[] = ['general', 'shortcuts', 'server'];
 
 export function SettingsPanel({
   state,
@@ -625,27 +640,55 @@ export function SettingsPanel({
   focusShareAddress,
   ...storageProps
 }: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
+  const isMobile = useIsMobileViewport();
   const { tab, pickTab, focusAddress } = useSettingsTab(focusShareAddress);
+  const asksForAddress = focusAddress && tab === 'server';
+  const pick = (next: SettingsTab) => {
+    if (next !== tab) pickTab(next);
+  };
+  const cardProps = { state, onAnnounceStatus };
   return (
     <DeskFrame
       testId="desk-settings-panel"
       title="설정"
       onBackHome={onBackHome}
-      tabs={
-        <SettingsTabs tabs={['general', 'shortcuts', 'server']} active={tab} onPick={pickTab} />
+      tabs={<SettingsTabs tabs={TABS} active={tab} onPick={pick} />}
+      slideBody={
+        <TabSlide
+          activeIndex={TABS.indexOf(tab)}
+          onPick={(index) => pick(TABS[index]!)}
+          scrollClass={isMobile ? 'inner-scroll desk-mobile-scroll' : 'desk-panel-body'}
+          resetScrollOnEnter
+          pages={[
+            {
+              key: 'general',
+              content: <GeneralCards {...cardProps} active={tab === 'general'} />,
+            },
+            {
+              key: 'shortcuts',
+              content: <ShortcutCards {...cardProps} active={tab === 'shortcuts'} />,
+            },
+            {
+              key: 'server',
+              // Only an approved device gets an answer about these settings.
+              content: state.status === 'APPROVED' && (
+                <>
+                  <StorageSettingsCard {...storageProps} />
+                  <ShareSettingsCard
+                    onAnnounceStatus={onAnnounceStatus}
+                    focusShareAddress={asksForAddress}
+                    active={tab === 'server'}
+                  />
+                  <SnsSettingsCard
+                    onAnnounceStatus={onAnnounceStatus}
+                    active={tab === 'server'}
+                  />
+                </>
+              ),
+            },
+          ]}
+        />
       }
-      bodyKey={tab}
-    >
-      {tab === 'general' && <GeneralCards state={state} onAnnounceStatus={onAnnounceStatus} />}
-      {tab === 'shortcuts' && <ShortcutCards state={state} onAnnounceStatus={onAnnounceStatus} />}
-      {/* Only an approved device gets an answer about these settings. */}
-      {tab === 'server' && state.status === 'APPROVED' && (
-        <>
-          <StorageSettingsCard {...storageProps} />
-          <ShareSettingsCard onAnnounceStatus={onAnnounceStatus} focusShareAddress={focusAddress} />
-          <SnsSettingsCard onAnnounceStatus={onAnnounceStatus} />
-        </>
-      )}
-    </DeskFrame>
+    />
   );
 }

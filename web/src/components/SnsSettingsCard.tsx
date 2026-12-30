@@ -124,28 +124,57 @@ function ManualForm({
  * Settings card with the logins that the server uses to read posts. The desktop app opens the login
  * page of the service, and a browser takes the cookies by hand.
  */
-export function SnsSettingsCard({ onAnnounceStatus }: Pick<PanelCommonProps, 'onAnnounceStatus'>) {
+export function SnsSettingsCard({
+  onAnnounceStatus,
+  active = true,
+}: Pick<PanelCommonProps, 'onAnnounceStatus'> & { active?: boolean }) {
   const [sessions, setSessions] = useState<SnsSessionsDto | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openForm, setOpenForm] = useState<SnsSessionProvider | null>(null);
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const wasActiveRef = useRef(active);
 
-  useEffect(() => {
-    let left = false;
-    const stop = isDesktop ? desktop.onSnsSessions(setSessions) : undefined;
+  const loadSessions = () => {
+    const seq = ++loadSeqRef.current;
+    setLoadFailed(false);
+    setError(null);
     getSnsSessions().then(
       (loaded) => {
-        if (!left) setSessions(loaded);
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setSessions(loaded);
       },
       () => {
-        if (!left) setError('SNS 로그인 상태를 불러오지 못했습니다');
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setLoadFailed(true);
+        setError('SNS 로그인 상태를 불러오지 못했습니다');
       },
     );
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const stop = isDesktop ? desktop.onSnsSessions(setSessions) : undefined;
+    loadSessions();
     return () => {
-      left = true;
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
       stop?.();
     };
   }, []);
+
+  // Leaving clears any typed cookie form; returning retries if loading failed while hidden.
+  useEffect(() => {
+    const opened = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (!active) {
+      setOpenForm(null);
+      return;
+    }
+    if (opened && sessions === null && loadFailed) loadSessions();
+  }, [active, loadFailed, sessions]);
 
   /** Runs a change of the logins, of which the server answers with the new state. */
   const change = async (work: () => Promise<SnsSessionsDto>, announcement: string) => {
