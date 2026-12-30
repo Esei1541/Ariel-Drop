@@ -6,4 +6,8 @@
     <cache-path
         name="document_copies"
         path="document_copies/" />
+    <!-- Saved files of Android 9 and older, which are opened from a notification. -->
+    <external-path
+        name="saved_downloads"
+        path="Download/ArielDrop/" />
 </paths>

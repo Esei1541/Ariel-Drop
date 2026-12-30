@@ -1,5 +1,6 @@
 package com.arieldrop.app.core.model
 
+import android.net.Uri
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -592,9 +593,24 @@ data class TransferProgress(
     val totalBytes: Long,
 )
 
+/** A saved file that another app can open. */
+data class SavedFileRef(
+    val uri: Uri,
+    val mimeType: String,
+)
+
+/** Where a received transfer was saved, as kept until the server has confirmed the receipt. */
+@Serializable
+data class SavedLocation(
+    val fileUri: String? = null,
+    val mimeType: String? = null,
+    val folderTreeUri: String? = null,
+)
+
 data class SavedFileResult(
     val fileName: String,
     val locationLabel: String,
+    val savedFile: SavedFileRef? = null,
 )
 
 data class SaveAllReport(

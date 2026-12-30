@@ -27,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.FileDto
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.ui.components.ArielIcon
@@ -120,9 +119,6 @@ fun UploadScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (state.deviceStatus != DeviceStatus.APPROVED) {
-                    UnapprovedCard(onIntent, buttonTag = "upload_go_connection_button")
-                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -25,6 +25,7 @@ import com.arieldrop.app.core.model.PublicDeviceDto
 import com.arieldrop.app.core.model.PublicKeyInfo
 import com.arieldrop.app.core.model.SaveAllReport
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.SavedLocation
 import com.arieldrop.app.core.model.ShareAddressDto
 import com.arieldrop.app.core.model.ShareChange
 import com.arieldrop.app.core.model.ShareDto
@@ -80,6 +81,8 @@ interface DevicePreferencesStore {
     fun savePendingAckVerifiedFiles(transferId: String, files: List<VerifiedFileHash>) = Unit
     fun getPendingAckSenderName(transferId: String): String? = null
     fun savePendingAckSenderName(transferId: String, senderName: String) = Unit
+    fun getPendingAckSavedLocation(transferId: String): SavedLocation? = null
+    fun savePendingAckSavedLocation(transferId: String, location: SavedLocation) = Unit
     fun clearPendingAck(transferId: String) = Unit
 
     /** Storage picked on the lobby. */

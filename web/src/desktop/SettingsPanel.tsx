@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { fetchDirectTransferTargets } from '../api/client';
 import { Icon } from '../components/Icon';
 import type { PanelCommonProps } from '../components/panelTypes';
 import { QualityTabs } from '../components/QualityTabs';
+import { SettingsTabs, useSettingsTab } from '../components/SettingsTabs';
 import { ShareSettingsCard, type ShareSettingsCardProps } from '../components/ShareSettingsCard';
 import { SnsSettingsCard } from '../components/SnsSettingsCard';
 import { StorageSettingsCard, type StorageSettingsCardProps } from '../components/StorageSettingsCard';
@@ -11,10 +12,13 @@ import { formatBytes, getStoragePercent } from '../utils/format';
 import { desktop, desktopErrorMessage, type DesktopQuickSend, type DesktopState } from './bridge';
 import { DeskFrame, RoseNotice } from './DeskFrame';
 import {
+  DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT,
+  DEFAULT_QUICK_BROWSER_SEND_SHORTCUT,
   DEFAULT_QUICK_SAVE_SHORTCUT,
   DEFAULT_QUICK_SEND_SHORTCUT,
   eventToAccelerator,
   formatShortcutLabel,
+  isSameShortcut,
 } from './shortcut';
 
 interface SettingsPanelProps extends Pick<PanelCommonProps, 'onBackHome' | 'onAnnounceStatus'> {
@@ -140,22 +144,43 @@ function UpdateCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBac
   );
 }
 
-function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBackHome'>) {
+type QuickSendProps = Omit<SettingsPanelProps, 'onBackHome'>;
+
+/** The quick send settings and how to change them. */
+function useQuickSend({ state, onAnnounceStatus }: QuickSendProps) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saved = state.quickSend;
   const quickSend: DesktopQuickSend = {
-    enabled: state.quickSend?.enabled ?? false,
-    shortcut: state.quickSend?.shortcut ?? DEFAULT_QUICK_SEND_SHORTCUT,
-    saveShortcut: state.quickSend?.saveShortcut ?? DEFAULT_QUICK_SAVE_SHORTCUT,
-    targetDeviceId: state.quickSend?.targetDeviceId ?? null,
-    targetDeviceName: state.quickSend?.targetDeviceName ?? null,
+    enabled: saved?.enabled ?? false,
+    shortcut: saved?.shortcut ?? DEFAULT_QUICK_SEND_SHORTCUT,
+    saveShortcut: saved?.saveShortcut ?? DEFAULT_QUICK_SAVE_SHORTCUT,
+    browserSendShortcut: saved?.browserSendShortcut ?? DEFAULT_QUICK_BROWSER_SEND_SHORTCUT,
+    browserSaveShortcut: saved?.browserSaveShortcut ?? DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT,
+    targetDeviceId: saved?.targetDeviceId ?? null,
+    targetDeviceName: saved?.targetDeviceName ?? null,
   };
-  const platform = state.osMenu?.platform ?? 'other';
+
+  const save = async (changes: Partial<DesktopQuickSend>, announce?: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await desktop.setQuickSend({ ...quickSend, ...changes });
+      if (announce) onAnnounceStatus?.(announce, 'smile');
+    } catch (err) {
+      setError(desktopErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return { quickSend, saving, error, setError, save };
+}
+
+function QuickSendCard({ state, onAnnounceStatus }: QuickSendProps) {
+  const { quickSend, saving, error, setError, save } = useQuickSend({ state, onAnnounceStatus });
   const [targets, setTargets] = useState<DirectTransferTargetDto[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(false);
-  const [recording, setRecording] = useState<'send' | 'save' | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const sendRecordBtnRef = useRef<HTMLButtonElement | null>(null);
-  const saveRecordBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const loadTargets = useCallback(async () => {
     setLoadingTargets(true);
@@ -173,42 +198,161 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
     if (state.status === 'APPROVED') void loadTargets();
   }, [state.status, state.online, loadTargets]);
 
-  const applyQuickSend = async (next: DesktopQuickSend, announce?: string) => {
-    setSaving(true);
-    setLocalError(null);
-    try {
-      await desktop.setQuickSend(next);
-      if (announce) onAnnounceStatus?.(announce, 'smile');
-    } catch (err) {
-      setLocalError(desktopErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleToggle = (enabled: boolean) => {
-    void applyQuickSend(
-      { ...quickSend, enabled },
-      enabled ? '클립보드 전역 단축키를 켜 뒀어요.' : '클립보드 전역 단축키를 꺼 뒀어요.',
+    if (enabled && quickSend.targetDeviceId === null) {
+      setError('전송할 대상 기기를 먼저 선택해 주세요.');
+      return;
+    }
+    void save(
+      { enabled },
+      enabled ? '빠른 전송 단축키를 켜 뒀어요.' : '빠른 전송 단축키를 꺼 뒀어요.',
     );
   };
 
   const handleTargetChange = (deviceId: string) => {
     const picked = targets.find((device) => device.id === deviceId) ?? null;
-    const next: DesktopQuickSend = {
-      ...quickSend,
-      enabled: picked ? quickSend.enabled : false,
-      targetDeviceId: picked?.id ?? null,
-      targetDeviceName: picked?.name ?? null,
-    };
-    void applyQuickSend(
-      next,
+    void save(
+      {
+        enabled: picked ? quickSend.enabled : false,
+        targetDeviceId: picked?.id ?? null,
+        targetDeviceName: picked?.name ?? null,
+      },
       picked ? `단축키 전송 대상을 ${picked.name}으로 맞춰 뒀어요.` : undefined,
     );
   };
 
-  const recordContextRef = useRef({ quickSend, platform, applyQuickSend, recording });
-  recordContextRef.current = { quickSend, platform, applyQuickSend, recording };
+  const hasSavedMissingTarget =
+    quickSend.targetDeviceId !== null &&
+    !targets.some((device) => device.id === quickSend.targetDeviceId);
+  const shownError = error ?? state.quickSendError ?? null;
+
+  return (
+    <div className="inner-card desk-quick" data-testid="desk-quick-send-card">
+      <div className="section-kicker">QUICK SEND</div>
+      <div className="desk-row">
+        <div>
+          <div className="desk-title">빠른 전송 단축키 사용</div>
+          <div className="desk-sub">
+            단축키를 통해 클립보드와 브라우저에서 미디어를 추출 및 전송
+          </div>
+        </div>
+        <Toggle
+          label="빠른 전송 단축키 사용"
+          checked={quickSend.enabled}
+          disabled={saving}
+          onChange={handleToggle}
+        />
+      </div>
+      <div className="desk-divider" />
+      <label className="desk-sub flush block" htmlFor="desk-quick-send-target">
+        직접 전송 단축키로 보낼 기기
+      </label>
+      <select
+        id="desk-quick-send-target"
+        data-testid="desk-quick-send-target"
+        className="ariel-input desk-select"
+        value={quickSend.targetDeviceId ?? ''}
+        disabled={saving}
+        onChange={(event) => handleTargetChange(event.target.value)}
+      >
+        <option value="">
+          {loadingTargets && targets.length === 0 ? '기기 목록 불러오는 중...' : '전송할 기기 선택'}
+        </option>
+        {hasSavedMissingTarget && (
+          <option value={quickSend.targetDeviceId ?? ''}>
+            {quickSend.targetDeviceName ?? quickSend.targetDeviceId}
+          </option>
+        )}
+        {targets.map((device) => (
+          <option key={device.id} value={device.id}>
+            {device.name}
+          </option>
+        ))}
+      </select>
+      {shownError !== null && (
+        <div className="desk-notice">
+          <RoseNotice>{shownError}</RoseNotice>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type ShortcutField = 'shortcut' | 'saveShortcut' | 'browserSendShortcut' | 'browserSaveShortcut';
+
+interface ShortcutRow {
+  field: ShortcutField;
+  label: string;
+  /** What Ariel calls it. */
+  name: string;
+  testId: string;
+}
+
+const SHORTCUT_CARDS: { kicker: string; testId: string; rows: ShortcutRow[] }[] = [
+  {
+    kicker: 'CLIPBOARD',
+    testId: 'desk-clipboard-shortcuts-card',
+    rows: [
+      {
+        field: 'shortcut',
+        label: '다른 기기에 전송',
+        name: '다른 기기에 전송',
+        testId: 'desk-quick-send',
+      },
+      {
+        field: 'saveShortcut',
+        label: '지금 기기에 저장',
+        name: '지금 기기에 저장',
+        testId: 'desk-quick-save',
+      },
+    ],
+  },
+  {
+    kicker: 'BROWSER',
+    testId: 'desk-browser-shortcuts-card',
+    rows: [
+      {
+        field: 'browserSendShortcut',
+        label: '현재 페이지의 미디어를 다른 기기에 전송',
+        name: '현재 페이지 전송',
+        testId: 'desk-browser-send',
+      },
+      {
+        field: 'browserSaveShortcut',
+        label: '현재 페이지의 미디어를 지금 기기에 저장',
+        name: '현재 페이지 저장',
+        testId: 'desk-browser-save',
+      },
+    ],
+  },
+];
+const SHORTCUT_ROWS = SHORTCUT_CARDS.flatMap(({ rows }) => rows);
+
+/** The global shortcuts. They can be changed while quick send is off, too. */
+function ShortcutCards({ state, onAnnounceStatus }: QuickSendProps) {
+  const { quickSend, saving, error, setError, save } = useQuickSend({ state, onAnnounceStatus });
+  const platform = state.osMenu?.platform ?? 'other';
+  const [recording, setRecording] = useState<ShortcutField | null>(null);
+  /** The shortcut recorded last, whose card shows the error. */
+  const [recorded, setRecorded] = useState<ShortcutField | null>(null);
+
+  const record = (field: ShortcutField, accelerator: string) => {
+    setRecorded(field);
+    const taken = SHORTCUT_ROWS.some(
+      (row) => row.field !== field && isSameShortcut(quickSend[row.field], accelerator, platform),
+    );
+    if (taken) {
+      setError('다른 단축키와 같은 조합은 쓸 수 없어요.');
+      return;
+    }
+    const { name } = SHORTCUT_ROWS.find((row) => row.field === field)!;
+    void save(
+      { [field]: accelerator },
+      `${name} 단축키를 ${formatShortcutLabel(accelerator, platform)}로 바꿨어요.`,
+    );
+  };
+  const recordContextRef = useRef({ platform, record });
+  recordContextRef.current = { platform, record };
 
   const isRecording = recording !== null;
 
@@ -234,34 +378,16 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
         setRecording(null);
         return;
       }
-      const {
-        quickSend: current,
-        platform: currentPlatform,
-        applyQuickSend: save,
-        recording: target,
-      } = recordContextRef.current;
-      if (!target) return;
-      const accel = eventToAccelerator(event, currentPlatform);
-      if (!accel) return;
+      const context = recordContextRef.current;
+      const accelerator = eventToAccelerator(event, context.platform);
+      if (!accelerator) return;
       handled = true;
       setRecording(null);
-      const next =
-        target === 'send' ? { ...current, shortcut: accel } : { ...current, saveShortcut: accel };
-      const label = formatShortcutLabel(accel, currentPlatform);
-      const announce =
-        target === 'send'
-          ? `다른 기기에 전송 단축키를 ${label}로 바꿨어요.`
-          : `지금 기기에 저장 단축키를 ${label}로 바꿨어요.`;
-      void save(next, announce);
+      context.record(recording, accelerator);
     };
     const handleOutsidePointerDown = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        (sendRecordBtnRef.current?.contains(event.target) ||
-          saveRecordBtnRef.current?.contains(event.target))
-      ) {
-        return;
-      }
+      // The buttons switch the recording by themselves.
+      if (event.target instanceof Element && event.target.closest('[data-shortcut-record]')) return;
       setRecording(null);
     };
     window.addEventListener('keydown', handleKeyDown, true);
@@ -274,125 +400,54 @@ function QuickSendCard({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'on
     };
   }, [recording, saving]);
 
-  const hasSavedMissingTarget =
-    quickSend.targetDeviceId !== null &&
-    !targets.some((device) => device.id === quickSend.targetDeviceId);
-  const error = localError ?? state.quickSendError ?? null;
-
-  return (
-    <div className="inner-card" data-testid="desk-quick-send-card">
-      <div className="section-kicker">QUICK SEND</div>
-      <div className="desk-row">
-        <div>
-          <div className="desk-title">클립보드 전역 단축키</div>
-          <div className="desk-sub">
-            복사한 파일, 캡처 이미지, SNS 링크를 전송하거나 SNS 미디어를 바로 저장
-          </div>
-        </div>
-        <Toggle
-          label="클립보드 전역 단축키"
-          checked={quickSend.enabled}
-          disabled={saving}
-          onChange={handleToggle}
-        />
-      </div>
-      <div className="desk-divider" />
-      <div className="desk-row">
-        <div className="desk-grow">
-          <label className="desk-sub flush" htmlFor="desk-quick-send-target">
-            전송할 기기
-          </label>
-          <select
-            id="desk-quick-send-target"
-            aria-label="전송할 기기"
-            data-testid="desk-quick-send-target"
-            className="ariel-input desk-select"
-            value={quickSend.targetDeviceId ?? ''}
-            disabled={saving}
-            onChange={(event) => handleTargetChange(event.target.value)}
-          >
-            <option value="">
-              {loadingTargets && targets.length === 0
-                ? '기기 목록 불러오는 중...'
-                : '전송할 기기 선택'}
-            </option>
-            {hasSavedMissingTarget && (
-              <option value={quickSend.targetDeviceId ?? ''}>
-                {quickSend.targetDeviceName ?? quickSend.targetDeviceId}
-              </option>
-            )}
-            {targets.map((device) => (
-              <option key={device.id} value={device.id}>
-                {device.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div className="desk-divider" />
-      <div className="desk-row">
-        <div className="desk-grow">
-          <div className="desk-sub flush">다른 기기에 전송</div>
-          <div className="desk-shortcut-value" data-testid="desk-quick-send-shortcut">
-            {recording === 'send'
-              ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
-              : formatShortcutLabel(quickSend.shortcut, platform)}
-          </div>
-        </div>
-        <button
-          ref={sendRecordBtnRef}
-          type="button"
-          className={`ariel-btn small ${recording === 'send' ? 'royal' : 'pearl'}`}
-          data-testid="desk-quick-send-record"
-          disabled={saving}
-          onClick={() => {
-            setLocalError(null);
-            setRecording((prev) => (prev === 'send' ? null : 'send'));
-          }}
-        >
-          {recording === 'send' ? '입력 대기' : '변경'}
-        </button>
-      </div>
-      <div className="desk-divider" />
-      <div className="desk-row">
-        <div className="desk-grow">
-          <div className="desk-sub flush">지금 기기에 저장</div>
-          <div className="desk-shortcut-value" data-testid="desk-quick-save-shortcut">
-            {recording === 'save'
-              ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
-              : formatShortcutLabel(quickSend.saveShortcut, platform)}
-          </div>
-        </div>
-        <button
-          ref={saveRecordBtnRef}
-          type="button"
-          className={`ariel-btn small ${recording === 'save' ? 'royal' : 'pearl'}`}
-          data-testid="desk-quick-save-record"
-          disabled={saving}
-          onClick={() => {
-            setLocalError(null);
-            setRecording((prev) => (prev === 'save' ? null : 'save'));
-          }}
-        >
-          {recording === 'save' ? '입력 대기' : '변경'}
-        </button>
-      </div>
-      {error !== null && (
+  return SHORTCUT_CARDS.map(({ kicker, testId: cardTestId, rows }) => (
+    <div key={kicker} className="inner-card desk-quick" data-testid={cardTestId}>
+      <div className="section-kicker">{kicker}</div>
+      {rows.map(({ field, label, testId }, index) => {
+        const waiting = recording === field;
+        return (
+          <Fragment key={field}>
+            {index > 0 && <div className="desk-divider" />}
+            <div className="desk-row">
+              <div className="desk-grow">
+                <div className="desk-sub flush">{label}</div>
+                <div
+                  className={`desk-shortcut-value ${waiting ? 'waiting' : ''}`}
+                  data-testid={`${testId}-shortcut`}
+                >
+                  {waiting
+                    ? '조합 키와 일반 키를 누르세요 (Esc 취소)'
+                    : formatShortcutLabel(quickSend[field], platform)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`ariel-btn small ${waiting ? 'royal' : 'pearl'}`}
+                aria-label={`${label} 단축키 ${waiting ? '입력 대기' : '변경'}`}
+                data-testid={`${testId}-record`}
+                data-shortcut-record
+                disabled={saving}
+                onClick={() => {
+                  setError(null);
+                  setRecording(waiting ? null : field);
+                }}
+              >
+                {waiting ? '입력 대기' : '변경'}
+              </button>
+            </div>
+          </Fragment>
+        );
+      })}
+      {error !== null && rows.some(({ field }) => field === recorded) && (
         <div className="desk-notice">
           <RoseNotice>{error}</RoseNotice>
         </div>
       )}
     </div>
-  );
+  ));
 }
 
-export function SettingsPanel({
-  state,
-  onBackHome,
-  onAnnounceStatus,
-  focusShareAddress,
-  ...storageProps
-}: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
+function GeneralCards({ state, onAnnounceStatus }: Omit<SettingsPanelProps, 'onBackHome'>) {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [osMenuError, setOsMenuError] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -461,7 +516,7 @@ export function SettingsPanel({
       : '파일 우클릭 메뉴(Windows 11은 더 많은 옵션 표시)에 업로드와 직접 전송 추가';
 
   return (
-    <DeskFrame testId="desk-settings-panel" title="설정" onBackHome={onBackHome}>
+    <>
       <div className="inner-card">
         <div className="section-kicker">DIRECT TRANSFER</div>
         <div className="desk-row">
@@ -554,16 +609,43 @@ export function SettingsPanel({
           </>
         )}
       </div>
-      {/* Only an approved device gets an answer about these settings. */}
+      {/* Only an approved device gets an answer about the devices to send to. */}
       {state.status === 'APPROVED' && (
+        <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} />
+      )}
+      <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
+    </>
+  );
+}
+
+export function SettingsPanel({
+  state,
+  onBackHome,
+  onAnnounceStatus,
+  focusShareAddress,
+  ...storageProps
+}: SettingsPanelProps & StorageSettingsCardProps & ShareSettingsCardProps) {
+  const { tab, pickTab, focusAddress } = useSettingsTab(focusShareAddress);
+  return (
+    <DeskFrame
+      testId="desk-settings-panel"
+      title="설정"
+      onBackHome={onBackHome}
+      tabs={
+        <SettingsTabs tabs={['general', 'shortcuts', 'server']} active={tab} onPick={pickTab} />
+      }
+      bodyKey={tab}
+    >
+      {tab === 'general' && <GeneralCards state={state} onAnnounceStatus={onAnnounceStatus} />}
+      {tab === 'shortcuts' && <ShortcutCards state={state} onAnnounceStatus={onAnnounceStatus} />}
+      {/* Only an approved device gets an answer about these settings. */}
+      {tab === 'server' && state.status === 'APPROVED' && (
         <>
-          <QuickSendCard state={state} onAnnounceStatus={onAnnounceStatus} />
           <StorageSettingsCard {...storageProps} />
-          <ShareSettingsCard {...{ onAnnounceStatus, focusShareAddress }} />
+          <ShareSettingsCard onAnnounceStatus={onAnnounceStatus} focusShareAddress={focusAddress} />
           <SnsSettingsCard onAnnounceStatus={onAnnounceStatus} />
         </>
       )}
-      <UpdateCard state={state} onAnnounceStatus={onAnnounceStatus} />
     </DeskFrame>
   );
 }

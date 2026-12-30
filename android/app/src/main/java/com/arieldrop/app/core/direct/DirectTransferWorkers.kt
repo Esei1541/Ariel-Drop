@@ -101,6 +101,8 @@ class DirectTransferReceiveWorker(
                     transferId = transferId,
                     senderName = result.senderName,
                     fileCount = result.fileCount,
+                    firstFile = result.firstFile,
+                    folderTreeUri = result.folderTreeUri,
                 )
                 Result.success()
             }

@@ -30,6 +30,7 @@ export function PcHeader({
   storage,
   onPickStorage,
   onGoHome,
+  locked = false,
   status = <PrivatePill testId="pc-private-badge" />,
 }: {
   storages: StorageDto[];
@@ -37,6 +38,8 @@ export function PcHeader({
   /** Only the lobby changes the storage here. */
   onPickStorage?: (id: string) => void;
   onGoHome: () => void;
+  /** Desktop app without an approval: there is no storage to look at or change. */
+  locked?: boolean;
   status?: ReactNode;
 }) {
   return (
@@ -45,13 +48,16 @@ export function PcHeader({
         <Logo onGoHome={onGoHome} />
         {status}
       </div>
-      <div className="pc-storage-wrap">
+      <div
+        className={`pc-storage-wrap ${locked ? 'lobby-locked' : ''}`}
+        aria-disabled={locked || undefined}
+      >
         <StorageCard
           className="pc-storage-box"
           testId="pc-storage-gauge"
           storages={storages}
           storage={storage}
-          onPick={onPickStorage}
+          onPick={locked ? undefined : onPickStorage}
         />
       </div>
     </header>

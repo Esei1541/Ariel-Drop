@@ -197,6 +197,7 @@ describe('making a link', () => {
       '외부 공유 주소를 먼저 정해 주세요',
     );
     await pick('alert-confirm-btn');
+    expect(screen.getByTestId('settings-tab-server')).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByTestId('share-address-input')).toHaveFocus();
     expect(window.location.pathname).toBe('/settings');
   });
@@ -300,6 +301,7 @@ describe('address of the links', () => {
   const status = () => screen.getByTestId('share-address-status');
   const openSettings = async () => {
     await openAt('/settings');
+    await pick('settings-tab-server');
     await screen.findByTestId('share-address-status');
   };
 

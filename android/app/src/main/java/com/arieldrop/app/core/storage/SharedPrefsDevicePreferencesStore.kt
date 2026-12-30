@@ -6,6 +6,7 @@ import android.os.Build
 import com.arieldrop.app.BuildConfig
 import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.crypto.RequestSigner
+import com.arieldrop.app.core.model.SavedLocation
 import com.arieldrop.app.core.model.DeviceStatus
 import com.arieldrop.app.core.model.PendingAppUpdateInstall
 import com.arieldrop.app.core.model.StoredDeviceRegistration
@@ -177,10 +178,21 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
         prefs.edit().putString(PENDING_ACK_SENDER_PREFIX + transferId, senderName).apply()
     }
 
+    override fun getPendingAckSavedLocation(transferId: String): SavedLocation? {
+        val raw = prefs.getString(PENDING_ACK_LOCATION_PREFIX + transferId, null) ?: return null
+        return runCatching { prefsJson.decodeFromString(SavedLocation.serializer(), raw) }.getOrNull()
+    }
+
+    override fun savePendingAckSavedLocation(transferId: String, location: SavedLocation) {
+        val raw = prefsJson.encodeToString(SavedLocation.serializer(), location)
+        prefs.edit().putString(PENDING_ACK_LOCATION_PREFIX + transferId, raw).apply()
+    }
+
     override fun clearPendingAck(transferId: String) {
         prefs.edit()
             .remove(PENDING_ACK_PREFIX + transferId)
             .remove(PENDING_ACK_SENDER_PREFIX + transferId)
+            .remove(PENDING_ACK_LOCATION_PREFIX + transferId)
             .apply()
     }
 
@@ -230,6 +242,7 @@ class SharedPrefsDevicePreferencesStore(context: Context) : DevicePreferencesSto
         const val FIELD_SELECTED_STORAGE = "selectedStorage"
         const val PENDING_ACK_PREFIX = "direct_pending_ack."
         const val PENDING_ACK_SENDER_PREFIX = "direct_pending_ack_sender."
+        const val PENDING_ACK_LOCATION_PREFIX = "pending_ack_location_"
         const val KEY_PENDING_UPDATE_CODE = "pending_update_version_code"
         const val KEY_PENDING_UPDATE_NAME = "pending_update_version_name"
         const val KEY_PENDING_UPDATE_SHA = "pending_update_sha256"

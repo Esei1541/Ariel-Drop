@@ -141,5 +141,6 @@ export interface DirectTransferPanelProps
 
 export interface CharacterStageProps {
   dialogue: DialogueEntry;
-  onTapCharacter: () => void;
+  /** Without it the character does not answer to a tap. */
+  onTapCharacter?: () => void;
 }

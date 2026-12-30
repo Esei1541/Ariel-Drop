@@ -418,20 +418,31 @@ fn set_os_menu(app: AppHandle, enabled: bool) -> Result<()> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn set_quick_send(
     app: AppHandle,
     engine: App<'_>,
     enabled: bool,
     shortcut: String,
     save_shortcut: Option<String>,
+    browser_send_shortcut: Option<String>,
+    browser_save_shortcut: Option<String>,
     target_device_id: Option<String>,
     target_device_name: Option<String>,
 ) -> Result<()> {
-    let save_shortcut = save_shortcut.unwrap_or_else(|| engine.quick_send().save_shortcut);
+    let current = engine.quick_send();
     shortcut::update(
         &app,
         &engine,
-        QuickSendSettings { enabled, shortcut, save_shortcut, target_device_id, target_device_name },
+        QuickSendSettings {
+            enabled,
+            shortcut,
+            save_shortcut: save_shortcut.unwrap_or(current.save_shortcut),
+            browser_send_shortcut: browser_send_shortcut.unwrap_or(current.browser_send_shortcut),
+            browser_save_shortcut: browser_save_shortcut.unwrap_or(current.browser_save_shortcut),
+            target_device_id,
+            target_device_name,
+        },
     )
 }
 
@@ -579,6 +590,12 @@ fn commands() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         crate::smoke::smoke_quick_send,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_quick_save,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_browser_url,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_quick_browser_send,
+        #[cfg(feature = "smoke")]
+        crate::smoke::smoke_quick_browser_save,
         #[cfg(feature = "smoke")]
         crate::smoke::smoke_click_notification,
         #[cfg(feature = "smoke")]

@@ -35,12 +35,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow as TextShadow
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -69,6 +75,7 @@ import com.arieldrop.app.ui.components.StorageBar
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.lockedLobbyText
 import com.arieldrop.app.ui.theme.ArielColors
 import com.arieldrop.app.ui.theme.ArielText
 import com.arieldrop.app.ui.theme.RoseNotice
@@ -87,6 +94,39 @@ private val LandscapeMinWidth = 600.dp
 
 private const val STANDING_ASPECT = 700f / 1024f
 
+/** Design `.lobby-locked`: until the device is approved, only the connection button answers. */
+private const val LOBBY_LOCKED_ALPHA = 0.42f
+private const val LOBBY_LOCKED_SATURATION = 0.65f
+
+private val ArielUiState.isLobbyLocked: Boolean
+    get() = deviceStatus != DeviceStatus.APPROVED
+
+/**
+ * Fades and partially desaturates the whole element at once, like CSS opacity and grayscale(0.35).
+ * The layer reaches past the bounds, since `Modifier.alpha` would cut the shadows off in a rectangle.
+ */
+private fun Modifier.dimmedWhen(locked: Boolean): Modifier = if (locked) {
+    drawWithContent {
+        val bleed = ShadowBleed.toPx()
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(
+                Rect(-bleed, -bleed, size.width + bleed, size.height + bleed),
+                Paint().apply {
+                    alpha = LOBBY_LOCKED_ALPHA
+                    colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(LOBBY_LOCKED_SATURATION) })
+                },
+            )
+            drawContent()
+            canvas.restore()
+        }
+    }
+} else {
+    this
+}
+
+/** Room for the largest shadow of the lobby tiles. */
+private val ShadowBleed = 40.dp
+
 @Composable
 fun LobbyScreen(
     state: ArielUiState,
@@ -95,7 +135,9 @@ fun LobbyScreen(
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnIntent by rememberUpdatedState(onIntent)
-    LaunchedEffect(state.dialogue, lifecycleOwner) {
+    val locked = state.isLobbyLocked
+    LaunchedEffect(state.dialogue, locked, lifecycleOwner) {
+        if (locked) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 delay(LOBBY_AUTO_DIALOGUE_INTERVAL_MS)
@@ -146,7 +188,7 @@ private fun LobbyPortrait(state: ArielUiState, onIntent: (ArielIntent) -> Unit) 
             Spacer(Modifier.weight(1f))
             // Half of the row, so the button never gets wider than the download tile above it.
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                LobbyDirectButton(onIntent)
+                LobbyDirectButton(state, onIntent)
             }
         }
         LobbyErrorNotice(state.errorMessage)
@@ -260,7 +302,7 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.End,
             ) {
-                LobbyTilePair(state.unseenBundleCount, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
+                LobbyTilePair(state, spacing = maxOf(20.dp * scale, 12.dp)) { download, modifier ->
                     LobbyWideTile(
                         title = if (download) "다운로드" else "업로드",
                         caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -270,10 +312,12 @@ private fun LobbyLandscape(state: ArielUiState, onIntent: (ArielIntent) -> Unit)
                         },
                         scale = scale,
                         modifier = modifier.height(tileHeight),
+                        enabled = !state.isLobbyLocked,
                     )
                 }
                 Spacer(Modifier.height(rowGap))
                 LobbyDirectButton(
+                    state = state,
                     onIntent = onIntent,
                     modifier = Modifier.widthIn(min = width * 0.183f),
                     scale = maxOf(directHeight / 54.dp, 1f),
@@ -365,6 +409,7 @@ private fun LobbyShortWindow(state: ArielUiState, onIntent: (ArielIntent) -> Uni
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         LobbyDirectButton(
+                            state = state,
                             onIntent = onIntent,
                             modifier = Modifier.weight(1f),
                             scale = 0.85f,
@@ -392,17 +437,20 @@ private fun BoxScope.LobbyCharacter(
     bubbleBottom: Dp = standingHeight + 10.dp,
     bubblePadding: Dp = 14.dp,
 ) {
+    val locked = state.isLobbyLocked
     ArielStandingCharacter(
         expression = state.dialogue.expr,
         onTap = { onIntent(ArielIntent.TapCharacter) },
+        enabled = !locked,
         modifier = Modifier
             .align(Alignment.BottomStart)
             .padding(start = standingStart, bottom = standingBottom)
             .height(standingHeight),
     )
     SpeechBubble(
-        text = state.dialogue.text,
+        text = lockedLobbyText(state.deviceStatus) ?: state.dialogue.text,
         variant = SpeechBubbleVariant.LOBBY,
+        enabled = !locked,
         maxHeight = bubbleMaxHeight,
         maxWidth = bubbleMaxWidth,
         verticalPadding = bubblePadding,
@@ -421,12 +469,12 @@ private fun LobbyStorageBar(state: ArielUiState, onIntent: (ArielIntent) -> Unit
             (state.deviceStatus == DeviceStatus.APPROVED && state.errorMessage == null),
         name = state.storage?.name?.takeIf { state.hasSeveralStorages },
         isPickerOpen = state.storagePickerOpen,
-        onClick = if (state.canPickStorage) {
+        onClick = if (state.canPickStorage && !state.isLobbyLocked) {
             { onIntent(ArielIntent.OpenStoragePicker) }
         } else {
             null
         },
-        modifier = modifier,
+        modifier = modifier.dimmedWhen(state.isLobbyLocked),
     )
 }
 
@@ -437,7 +485,7 @@ private fun LobbyTiles(
     modifier: Modifier = Modifier,
     spacing: Dp = 12.dp,
 ) {
-    LobbyTilePair(state.unseenBundleCount, spacing, modifier) { download, tileModifier ->
+    LobbyTilePair(state, spacing, modifier) { download, tileModifier ->
         LobbyMenuTile(
             title = if (download) "다운로드" else "업로드",
             caption = if (download) "DOWNLOAD" else "UPLOAD",
@@ -446,6 +494,7 @@ private fun LobbyTiles(
                 onIntent(ArielIntent.Navigate(if (download) ScreenRoute.DOWNLOAD else ScreenRoute.UPLOAD))
             },
             modifier = tileModifier,
+            enabled = !state.isLobbyLocked,
         )
     }
 }
@@ -453,11 +502,13 @@ private fun LobbyTiles(
 /** Upload and download tiles of equal width, with the number of unseen bundles on the download tile. */
 @Composable
 private fun LobbyTilePair(
-    unseenCount: Int,
+    state: ArielUiState,
     spacing: Dp,
     modifier: Modifier = Modifier,
     tile: @Composable (download: Boolean, modifier: Modifier) -> Unit,
 ) {
+    val locked = state.isLobbyLocked
+    val unseenCount = if (locked) 0 else state.unseenBundleCount
     Row(
         modifier = modifier
             .testTag("lobby_menu_grid")
@@ -465,11 +516,11 @@ private fun LobbyTilePair(
         horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
         Box(modifier = Modifier.weight(1f)) {
-            tile(false, Modifier.fillMaxWidth().testTag("upload_tile"))
+            tile(false, Modifier.fillMaxWidth().testTag("upload_tile").dimmedWhen(locked))
         }
         // The badge is a sibling of the clipped tile so its overhang is not cut off.
         Box(modifier = Modifier.weight(1f)) {
-            tile(true, Modifier.fillMaxWidth().testTag("download_tile"))
+            tile(true, Modifier.fillMaxWidth().testTag("download_tile").dimmedWhen(locked))
             if (unseenCount > 0) {
                 FloatingCountBadge(
                     count = unseenCount,
@@ -485,6 +536,7 @@ private fun LobbyTilePair(
 
 @Composable
 private fun LobbyDirectButton(
+    state: ArielUiState,
     onIntent: (ArielIntent) -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
@@ -495,9 +547,10 @@ private fun LobbyDirectButton(
         caption = "DIRECT",
         icon = ArielIcon.SEND,
         onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.DIRECT_TRANSFER)) },
-        modifier = modifier.testTag("lobby_direct_button"),
+        modifier = modifier.testTag("lobby_direct_button").dimmedWhen(state.isLobbyLocked),
         scale = scale,
         minHeight = minHeight,
+        enabled = !state.isLobbyLocked,
     )
 }
 
@@ -511,9 +564,10 @@ private fun LobbyInboxButton(
         label = "전송 목록",
         icon = ArielIcon.ARROW_LEFT_RIGHT,
         onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.INBOX)) },
-        countBadge = state.pendingTransferCount,
+        countBadge = if (state.isLobbyLocked) 0 else state.pendingTransferCount,
         countBadgeTag = "lobby_inbox_badge",
-        modifier = modifier.testTag("lobby_inbox_button"),
+        enabled = !state.isLobbyLocked,
+        modifier = modifier.testTag("lobby_inbox_button").dimmedWhen(state.isLobbyLocked),
     )
 }
 
@@ -527,8 +581,9 @@ private fun LobbySettingsButton(
         label = "설정",
         icon = ArielIcon.SETTINGS,
         onClick = { onIntent(ArielIntent.Navigate(ScreenRoute.SETTINGS)) },
-        showUpdateBadge = state.appUpdate.hasUpdate,
-        modifier = modifier.testTag("lobby_settings_button"),
+        showUpdateBadge = state.appUpdate.hasUpdate && !state.isLobbyLocked,
+        enabled = !state.isLobbyLocked,
+        modifier = modifier.testTag("lobby_settings_button").dimmedWhen(state.isLobbyLocked),
     )
 }
 
@@ -555,11 +610,13 @@ private fun LobbySideButton(
     showUpdateBadge: Boolean = false,
     countBadge: Int = 0,
     countBadgeTag: String? = null,
+    enabled: Boolean = true,
 ) {
     Column(
         modifier = modifier.clickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
+            enabled = enabled,
             role = Role.Button,
             onClick = onClick,
         ),

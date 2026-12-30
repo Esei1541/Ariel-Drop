@@ -1,4 +1,5 @@
-//! Global shortcut registration, background clipboard direct transfer, and SNS media direct save.
+//! Global shortcut registration, and what the shortcuts do in the background: sending or saving what was
+//! copied, or the media of the page open in the browser.
 
 use std::{
     path::PathBuf,
@@ -16,6 +17,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::{
+    browser,
     clipboard::{self, ClipboardContent},
     commands, host, window,
 };
@@ -24,27 +26,56 @@ use crate::{
 enum ShortcutAction {
     Send,
     Save,
+    BrowserSend,
+    BrowserSave,
 }
 
-#[derive(Debug, Clone, Default)]
-struct RegisteredShortcuts {
-    send: Option<(String, Shortcut)>,
-    save: Option<(String, Shortcut)>,
+impl ShortcutAction {
+    /// In the order of the slots below.
+    const ALL: [Self; 4] = [Self::Send, Self::Save, Self::BrowserSend, Self::BrowserSave];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Send => "다른 기기에 전송",
+            Self::Save => "지금 기기에 저장",
+            Self::BrowserSend => "현재 페이지 전송",
+            Self::BrowserSave => "현재 페이지 저장",
+        }
+    }
+
+    fn raw(self, settings: &QuickSendSettings) -> &str {
+        match self {
+            Self::Send => &settings.shortcut,
+            Self::Save => &settings.save_shortcut,
+            Self::BrowserSend => &settings.browser_send_shortcut,
+            Self::BrowserSave => &settings.browser_save_shortcut,
+        }
+        .trim()
+    }
 }
+
+/// The shortcuts the system knows, one slot per action.
+#[derive(Debug, Clone, Default)]
+struct RegisteredShortcuts([Option<(String, Shortcut)>; 4]);
 
 impl RegisteredShortcuts {
     fn is_empty(&self) -> bool {
-        self.send.is_none() && self.save.is_none()
+        self.0.iter().all(Option::is_none)
+    }
+
+    fn set(&mut self, action: ShortcutAction, raw: &str, parsed: Shortcut) {
+        self.0[action as usize] = Some((raw.to_owned(), parsed));
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (ShortcutAction, &str, Shortcut)> {
+        ShortcutAction::ALL
+            .into_iter()
+            .zip(&self.0)
+            .filter_map(|(action, slot)| slot.as_ref().map(|(raw, parsed)| (action, raw.as_str(), *parsed)))
     }
 
     fn action_for(&self, pressed: Shortcut) -> Option<ShortcutAction> {
-        if self.send.as_ref().is_some_and(|(_, s)| *s == pressed) {
-            Some(ShortcutAction::Send)
-        } else if self.save.as_ref().is_some_and(|(_, s)| *s == pressed) {
-            Some(ShortcutAction::Save)
-        } else {
-            None
-        }
+        self.iter().find(|(_, _, parsed)| *parsed == pressed).map(|(action, ..)| action)
     }
 }
 
@@ -58,6 +89,7 @@ pub struct ShortcutManager {
     error: Mutex<Option<String>>,
     sending: AtomicBool,
     saving: AtomicBool,
+    browser_reading: AtomicBool,
 }
 
 impl ShortcutManager {
@@ -83,22 +115,32 @@ pub fn parse_shortcut(raw: &str) -> Result<Shortcut> {
     })
 }
 
-fn validate_pair(send_raw: &str, save_raw: &str) -> Result<(Option<Shortcut>, Option<Shortcut>)> {
-    let send = if send_raw.is_empty() { None } else { Some(parse_shortcut(send_raw)?) };
-    let save = if save_raw.is_empty() { None } else { Some(parse_shortcut(save_raw)?) };
-    if let (Some(a), Some(b)) = (send, save) {
-        if a == b {
+/// Parses the shortcuts, where an empty one stays none, and refuses any two that are the same.
+fn validate_all(settings: &QuickSendSettings) -> Result<[Option<Shortcut>; 4]> {
+    let mut parsed = [None; 4];
+    for (index, action) in ShortcutAction::ALL.into_iter().enumerate() {
+        let raw = action.raw(settings);
+        if raw.is_empty() {
+            continue;
+        }
+        let shortcut = parse_shortcut(raw)?;
+        if let Some(same) = parsed[..index].iter().position(|other| *other == Some(shortcut)) {
             return Err(ArielError::local(
                 "DUPLICATE_SHORTCUT",
-                "다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요",
+                format!(
+                    "{}, {} 단축키는 서로 다르게 설정해 주세요",
+                    ShortcutAction::ALL[same].label(),
+                    action.label()
+                ),
             ));
         }
+        parsed[index] = Some(shortcut);
     }
-    Ok((send, save))
+    Ok(parsed)
 }
 
 /// Applies the saved shortcut state on startup without crashing when the OS rejects registration.
-/// Registers whichever shortcut succeeds so a conflict on one does not disable the other.
+/// Registers whichever shortcuts succeed so a conflict on one does not disable the others.
 pub fn apply_saved(app: &AppHandle) {
     let Some(engine) = app.try_state::<Arc<Engine>>() else { return };
     let manager = app.state::<ShortcutManager>();
@@ -117,53 +159,31 @@ fn apply_saved_locked(app: &AppHandle, engine: &Arc<Engine>, manager: &ShortcutM
 
     let mut active = RegisteredShortcuts::default();
     let mut errors: Vec<String> = Vec::new();
-
-    let send_raw = settings.shortcut.trim();
-    let save_raw = settings.save_shortcut.trim();
-
-    let send_parsed = if send_raw.is_empty() {
-        errors.push("다른 기기에 전송 단축키가 설정되지 않았어요".to_owned());
-        None
-    } else {
-        match parse_shortcut(send_raw) {
-            Ok(parsed) => match register_one(app, "다른 기기에 전송", send_raw, parsed) {
-                Ok(()) => {
-                    active.send = Some((send_raw.to_owned(), parsed));
-                    Some(parsed)
-                }
-                Err(error) => {
-                    errors.push(error.message);
-                    Some(parsed)
-                }
-            },
-            Err(error) => {
-                errors.push(format!("다른 기기에 전송: {}", error.message));
-                None
-            }
+    let mut seen: Vec<(ShortcutAction, Shortcut)> = Vec::new();
+    for action in ShortcutAction::ALL {
+        let (label, raw) = (action.label(), action.raw(&settings));
+        if raw.is_empty() {
+            errors.push(format!("{label} 단축키가 설정되지 않았어요"));
+            continue;
         }
-    };
-
-    if save_raw.is_empty() {
-        errors.push("지금 기기에 저장 단축키가 설정되지 않았어요".to_owned());
-    } else {
-        match parse_shortcut(save_raw) {
-            Ok(parsed) if send_parsed.is_some_and(|send| send == parsed) => {
-                errors.push(
-                    "지금 기기에 저장 단축키가 다른 기기에 전송과 겹쳐 비활성화되었어요. 설정에서 다르게 지정해 주세요"
-                        .to_owned(),
-                );
-            }
-            Ok(parsed) => match register_one(app, "지금 기기에 저장", save_raw, parsed) {
-                Ok(()) => {
-                    active.save = Some((save_raw.to_owned(), parsed));
-                }
-                Err(error) => {
-                    errors.push(error.message);
-                }
-            },
+        let parsed = match parse_shortcut(raw) {
+            Ok(parsed) => parsed,
             Err(error) => {
-                errors.push(format!("지금 기기에 저장: {}", error.message));
+                errors.push(format!("{label}: {}", error.message));
+                continue;
             }
+        };
+        if let Some((first, _)) = seen.iter().find(|(_, other)| *other == parsed) {
+            errors.push(format!(
+                "{label} 단축키가 {} 단축키와 겹쳐 비활성화되었어요. 설정에서 다르게 지정해 주세요",
+                first.label()
+            ));
+            continue;
+        }
+        seen.push((action, parsed));
+        match register_one(app, action, raw, parsed) {
+            Ok(()) => active.set(action, raw, parsed),
+            Err(error) => errors.push(error.message),
         }
     }
 
@@ -194,28 +214,30 @@ pub fn set_suspended(app: &AppHandle, suspended: bool) {
 
 /// Validates, registers or unregisters the OS global shortcuts, and persists the new settings.
 pub fn update(app: &AppHandle, engine: &Arc<Engine>, mut next: QuickSendSettings) -> Result<()> {
-    next.shortcut = next.shortcut.trim().to_owned();
-    next.save_shortcut = next.save_shortcut.trim().to_owned();
+    for shortcut in [
+        &mut next.shortcut,
+        &mut next.save_shortcut,
+        &mut next.browser_send_shortcut,
+        &mut next.browser_save_shortcut,
+    ] {
+        *shortcut = shortcut.trim().to_owned();
+    }
     next.target_device_id = next.target_device_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
     next.target_device_name =
         next.target_device_name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
 
     let current = engine.quick_send();
     let shortcuts_changed =
-        next.shortcut != current.shortcut.trim() || next.save_shortcut != current.save_shortcut.trim();
+        ShortcutAction::ALL.into_iter().any(|action| action.raw(&next) != action.raw(&current));
     if next.enabled || shortcuts_changed {
-        let (parsed_send, parsed_save) = validate_pair(&next.shortcut, &next.save_shortcut)?;
+        let parsed = validate_all(&next)?;
         if next.enabled {
-            if parsed_send.is_none() {
+            let missing =
+                ShortcutAction::ALL.into_iter().zip(parsed).find(|(_, shortcut)| shortcut.is_none());
+            if let Some((action, _)) = missing {
                 return Err(ArielError::local(
                     "INVALID_SHORTCUT",
-                    "다른 기기에 전송 단축키를 먼저 설정해 주세요",
-                ));
-            }
-            if parsed_save.is_none() {
-                return Err(ArielError::local(
-                    "INVALID_SHORTCUT",
-                    "지금 기기에 저장 단축키를 먼저 설정해 주세요",
+                    format!("{} 단축키를 먼저 설정해 주세요", action.label()),
                 ));
             }
             if next.target_device_id.is_none() {
@@ -232,9 +254,9 @@ pub fn update(app: &AppHandle, engine: &Arc<Engine>, mut next: QuickSendSettings
     unregister_current(app, &manager);
 
     if next.enabled {
-        match register_pair(app, &next.shortcut, &next.save_shortcut) {
-            Ok(pair) => {
-                *manager.registered.lock().unwrap() = pair;
+        match register_all(app, &next) {
+            Ok(registered) => {
+                *manager.registered.lock().unwrap() = registered;
             }
             Err(error) => {
                 let restored = if was_suspended {
@@ -243,16 +265,9 @@ pub fn update(app: &AppHandle, engine: &Arc<Engine>, mut next: QuickSendSettings
                 } else if !previous.is_empty() {
                     let mut rebuilt = RegisteredShortcuts::default();
                     let mut ok = true;
-                    if let Some((raw, parsed)) = &previous.send {
-                        if register_one(app, "다른 기기에 전송", raw, *parsed).is_ok() {
-                            rebuilt.send = Some((raw.clone(), *parsed));
-                        } else {
-                            ok = false;
-                        }
-                    }
-                    if let Some((raw, parsed)) = &previous.save {
-                        if register_one(app, "지금 기기에 저장", raw, *parsed).is_ok() {
-                            rebuilt.save = Some((raw.clone(), *parsed));
+                    for (action, raw, parsed) in previous.iter() {
+                        if register_one(app, action, raw, parsed).is_ok() {
+                            rebuilt.set(action, raw, parsed);
                         } else {
                             ok = false;
                         }
@@ -290,30 +305,36 @@ pub fn sync_disabled(app: &AppHandle) {
 
 fn unregister_current(app: &AppHandle, manager: &ShortcutManager) {
     let prev = std::mem::take(&mut *manager.registered.lock().unwrap());
-    if let Some((_, send)) = prev.send {
-        let _ = app.global_shortcut().unregister(send);
-    }
-    if let Some((_, save)) = prev.save {
-        let _ = app.global_shortcut().unregister(save);
+    unregister(app, &prev);
+}
+
+fn unregister(app: &AppHandle, shortcuts: &RegisteredShortcuts) {
+    for (_, _, parsed) in shortcuts.iter() {
+        let _ = app.global_shortcut().unregister(parsed);
     }
 }
 
-fn register_pair(app: &AppHandle, send_raw: &str, save_raw: &str) -> Result<RegisteredShortcuts> {
-    let (Some(send), Some(save)) = validate_pair(send_raw, save_raw)? else {
-        return Err(ArielError::local("INVALID_SHORTCUT", "단축키를 먼저 설정해 주세요"));
-    };
-    register_one(app, "다른 기기에 전송", send_raw, send)?;
-    if let Err(error) = register_one(app, "지금 기기에 저장", save_raw, save) {
-        let _ = app.global_shortcut().unregister(send);
-        return Err(error);
+/// Registers all of the shortcuts or none of them.
+fn register_all(app: &AppHandle, settings: &QuickSendSettings) -> Result<RegisteredShortcuts> {
+    let mut registered = RegisteredShortcuts::default();
+    for (action, parsed) in ShortcutAction::ALL.into_iter().zip(validate_all(settings)?) {
+        let raw = action.raw(settings);
+        let result = parsed
+            .ok_or_else(|| ArielError::local("INVALID_SHORTCUT", "단축키를 먼저 설정해 주세요"))
+            .and_then(|parsed| register_one(app, action, raw, parsed).map(|()| parsed));
+        match result {
+            Ok(parsed) => registered.set(action, raw, parsed),
+            Err(error) => {
+                unregister(app, &registered);
+                return Err(error);
+            }
+        }
     }
-    Ok(RegisteredShortcuts {
-        send: Some((send_raw.to_owned(), send)),
-        save: Some((save_raw.to_owned(), save)),
-    })
+    Ok(registered)
 }
 
-fn register_one(app: &AppHandle, label: &str, raw: &str, parsed: Shortcut) -> Result<()> {
+fn register_one(app: &AppHandle, action: ShortcutAction, raw: &str, parsed: Shortcut) -> Result<()> {
+    let label = action.label();
     app.global_shortcut().register(parsed).map_err(|error| {
         eprintln!("could not register global shortcut `{raw}` ({label}): {error}");
         ArielError::local(
@@ -331,7 +352,7 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
-/// Dispatches a pressed global shortcut to either clipboard direct transfer or SNS direct save.
+/// Runs what a pressed global shortcut stands for.
 pub fn trigger(app: AppHandle, pressed: Shortcut) {
     let action = {
         let Some(manager) = app.try_state::<ShortcutManager>() else { return };
@@ -341,19 +362,15 @@ pub fn trigger(app: AppHandle, pressed: Shortcut) {
         let found = manager.registered.lock().unwrap().action_for(pressed);
         found
     };
-    match action {
-        Some(ShortcutAction::Send) => {
-            tauri::async_runtime::spawn(async move {
-                run_quick_send(&app).await;
-            });
+    let Some(action) = action else { return };
+    tauri::async_runtime::spawn(async move {
+        match action {
+            ShortcutAction::Send => run_quick_send(&app).await,
+            ShortcutAction::Save => run_quick_save(&app).await,
+            ShortcutAction::BrowserSend => run_browser_send(&app).await,
+            ShortcutAction::BrowserSave => run_browser_save(&app).await,
         }
-        Some(ShortcutAction::Save) => {
-            tauri::async_runtime::spawn(async move {
-                run_quick_save(&app).await;
-            });
-        }
-        None => {}
-    }
+    });
 }
 
 pub async fn run_quick_send(app: &AppHandle) {
@@ -369,12 +386,10 @@ pub async fn run_quick_send(app: &AppHandle) {
         return;
     }
 
-    let settings = engine.quick_send();
-    let Some(target_id) = settings.target_device_id.filter(|id| !id.is_empty()) else {
-        host::notify(app, 0, "클립보드 직접 전송 실패", "설정에서 전송할 대상 기기를 선택해 주세요.");
+    let Some((target_id, target_name)) = target_device(&engine) else {
+        host::notify(app, 0, "클립보드 직접 전송 실패", NO_TARGET);
         return;
     };
-    let target_name = settings.target_device_name.filter(|name| !name.is_empty()).unwrap_or_else(|| "지정 기기".to_owned());
 
     let clip_dir = match app.path().app_local_data_dir() {
         Ok(dir) => dir.join(clipboard::FOLDER),
@@ -388,7 +403,7 @@ pub async fn run_quick_send(app: &AppHandle) {
     let (files, ephemeral_paths) = match prepared {
         Ok(Ok(Prepared::Files(files, ephemeral_paths))) => (files, ephemeral_paths),
         Ok(Ok(Prepared::Link(link))) => {
-            send_link(app, &engine, &target_id, &target_name, &link).await;
+            send_link(app, &engine, CLIPBOARD_SEND, (&target_id, &target_name), &link).await;
             return;
         }
         Ok(Ok(Prepared::Nothing(reason))) => {
@@ -457,6 +472,72 @@ pub async fn run_quick_save(app: &AppHandle) {
         }
     };
 
+    save_link(app, &engine, &link).await;
+}
+
+/// Sends the media of the page open in the browser. Stays silent when that page is not a post.
+pub async fn run_browser_send(app: &AppHandle) {
+    let Some(engine) = app.try_state::<Arc<Engine>>() else { return };
+    if !engine.is_approved() {
+        return;
+    }
+    let manager = app.state::<ShortcutManager>();
+    if manager.sending.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(link) = browser_link(&manager).await else { return };
+    if manager.sending.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let _guard = BusyGuard(&manager.sending);
+
+    let Some((target_id, target_name)) = target_device(&engine) else {
+        host::notify(app, 0, &format!("{BROWSER_SEND} 실패"), NO_TARGET);
+        return;
+    };
+    send_link(app, &engine, BROWSER_SEND, (&target_id, &target_name), &link).await;
+}
+
+/// Saves the media of the page open in the browser. Stays silent when that page is not a post.
+pub async fn run_browser_save(app: &AppHandle) {
+    let Some(engine) = app.try_state::<Arc<Engine>>() else { return };
+    if !engine.is_approved() {
+        return;
+    }
+    let manager = app.state::<ShortcutManager>();
+    if manager.saving.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(link) = browser_link(&manager).await else { return };
+    if manager.saving.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let _guard = BusyGuard(&manager.saving);
+
+    save_link(app, &engine, &link).await;
+}
+
+/// The post open in the browser in front. Serialized apart from sending and saving so a slow
+/// browser or permission prompt never blocks clipboard shortcuts.
+async fn browser_link(manager: &ShortcutManager) -> Option<SnsLink> {
+    if manager.browser_reading.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return None;
+    }
+    let _guard = BusyGuard(&manager.browser_reading);
+    let read = tauri::async_runtime::spawn_blocking(browser::read_active_browser_url).await;
+    find_sns_link(&read.ok()??)
+}
+
+/// Id and name of the device the shortcuts send to.
+fn target_device(engine: &Engine) -> Option<(String, String)> {
+    let settings = engine.quick_send();
+    let id = settings.target_device_id.filter(|id| !id.is_empty())?;
+    let name = settings.target_device_name.filter(|name| !name.is_empty());
+    Some((id, name.unwrap_or_else(|| "지정 기기".to_owned())))
+}
+
+/// Saves the media of a post into the save folder, which a click on the last notification opens.
+async fn save_link(app: &AppHandle, engine: &Arc<Engine>, link: &SnsLink) {
     let service = link.provider.name();
     let started = format!("{service} 미디어를 불러와 저장하는 중...");
     host::notify(app, 0, "SNS 미디어 저장", &started);
@@ -473,20 +554,27 @@ pub async fn run_quick_save(app: &AppHandle) {
     }
 }
 
-/// Sends the media of a copied post. The server fetches them, which may take a while.
-async fn send_link(app: &AppHandle, engine: &Arc<Engine>, target_id: &str, target_name: &str, link: &SnsLink) {
+/// Sends the media of a post to a device, given as its id and name. The server fetches them, which may
+/// take a while. `title` names the shortcut in the notifications.
+async fn send_link(
+    app: &AppHandle,
+    engine: &Arc<Engine>,
+    title: &str,
+    (target_id, target_name): (&str, &str),
+    link: &SnsLink,
+) {
     let (service, target) = (link.provider.name(), with_ro(target_name));
     let started = format!("{service} 미디어를 불러와 {target} 보내는 중...");
-    host::notify(app, 0, "클립보드 직접 전송", &started);
+    host::notify(app, 0, title, &started);
     let job = format!("quick-send-{}", uuid::Uuid::new_v4());
     match engine.send_sns_link(&job, target_id, &link.url).await {
         Ok(count) => {
             let body = format!("{service} 미디어 {count}개를 {target} 보냈어요");
-            host::notify(app, 0, "클립보드 직접 전송 완료", &body);
+            host::notify(app, 0, &format!("{title} 완료"), &body);
         }
         Err(error) => {
             let reason = sns_error_message(&error.code, Some(link.provider)).unwrap_or(error.message);
-            host::notify(app, 0, "클립보드 직접 전송 실패", &reason);
+            host::notify(app, 0, &format!("{title} 실패"), &reason);
         }
     }
 }
@@ -512,6 +600,9 @@ enum Prepared {
     Nothing(&'static str),
 }
 
+const CLIPBOARD_SEND: &str = "클립보드 직접 전송";
+const BROWSER_SEND: &str = "현재 페이지 직접 전송";
+const NO_TARGET: &str = "설정에서 전송할 대상 기기를 선택해 주세요.";
 const NOTHING_COPIED: &str = "전송할 파일이나 캡처 이미지가 클립보드에 없어요.";
 /// A plain text is not sent.
 const OTHER_TEXT: &str = "복사한 글에 지원하는 SNS 게시물 링크가 없어 보내지 않았어요.";
@@ -555,44 +646,88 @@ fn prepare_clipboard_files(clip_dir: &std::path::Path) -> std::result::Result<Pr
 mod tests {
     use super::*;
 
+    fn settings(shortcuts: [&str; 4]) -> QuickSendSettings {
+        let [shortcut, save_shortcut, browser_send_shortcut, browser_save_shortcut] =
+            shortcuts.map(str::to_owned);
+        QuickSendSettings {
+            shortcut,
+            save_shortcut,
+            browser_send_shortcut,
+            browser_save_shortcut,
+            ..QuickSendSettings::default()
+        }
+    }
+
     #[test]
     fn parses_valid_and_rejects_invalid_shortcuts() {
-        assert!(parse_shortcut(ariel_core::DEFAULT_QUICK_SEND_SHORTCUT).is_ok());
-        assert!(parse_shortcut(ariel_core::DEFAULT_QUICK_SAVE_SHORTCUT).is_ok());
-        assert!(parse_shortcut("Ctrl+Shift+K").is_ok());
+        for shortcut in [
+            ariel_core::DEFAULT_QUICK_SEND_SHORTCUT,
+            ariel_core::DEFAULT_QUICK_SAVE_SHORTCUT,
+            ariel_core::DEFAULT_QUICK_BROWSER_SEND_SHORTCUT,
+            ariel_core::DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT,
+            "Ctrl+Shift+K",
+        ] {
+            assert!(parse_shortcut(shortcut).is_ok(), "{shortcut}");
+        }
         assert!(parse_shortcut("").is_err());
         assert!(parse_shortcut("NotARealKeyCombo").is_err());
     }
 
     #[test]
-    fn rejects_duplicate_send_and_save_shortcuts() {
-        assert!(validate_pair(
-            ariel_core::DEFAULT_QUICK_SEND_SHORTCUT,
-            ariel_core::DEFAULT_QUICK_SAVE_SHORTCUT,
-        )
-        .is_ok());
-        let dup = validate_pair("CommandOrControl+Shift+Alt+D", "CmdOrCtrl+Alt+Shift+D").unwrap_err();
-        assert_eq!(dup.code, "DUPLICATE_SHORTCUT");
+    fn accepts_the_defaults_and_leaves_empty_shortcuts_out() {
+        assert!(validate_all(&QuickSendSettings::default()).unwrap().iter().all(Option::is_some));
+        // Two empty ones are not the same shortcut.
+        let parsed = validate_all(&settings(["Ctrl+Alt+A", "", " ", "Ctrl+Alt+B"])).unwrap();
+        assert_eq!(parsed.map(|shortcut| shortcut.is_some()), [true, false, false, true]);
+        let invalid = validate_all(&settings(["Ctrl+Alt+A", "Ctrl+Alt+B", "Ctrl+Alt+C", "Nope"]));
+        assert_eq!(invalid.unwrap_err().code, "INVALID_SHORTCUT");
     }
 
     #[test]
-    fn matches_pressed_shortcut_to_send_or_save() {
-        let send = parse_shortcut(ariel_core::DEFAULT_QUICK_SEND_SHORTCUT).unwrap();
-        let save = parse_shortcut(ariel_core::DEFAULT_QUICK_SAVE_SHORTCUT).unwrap();
-        let pair = RegisteredShortcuts {
-            send: Some((ariel_core::DEFAULT_QUICK_SEND_SHORTCUT.into(), send)),
-            save: Some((ariel_core::DEFAULT_QUICK_SAVE_SHORTCUT.into(), save)),
-        };
-        assert_eq!(pair.action_for(send), Some(ShortcutAction::Send));
-        assert_eq!(pair.action_for(save), Some(ShortcutAction::Save));
-        assert_eq!(pair.action_for(parse_shortcut("Ctrl+Shift+K").unwrap()), None);
+    fn rejects_the_same_shortcut_for_any_two_actions() {
+        for first in 0..4 {
+            for second in first + 1..4 {
+                let mut shortcuts = ["Ctrl+Alt+A", "Ctrl+Alt+B", "Ctrl+Alt+C", "Ctrl+Alt+D"];
+                shortcuts[first] = "CommandOrControl+Shift+Alt+K";
+                shortcuts[second] = "CmdOrCtrl+Alt+Shift+K";
+                let error = validate_all(&settings(shortcuts)).unwrap_err();
+                assert_eq!(error.code, "DUPLICATE_SHORTCUT", "{first} and {second}");
+                for index in [first, second] {
+                    assert!(error.message.contains(ShortcutAction::ALL[index].label()));
+                }
+            }
+        }
+    }
 
-        let partial = RegisteredShortcuts {
-            send: Some((ariel_core::DEFAULT_QUICK_SEND_SHORTCUT.into(), send)),
-            save: None,
-        };
-        assert_eq!(partial.action_for(send), Some(ShortcutAction::Send));
-        assert_eq!(partial.action_for(save), None);
+    #[test]
+    fn matches_a_pressed_shortcut_to_its_action() {
+        let defaults = QuickSendSettings::default();
+        let mut registered = RegisteredShortcuts::default();
+        assert!(registered.is_empty());
+        for action in ShortcutAction::ALL {
+            let raw = action.raw(&defaults);
+            let parsed = parse_shortcut(raw).unwrap();
+            assert_eq!(registered.action_for(parsed), None);
+            registered.set(action, raw, parsed);
+            assert_eq!(registered.action_for(parsed), Some(action));
+        }
+        for (raw, action) in [
+            ("Ctrl+Alt+O", ShortcutAction::Send),
+            ("Ctrl+Alt+P", ShortcutAction::Save),
+            ("Ctrl+Alt+G", ShortcutAction::BrowserSend),
+            ("Ctrl+Alt+Y", ShortcutAction::BrowserSave),
+        ] {
+            // `CommandOrControl` is another key on macOS.
+            let raw = if cfg!(target_os = "macos") { raw.replace("Ctrl", "Cmd") } else { raw.to_owned() };
+            assert_eq!(registered.action_for(parse_shortcut(&raw).unwrap()), Some(action));
+        }
+        assert_eq!(registered.action_for(parse_shortcut("Ctrl+Shift+K").unwrap()), None);
+
+        // The others keep working without one that the system refused.
+        registered.0[ShortcutAction::Send as usize] = None;
+        assert_eq!(registered.iter().count(), 3);
+        assert!(!registered.is_empty());
+        assert_eq!(registered.action_for(parse_shortcut(defaults.shortcut.as_str()).unwrap()), None);
     }
 
     #[test]

@@ -47,9 +47,10 @@ import { App } from '../src/App';
 import {
   isChoosingPlace,
   type DesktopDownload,
+  type DesktopQuickSend,
   type DesktopState,
 } from '../src/desktop/bridge';
-import { eventToAccelerator, formatShortcutLabel } from '../src/desktop/shortcut';
+import { eventToAccelerator, formatShortcutLabel, isSameShortcut } from '../src/desktop/shortcut';
 import { MOBILE_MEDIA_QUERY } from '../src/utils/viewport';
 import type { DirectTransferDto } from '../src/types/api';
 import { makeShare, makeShareAddress } from './shareFixtures';
@@ -76,6 +77,19 @@ function makeState(changes: Partial<DesktopState> = {}): DesktopState {
     receiving: null,
     update: IDLE,
     downloads: [],
+    ...changes,
+  };
+}
+
+function makeQuickSend(changes: Partial<DesktopQuickSend> = {}): DesktopQuickSend {
+  return {
+    enabled: false,
+    shortcut: 'CommandOrControl+Alt+O',
+    saveShortcut: 'CommandOrControl+Alt+P',
+    browserSendShortcut: 'CommandOrControl+Alt+G',
+    browserSaveShortcut: 'CommandOrControl+Alt+Y',
+    targetDeviceId: null,
+    targetDeviceName: null,
     ...changes,
   };
 }
@@ -177,6 +191,37 @@ const click = (element: HTMLElement) =>
     fireEvent.click(element);
   });
 
+const openTab = (tab: 'general' | 'shortcuts' | 'server') =>
+  click(screen.getByTestId(`settings-tab-${tab}`));
+
+/** Has the app keep the quick send settings it is given, and offer one device to send to. */
+function keepQuickSend(initial: DesktopState) {
+  let current = initial;
+  const request = app.commands.request;
+  app.commands.request = (args) =>
+    String(args.path).includes('/direct-transfers/targets')
+      ? {
+          items: [
+            {
+              id: 'dev-phone',
+              name: '내 갤럭시',
+              deviceType: 'mobile',
+              model: 'SM-S928N',
+              directReceiveEnabled: true,
+            },
+          ],
+        }
+      : request?.(args);
+  const change = (changes: Partial<DesktopState>) => {
+    current = { ...current, ...changes };
+    app.commands.get_state = () => current;
+    app.emit('state', current);
+  };
+  app.commands.set_quick_send = (args) =>
+    change({ quickSend: { ...(args as unknown as DesktopQuickSend) } });
+  return change;
+}
+
 beforeEach(() => {
   window.history.replaceState({}, '', '/');
   app.calls.length = 0;
@@ -221,16 +266,206 @@ describe('desktop app lobby', () => {
     expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
     expect(called('request')).toEqual([]);
     await click(screen.getByTestId('panel-back-home-btn'));
-    await click(screen.getByTestId('pc-nav-upload'));
-    expect(screen.getByTestId('desk-unapproved-card')).toHaveTextContent('기기 승인이 필요합니다');
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
+    expect(called('request')).toEqual([]);
 
     await emit('state', makeState());
-    expect(screen.queryByTestId('desk-unapproved-card')).toBeNull();
     expect(called('request').length).toBeGreaterThan(0);
 
     await emit('state', makeState({ status: 'REVOKED' }));
     expect(screen.getByTestId('desk-connection-panel')).toHaveTextContent('차단된 기기입니다');
     expect(screen.getByTestId('pc-storage-gauge')).toHaveTextContent('용량 확인 중');
+  });
+});
+
+describe('desktop app lobby without an approval', () => {
+  const release = { version: '1.1.0', changelog: null, size: 5 };
+  const waiting = (changes: Partial<DesktopState> = {}) =>
+    makeState({
+      status: 'PENDING',
+      pending: [makeTransfer('a')],
+      update: { ...IDLE, release },
+      ...changes,
+    });
+  const lobby = () => screen.getByTestId('pc-lobby-panel');
+  const back = () =>
+    act(async () => {
+      window.history.back();
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+  const BUTTONS = ['upload', 'download', 'direct', 'transfers', 'settings'];
+  const OFFLINE = '내 도움이 필요해요? 그럼 먼저 서버에 연결해둬요.';
+
+  it('locks everything but the connection state and hides the badges', async () => {
+    const previous = app.commands.request;
+    app.commands.request = (args) =>
+      args.path === '/api/v1/storages'
+        ? storageList({ ...STORAGE, unseenCount: 2 })
+        : previous?.(args);
+    await open(waiting({ status: 'APPROVED', pending: [] }));
+    await emit('state', waiting({ status: 'APPROVED' }));
+    const badges = ['pc-download-badge', 'pc-inbox-badge', 'pc-update-dot'];
+    for (const id of badges) expect(screen.getByTestId(id)).toBeInTheDocument();
+    for (const name of BUTTONS) {
+      expect(screen.getByTestId(`pc-nav-${name}`)).toBeEnabled();
+      expect(screen.getByTestId(`pc-nav-${name}`)).not.toHaveClass('lobby-locked');
+    }
+
+    await emit('state', waiting());
+    for (const id of badges) expect(screen.queryByTestId(id)).toBeNull();
+    for (const name of BUTTONS) {
+      const button = screen.getByTestId(`pc-nav-${name}`);
+      expect(button).toBeDisabled();
+      expect(button).toHaveClass('lobby-locked');
+      await click(button);
+      expect(lobby()).toBeInTheDocument();
+    }
+    expect(screen.getByTestId('pc-storage-gauge').closest('.lobby-locked')).not.toBeNull();
+    const pill = screen.getByTestId('desk-status-pill');
+    expect(pill.closest('.lobby-locked')).toBeNull();
+    expect(pill).toHaveTextContent('승인 대기');
+    await click(pill);
+    expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
+  });
+
+  it('says what is missing and does not chat', async () => {
+    await open(waiting());
+    await click(screen.getByTestId('panel-back-home-btn'));
+    const bubble = () => screen.getByTestId('pc-speech-bubble');
+    const says = (text: string) =>
+      expect(bubble().querySelector('.speech-bubble-text')).toHaveTextContent(
+        new RegExp(`^${text.replace(/[.?]/g, '\\$&')}$`),
+      );
+    const PENDING = '어라, 아직 통과가 안 됐네요. 먼저 기기 승인부터 해 둬요.';
+    says(PENDING);
+    expect(bubble()).not.toHaveAttribute('role');
+    expect(screen.getByTestId('pc-ariel-standing-btn')).toBeDisabled();
+    await click(bubble());
+    await click(screen.getByTestId('pc-ariel-standing-btn'));
+    says(PENDING);
+
+    await emit('state', waiting({ status: 'UNREGISTERED' }));
+    says(OFFLINE);
+    await emit('state', waiting({ online: false }));
+    says(OFFLINE);
+    await emit('state', waiting({ status: 'REVOKED' }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    says('차단된 기기인데요. ...내가 아는 당신 맞나요?');
+
+    // An approved computer that only lost its connection keeps its lobby.
+    await emit('state', waiting({ status: 'APPROVED', online: false }));
+    expect(screen.getByTestId('pc-nav-upload')).toBeEnabled();
+    expect(bubble()).toHaveAttribute('role', 'button');
+    expect(bubble()).not.toHaveTextContent(OFFLINE);
+  });
+
+  it('does not change its line by itself', async () => {
+    const timers = vi.spyOn(window, 'setTimeout');
+    const automatic = () => timers.mock.calls.filter(([, delay]) => delay === 10_000).length;
+    await open(waiting());
+    await click(screen.getByTestId('panel-back-home-btn'));
+    expect(screen.getByTestId('pc-speech-bubble')).toHaveTextContent('어라, 아직 통과가');
+    timers.mockClear();
+    await emit('state', waiting({ status: 'UNREGISTERED' }));
+    await emit('state', waiting());
+    expect(automatic()).toBe(0);
+    await emit('state', makeState());
+    expect(automatic()).toBeGreaterThan(0);
+  });
+
+  it.each(['/upload', '/download', '/direct', '/transfers', '/settings', '/receive'])(
+    'does not open %s from its address',
+    async (path) => {
+      window.history.replaceState({}, '', path);
+      await open(waiting());
+      expect(lobby()).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/');
+      expect(called('request')).toEqual([]);
+    },
+  );
+
+  it.each(['upload', 'download', 'direct', 'transfers', 'settings'])(
+    'leaves the %s screen for the lobby, and going back does not open it again',
+    async (name) => {
+      await open(makeState());
+      await click(screen.getByTestId(`pc-nav-${name}`));
+      expect(screen.queryByTestId('pc-lobby-panel')).toBeNull();
+      await emit('state', makeState({ status: 'REVOKED' }));
+      expect(lobby()).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/');
+      await back();
+      expect(lobby()).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/');
+    },
+  );
+
+  it('leaves the edit screen and a running direct transfer, too', async () => {
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('bundle-more-btn-b1'));
+    await click(screen.getByTestId('bundle-edit-btn-b1'));
+    expect(screen.getByTestId('bundle-edit-panel')).toBeInTheDocument();
+    await emit('state', makeState({ status: 'REVOKED' }));
+    expect(lobby()).toBeInTheDocument();
+
+    await emit('state', makeState());
+    app.commands.send_direct = () => new Promise(() => {});
+    await click(screen.getByTestId('pc-nav-direct'));
+    await emit('files-dropped', [{ id: '7', name: 'a.pdf', mimeType: 'application/pdf', size: 6 }]);
+    await click(screen.getByTestId('direct-next-step-btn'));
+    await click(screen.getByTestId('direct-send-btn'));
+    expect(called('send_direct')).toHaveLength(1);
+    await emit('state', makeState({ status: 'REVOKED' }));
+    expect(lobby()).toBeInTheDocument();
+    await click(screen.getByTestId('desk-status-pill'));
+    expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
+  });
+
+  it('leads files of the context menu to the connection and opens them once approved', async () => {
+    await open(waiting({ pending: [] }));
+    await click(screen.getByTestId('panel-back-home-btn'));
+    const file = { id: 'e1', name: '우클릭.txt', mimeType: 'text/plain', size: 5 };
+    await emit('external-files', { mode: 'upload', files: [file] });
+    expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
+    await emit('state', makeState());
+    expect(screen.getByTestId('upload-panel')).toHaveTextContent('우클릭.txt');
+  });
+
+  it('does not open a transfer from a notification', async () => {
+    await open(waiting());
+    await click(screen.getByTestId('panel-back-home-btn'));
+    await emit('window-opened', 'a');
+    await emit('window-focused', null);
+    expect(lobby()).toBeInTheDocument();
+  });
+
+  it('locks the portrait lobby as well', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === MOBILE_MEDIA_QUERY,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      await open(waiting());
+      await click(screen.getByTestId('panel-back-home-btn'));
+      for (const name of BUTTONS) {
+        const button = screen.getByTestId(`mobile-nav-${name}`);
+        expect(button).toBeDisabled();
+        expect(button).toHaveClass('lobby-locked');
+      }
+      expect(screen.getByTestId('mobile-storage-gauge').closest('.lobby-locked')).not.toBeNull();
+      for (const id of ['mobile-download-badge', 'mobile-inbox-badge', 'mobile-update-dot']) {
+        expect(screen.queryByTestId(id)).toBeNull();
+      }
+      expect(screen.getByTestId('mobile-lobby-bubble')).toHaveTextContent('어라, 아직 통과가');
+      expect(screen.getByTestId('mobile-ariel-standing-btn')).toBeDisabled();
+      await click(screen.getByTestId('desk-status-pill'));
+      expect(screen.getByTestId('desk-connection-panel')).toBeInTheDocument();
+    } finally {
+      window.matchMedia = original;
+    }
   });
 });
 
@@ -766,9 +1001,10 @@ describe('desktop app SNS media', () => {
     };
     await open(makeState());
     await click(screen.getByTestId('pc-nav-settings'));
+    await openTab('server');
     const card = screen.getByTestId('sns-settings-card');
-    // Right above the updates, below the address of the links.
-    expect(card.nextElementSibling).toBe(screen.getByTestId('desk-update-card'));
+    // The last card of the tab, below the address of the links.
+    expect(card.nextElementSibling).toBeNull();
     expect(card.previousElementSibling).toBe(screen.getByTestId('share-settings-card'));
     expect(screen.queryByText('직접 입력')).toBeNull();
 
@@ -969,6 +1205,217 @@ describe('desktop app settings', () => {
     await click(screen.getByText('설치하기'));
     expect(called('install_update')).toHaveLength(1);
   });
+
+  it('sorts its cards into three tabs and starts each one at its top', async () => {
+    await open(makeState({ quickSend: makeQuickSend() }));
+    await click(screen.getByTestId('pc-nav-settings'));
+    const body = () => document.querySelector('.desk-panel-body')!;
+    const kickers = () =>
+      [...body().querySelectorAll('.inner-card > .section-kicker')].map((item) => item.textContent);
+    const tabs = within(screen.getByRole('tablist')).getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['일반', '단축키', '서버']);
+    expect(screen.getByRole('tablist')).toHaveClass('settings-tabs', 'cols-3');
+    // The tabs stay in place while the cards scroll.
+    expect(body()).not.toContainElement(screen.getByRole('tablist'));
+    expect(screen.getByTestId('settings-tab-general')).toHaveAttribute('aria-selected', 'true');
+    expect(kickers()).toEqual([
+      'DIRECT TRANSFER',
+      'VIDEO STREAMING',
+      'SYSTEM',
+      'QUICK SEND',
+      'APP UPDATE',
+    ]);
+
+    body().scrollTop = 120;
+    await openTab('shortcuts');
+    expect(screen.getByTestId('settings-tab-shortcuts')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('settings-tab-general')).toHaveAttribute('aria-selected', 'false');
+    expect(body().scrollTop).toBe(0);
+    expect(kickers()).toEqual(['CLIPBOARD', 'BROWSER']);
+    expect(within(body() as HTMLElement).queryByRole('switch')).toBeNull();
+
+    await openTab('server');
+    expect(screen.getByTestId('storage-settings-card').nextElementSibling).toBe(
+      screen.getByTestId('share-settings-card'),
+    );
+    expect(screen.getByTestId('share-settings-card').nextElementSibling).toBe(
+      screen.getByTestId('sns-settings-card'),
+    );
+  });
+
+  it('opens the server tab for the address of the links, and asks for it only once', async () => {
+    const previous = app.commands.request;
+    app.commands.request = (args) =>
+      args.path === '/api/v1/share-address'
+        ? makeShareAddress({ defaultUrl: null, url: null })
+        : previous?.(args);
+    await open(makeState());
+    await click(screen.getByTestId('pc-nav-download'));
+    await click(screen.getByTestId('bundle-more-btn-b1'));
+    await click(screen.getByTestId('bundle-share-btn-b1'));
+    await click(screen.getByTestId('alert-confirm-btn'));
+    expect(screen.getByTestId('settings-tab-server')).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('share-address-input')).toHaveFocus();
+
+    await openTab('general');
+    await openTab('server');
+    expect(await screen.findByTestId('share-address-default')).toBeInTheDocument();
+    expect(screen.queryByTestId('share-address-input')).toBeNull();
+  });
+});
+
+describe('desktop app quick send settings', () => {
+  const ROWS = [
+    { id: 'desk-quick-send', field: 'shortcut', key: 'O', label: '다른 기기에 전송' },
+    { id: 'desk-quick-save', field: 'saveShortcut', key: 'P', label: '지금 기기에 저장' },
+    {
+      id: 'desk-browser-send',
+      field: 'browserSendShortcut',
+      key: 'G',
+      label: '현재 페이지의 미디어를 다른 기기에 전송',
+    },
+    {
+      id: 'desk-browser-save',
+      field: 'browserSaveShortcut',
+      key: 'Y',
+      label: '현재 페이지의 미디어를 지금 기기에 저장',
+    },
+  ];
+  const DUPLICATE = '다른 단축키와 같은 조합은 쓸 수 없어요.';
+  const toggle = () => screen.getByRole('switch', { name: '빠른 전송 단축키 사용' });
+  const press = (code: string, keys: KeyboardEventInit = { ctrlKey: true, altKey: true }) =>
+    act(async () => {
+      fireEvent.keyDown(window, { code, ...keys });
+    });
+  const openSettings = async (changes: Partial<DesktopState> = {}) => {
+    const state = makeState({
+      osMenu: { supported: true, platform: 'windows', enabled: false },
+      quickSend: makeQuickSend(),
+      ...changes,
+    });
+    const change = keepQuickSend(state);
+    await open(state);
+    await click(screen.getByTestId('pc-nav-settings'));
+    return change;
+  };
+
+  it('can only be switched on with a device to send to, and goes off without one', async () => {
+    await openSettings();
+    const card = screen.getByTestId('desk-quick-send-card');
+    expect(card).toHaveTextContent('단축키를 통해 클립보드와 브라우저에서 미디어를 추출 및 전송');
+    const target = screen.getByLabelText('직접 전송 단축키로 보낼 기기');
+    expect(target).toBe(screen.getByTestId('desk-quick-send-target'));
+
+    await click(toggle());
+    expect(within(card).getByRole('alert')).toHaveTextContent('대상 기기를 먼저 선택해 주세요');
+    expect(called('set_quick_send')).toEqual([]);
+    expect(toggle()).toHaveAttribute('aria-checked', 'false');
+
+    await act(async () => {
+      fireEvent.change(target, { target: { value: 'dev-phone' } });
+    });
+    expect(within(card).queryByRole('alert')).toBeNull();
+    await click(toggle());
+    expect(called('set_quick_send').at(-1)).toEqual(
+      makeQuickSend({ enabled: true, targetDeviceId: 'dev-phone', targetDeviceName: '내 갤럭시' }),
+    );
+    expect(toggle()).toHaveAttribute('aria-checked', 'true');
+
+    await act(async () => {
+      fireEvent.change(target, { target: { value: '' } });
+    });
+    expect(called('set_quick_send').at(-1)).toEqual(makeQuickSend());
+    expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('shows the default shortcuts of an app that does not name them', async () => {
+    await openSettings({ quickSend: undefined });
+    await openTab('shortcuts');
+    for (const { id, key } of ROWS) {
+      expect(screen.getByTestId(`${id}-shortcut`)).toHaveTextContent(`Ctrl + Alt + ${key}`);
+    }
+  });
+
+  it.each(ROWS)('changes $field while quick send is off', async ({ id, field, label }) => {
+    await openSettings();
+    await openTab('shortcuts');
+    const record = screen.getByTestId(`${id}-record`);
+    expect(record).toHaveAccessibleName(`${label} 단축키 변경`);
+    expect(record.closest('.desk-row')).toHaveTextContent(label);
+    await click(record);
+    expect(screen.getByTestId(`${id}-shortcut`)).toHaveTextContent('Esc 취소');
+    await press('KeyK');
+    expect(called('set_quick_send')).toEqual([
+      makeQuickSend({ [field]: 'CommandOrControl+Alt+K' }),
+    ]);
+    expect(screen.getByTestId(`${id}-shortcut`)).toHaveTextContent('Ctrl + Alt + K');
+    expect(called('suspend_quick_send')).toEqual([{ suspended: true }, { suspended: false }]);
+  });
+
+  it.each([
+    { id: 'desk-quick-save', code: 'KeyG', card: 'clipboard', other: 'browser' },
+    { id: 'desk-browser-send', code: 'KeyO', card: 'browser', other: 'clipboard' },
+    { id: 'desk-browser-save', code: 'KeyG', card: 'browser', other: 'clipboard' },
+  ])('refuses a taken shortcut for $id inside its card', async ({ id, code, card, other }) => {
+    await openSettings();
+    await openTab('shortcuts');
+    await click(screen.getByTestId(`${id}-record`));
+    await press(code);
+    const shown = screen.getByTestId(`desk-${card}-shortcuts-card`);
+    expect(within(shown).getByRole('alert')).toHaveTextContent(DUPLICATE);
+    expect(
+      within(screen.getByTestId(`desk-${other}-shortcuts-card`)).queryByRole('alert'),
+    ).toBeNull();
+    expect(called('set_quick_send')).toEqual([]);
+
+    // Its own shortcut is not taken, and the next try starts without the error.
+    await click(screen.getByTestId(`${id}-record`));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows a refusal of the app in the card of the changed shortcut', async () => {
+    await openSettings();
+    app.commands.set_quick_send = () =>
+      Promise.reject({ status: 0, code: 'SHORTCUT', message: '이미 사용 중인 단축키입니다' });
+    await openTab('shortcuts');
+    await click(screen.getByTestId('desk-browser-save-record'));
+    await press('KeyK');
+    expect(
+      within(screen.getByTestId('desk-browser-shortcuts-card')).getByRole('alert'),
+    ).toHaveTextContent('이미 사용 중인 단축키입니다');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('forgets a recording and an error when another tab opens', async () => {
+    await openSettings();
+    await openTab('shortcuts');
+    await click(screen.getByTestId('desk-quick-save-record'));
+    await press('KeyO');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await openTab('general');
+    await openTab('shortcuts');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await click(screen.getByTestId('desk-browser-send-record'));
+    await openTab('server');
+    expect(called('suspend_quick_send').at(-1)).toEqual({ suspended: false });
+    await press('KeyK');
+    expect(called('set_quick_send')).toEqual([]);
+    await openTab('shortcuts');
+    expect(screen.getByTestId('desk-browser-send-record')).toHaveTextContent('변경');
+    await openTab('general');
+    await click(toggle());
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await openTab('server');
+    await openTab('general');
+    expect(within(screen.getByTestId('desk-quick-send-card')).queryByRole('alert')).toBeNull();
+  });
+
+  it('compares shortcuts by their keys, not by how they are written', () => {
+    expect(isSameShortcut('CommandOrControl+Shift+Alt+D', 'Ctrl+Alt+Shift+d', 'windows')).toBe(true);
+    expect(isSameShortcut('CommandOrControl+Alt+D', 'Ctrl+Alt+D', 'macos')).toBe(false);
+    expect(isSameShortcut('CommandOrControl+Alt+D', 'CommandOrControl+Alt+O')).toBe(false);
+  });
 });
 
 describe('desktop app transfer list', () => {
@@ -985,13 +1432,12 @@ describe('desktop app transfer list', () => {
     expect(screen.queryByTestId('pc-inbox-badge')).toBeNull();
   });
 
-  it('shows empty lists and does not query the server while unapproved', async () => {
+  it('stays shut and does not query the server while unapproved', async () => {
     await open(makeState({ status: 'PENDING', pending: [makeTransfer('p1')] }));
     await click(screen.getByTestId('panel-back-home-btn'));
     await click(screen.getByTestId('pc-nav-transfers'));
-    expect(screen.getByTestId('shares-empty')).toHaveTextContent('공유 중인 링크가 없어요');
-    await click(screen.getByTestId('transfer-tab-receive'));
-    expect(screen.getByTestId('desk-inbox-empty')).toHaveTextContent('받은 전송이 없어요');
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.getByTestId('pc-lobby-panel')).toBeInTheDocument();
     const asked = called('request').map(({ path }) => String(path));
     expect(asked.some((path) => path.includes('/inbox') || path.includes('/shares'))).toBe(false);
   });
@@ -1025,8 +1471,11 @@ describe('desktop app transfer list', () => {
     await open(makeState({ status: 'PENDING' }));
     await click(screen.getByTestId('panel-back-home-btn'));
     await click(screen.getByTestId('pc-nav-settings'));
-    expect(screen.queryByTestId('share-settings-card')).toBeNull();
+    expect(screen.queryByTestId('desk-settings-panel')).toBeNull();
+    expect(called('request')).toEqual([]);
     await emit('state', makeState());
+    await click(screen.getByTestId('pc-nav-settings'));
+    await openTab('server');
     expect(await screen.findByTestId('share-default-url')).toBeInTheDocument();
   });
 
@@ -1255,13 +1704,10 @@ describe('desktop app transfer list', () => {
 
     const baseState = makeState({
       osMenu: { supported: true, platform: 'windows', enabled: false },
-      quickSend: {
-        enabled: false,
+      quickSend: makeQuickSend({
         shortcut: 'CommandOrControl+Shift+Alt+D',
         saveShortcut: 'CommandOrControl+Shift+Alt+S',
-        targetDeviceId: null,
-        targetDeviceName: null,
-      },
+      }),
       quickSendError: null,
     });
     const prevRequest = app.commands.request;
@@ -1292,22 +1738,9 @@ describe('desktop app transfer list', () => {
       app.emit('state', currentState);
     };
     app.commands.set_quick_send = (args) => {
-      if (String(args.shortcut) === String(args.saveShortcut)) {
-        throw {
-          status: 0,
-          code: 'DUPLICATE_SHORTCUT',
-          message: '다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요',
-        };
-      }
       currentState = {
         ...currentState,
-        quickSend: {
-          enabled: Boolean(args.enabled),
-          shortcut: String(args.shortcut),
-          saveShortcut: String(args.saveShortcut ?? currentState.quickSend?.saveShortcut ?? ''),
-          targetDeviceId: (args.targetDeviceId as string | null) ?? null,
-          targetDeviceName: (args.targetDeviceName as string | null) ?? null,
-        },
+        quickSend: { ...(args as unknown as DesktopQuickSend) },
       };
       app.emit('state', currentState);
     };
@@ -1338,6 +1771,7 @@ describe('desktop app transfer list', () => {
       ).toBe(true),
     );
 
+    await openTab('shortcuts');
     await click(screen.getByTestId('desk-quick-send-record'));
     fireEvent.keyDown(screen.getByTestId('desk-quick-send-record'), {
       code: 'KeyK',
@@ -1349,9 +1783,7 @@ describe('desktop app transfer list', () => {
       expect(screen.getByTestId('desk-quick-save-shortcut')).toHaveTextContent(
         'Ctrl + Shift + Alt + S',
       );
-      expect(
-        screen.getByRole('switch', { name: '클립보드 전역 단축키' }),
-      ).not.toBeDisabled();
+      expect(screen.getByTestId('desk-quick-save-record')).toBeEnabled();
     });
 
     // Recording the same shortcut for save surfaces the duplicate shortcut error banner.
@@ -1363,7 +1795,7 @@ describe('desktop app transfer list', () => {
     });
     await waitFor(() =>
       expect(
-        screen.getByText('다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요'),
+        screen.getByText('다른 단축키와 같은 조합은 쓸 수 없어요.'),
       ).toBeInTheDocument(),
     );
 
@@ -1377,11 +1809,12 @@ describe('desktop app transfer list', () => {
     await waitFor(() => {
       expect(screen.getByTestId('desk-quick-save-shortcut')).toHaveTextContent('Ctrl + Shift + S');
       expect(
-        screen.queryByText('다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요'),
+        screen.queryByText('다른 단축키와 같은 조합은 쓸 수 없어요.'),
       ).not.toBeInTheDocument();
     });
 
-    await click(screen.getByRole('switch', { name: '클립보드 전역 단축키' }));
+    await openTab('general');
+    await click(screen.getByRole('switch', { name: '빠른 전송 단축키 사용' }));
     await waitFor(() =>
       expect(
         app.calls.some(([cmd, args]) => cmd === 'set_quick_send' && args.enabled === true),
@@ -1429,13 +1862,12 @@ describe('desktop app transfer list', () => {
   it('records and cancels quick-send shortcut without button focus (macOS WebKit)', async () => {
     let currentState = makeState({
       osMenu: { supported: true, platform: 'macos', enabled: false },
-      quickSend: {
-        enabled: false,
+      quickSend: makeQuickSend({
         shortcut: 'CommandOrControl+Shift+Alt+D',
         saveShortcut: 'CommandOrControl+Shift+Alt+S',
         targetDeviceId: 'dev-phone',
         targetDeviceName: '내 갤럭시',
-      },
+      }),
       quickSendError: null,
     });
     const prevRequest = app.commands.request;
@@ -1457,28 +1889,16 @@ describe('desktop app transfer list', () => {
     };
     app.commands.get_state = () => currentState;
     app.commands.set_quick_send = (args) => {
-      if (String(args.shortcut) === String(args.saveShortcut)) {
-        throw {
-          status: 0,
-          code: 'DUPLICATE_SHORTCUT',
-          message: '다른 기기에 전송과 지금 기기에 저장 단축키는 다르게 설정해 주세요',
-        };
-      }
       currentState = {
         ...currentState,
-        quickSend: {
-          enabled: Boolean(args.enabled),
-          shortcut: String(args.shortcut),
-          saveShortcut: String(args.saveShortcut ?? currentState.quickSend?.saveShortcut ?? ''),
-          targetDeviceId: (args.targetDeviceId as string | null) ?? null,
-          targetDeviceName: (args.targetDeviceName as string | null) ?? null,
-        },
+        quickSend: { ...(args as unknown as DesktopQuickSend) },
       };
       app.emit('state', currentState);
     };
 
     await open(currentState);
     await click(screen.getByTestId('pc-nav-settings'));
+    await openTab('shortcuts');
     await waitFor(() =>
       expect(screen.getByTestId('desk-quick-send-shortcut')).toHaveTextContent('⌘ + ⇧ + ⌥ + D'),
     );

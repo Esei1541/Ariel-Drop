@@ -45,6 +45,8 @@ import com.arieldrop.app.core.model.StorageDto
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.SettingsTab
+import com.arieldrop.app.ui.state.SettingsUiState
 import com.arieldrop.app.ui.state.ShareAddressCheck
 import com.arieldrop.app.ui.state.ShareAddressUiState
 import com.arieldrop.app.ui.state.ShareExpiry
@@ -54,6 +56,9 @@ import com.arieldrop.app.ui.state.ShareLimit
 import com.arieldrop.app.ui.state.SharesUiState
 import com.arieldrop.app.ui.state.TransferTab
 import com.arieldrop.app.ui.state.toForm
+import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -62,9 +67,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
-import java.time.LocalDateTime
-import java.time.ZoneId
 
 /** The samples of the design, shown at the time of the design. */
 internal object ShareSamples {
@@ -185,7 +187,10 @@ internal object ShareSamples {
         shares = shares,
     )
 
-    fun settings(address: ShareAddressUiState) = state(ScreenRoute.SETTINGS).copy(shareAddress = address)
+    fun settings(address: ShareAddressUiState) = state(ScreenRoute.SETTINGS).copy(
+        shareAddress = address,
+        settings = SettingsUiState(selectedTab = SettingsTab.SERVER),
+    )
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -471,7 +476,7 @@ class ShareScreenTest {
         node("settings_share_card").performScrollTo()
         val card = bounds("settings_share_card")
         assertTrue("Below the storages", bounds("settings_storage_card").bottom <= card.top)
-        assertTrue("Above the update", card.bottom <= bounds("settings_update_card").top)
+        assertTrue("Above the SNS login", card.bottom <= bounds("settings_sns_card").top)
         assertEquals(183f, (card.bottom - card.top).value, 0.7f)
         assertPlace("share_address_tab_default", 33f, card.top.value + 76f, 170f, 38f)
         assertPlace("share_default_url", 33f, card.top.value + 124f, 346f, 42f)

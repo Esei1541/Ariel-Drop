@@ -118,13 +118,13 @@ class ShareViewModelTest {
     }
 
     @Test
-    fun anUnapprovedDeviceSeesAnEmptyShareTab() = runTest(dispatcher) {
+    fun anUnapprovedDeviceDoesNotReachTheShareTab() = runTest(dispatcher) {
         val backend = FakeShareBackend(shares = listOf(share("sh1")), status = DeviceStatus.PENDING)
         val vm = viewModel(backend)
         vm.onIntent(ArielIntent.Navigate(ScreenRoute.INBOX))
         runCurrent()
-        assertEquals(TransferTab.SHARE, vm.state.value.transferTab)
-        assertEquals("밖으로 열어 둔 링크가 없어요.", vm.state.value.dialogue.text)
+        assertEquals(ScreenRoute.CONNECTION, vm.state.value.route)
+        assertTrue(vm.state.value.shares.items.isEmpty())
         assertEquals(0, backend.listCalls)
         vm.onIntent(ArielIntent.HostStopped)
     }

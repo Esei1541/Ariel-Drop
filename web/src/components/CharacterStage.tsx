@@ -3,7 +3,8 @@ import { PORTRAIT_ASSETS, STANDING_ASSETS } from '../assets/ariel';
 import { SideActionButton } from './LobbyView';
 import type { CharacterStageProps } from './panelTypes';
 
-function tapProps(onTap: () => void) {
+function tapProps(onTap: (() => void) | undefined) {
+  if (onTap === undefined) return {};
   return {
     role: 'button',
     tabIndex: 0,
@@ -24,7 +25,7 @@ function LobbyBubble({
 }: {
   testId: string;
   text: string;
-  onTapCharacter: () => void;
+  onTapCharacter?: () => void;
 }) {
   return (
     <div className="speech-bubble-lobby" data-testid={testId} {...tapProps(onTapCharacter)}>
@@ -50,6 +51,7 @@ export function PcCharacterStage({ dialogue, onTapCharacter }: CharacterStagePro
           className="standing-btn"
           data-testid="pc-ariel-standing-btn"
           aria-label="아리엘과 대화하기"
+          disabled={onTapCharacter === undefined}
           onClick={onTapCharacter}
         >
           <img
@@ -72,11 +74,14 @@ export function MobileLobbyCharacter({
   onOpenSettings,
   inboxPendingCount = 0,
   updateAvailable = false,
+  locked = false,
 }: CharacterStageProps & {
   onOpenTransfers: () => void;
   onOpenSettings: () => void;
   inboxPendingCount?: number;
   updateAvailable?: boolean;
+  /** Desktop app without an approval. */
+  locked?: boolean;
 }) {
   return (
     <div className="mobile-lobby-stage">
@@ -93,6 +98,7 @@ export function MobileLobbyCharacter({
           className="standing-btn"
           data-testid="mobile-ariel-standing-btn"
           aria-label="아리엘과 대화하기"
+          disabled={onTapCharacter === undefined}
           onClick={onTapCharacter}
         >
           <img
@@ -112,6 +118,7 @@ export function MobileLobbyCharacter({
           pendingCount={inboxPendingCount}
           badgeLabel={`아직 안 받은 전송 ${inboxPendingCount}건`}
           badgeTestId="mobile-inbox-badge"
+          locked={locked}
           onClick={onOpenTransfers}
         />
         <SideActionButton
@@ -119,6 +126,7 @@ export function MobileLobbyCharacter({
           icon="settings"
           label="설정"
           updateAvailable={updateAvailable}
+          locked={locked}
           onClick={onOpenSettings}
         />
       </div>
@@ -135,6 +143,7 @@ export function MobilePortraitDock({ dialogue, onTapCharacter }: CharacterStageP
           className="portrait-circle"
           data-testid="mobile-portrait-btn"
           aria-label="아리엘과 대화하기"
+          disabled={onTapCharacter === undefined}
           onClick={onTapCharacter}
         >
           <img

@@ -169,6 +169,69 @@ class ArielViewModelTest {
     }
 
     @Test
+    fun unapprovedDevicesReachNothingButTheLobbyAndTheConnectionScreen() = vmTest {
+        val closed = ScreenRoute.entries - setOf(ScreenRoute.LOBBY, ScreenRoute.CONNECTION)
+        for (status in listOf(DeviceStatus.UNREGISTERED, DeviceStatus.PENDING, DeviceStatus.REVOKED)) {
+            if (status == DeviceStatus.UNREGISTERED) {
+                prefs.registrations.remove(URL)
+            } else {
+                prefs.registrations[URL] = registration(status)
+                backend.meStatus = status
+            }
+            store.clear()
+            val vm = createVm()
+            // A pending device would keep asking for its status.
+            vm.onIntent(ArielIntent.HostStopped)
+            runCurrent()
+            assertEquals(status, vm.state.value.deviceStatus)
+
+            for (start in listOf(ScreenRoute.CONNECTION, ScreenRoute.LOBBY)) {
+                vm.onIntent(ArielIntent.Navigate(start))
+                assertEquals("$status", start, vm.state.value.route)
+                for (route in closed) {
+                    vm.onIntent(ArielIntent.Navigate(route))
+                    assertEquals("$status $route", start, vm.state.value.route)
+                }
+                vm.onIntent(ArielIntent.OpenSnsSettings)
+                vm.onIntent(ArielIntent.OpenShareAddressSettings)
+                runCurrent()
+                assertEquals("$status", start, vm.state.value.route)
+                assertFalse(vm.state.value.snsSettings.reveal)
+                assertFalse(vm.state.value.shareAddress.focusInput)
+                assertEquals(SettingsTab.GENERAL, vm.state.value.settings.selectedTab)
+            }
+        }
+    }
+
+    @Test
+    fun settingsOpenOnTheGeneralTabUnlessTheServerTabIsAskedFor() = vmTest {
+        val vm = approvedVm()
+        fun open(intent: ArielIntent): SettingsTab {
+            vm.onIntent(intent)
+            advanceUntilIdle()
+            assertEquals(ScreenRoute.SETTINGS, vm.state.value.route)
+            return vm.state.value.settings.selectedTab
+        }
+        // The lobby button and the video quality menu both just navigate.
+        val navigate = ArielIntent.Navigate(ScreenRoute.SETTINGS)
+
+        assertEquals(SettingsTab.GENERAL, open(navigate))
+        assertEquals(SettingsTab.SERVER, open(ArielIntent.SetSettingsTab(SettingsTab.SERVER)))
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals(SettingsTab.GENERAL, open(navigate))
+
+        assertEquals(SettingsTab.SERVER, open(ArielIntent.OpenShareAddressSettings))
+        assertTrue(vm.state.value.shareAddress.focusInput)
+        assertEquals(SettingsTab.GENERAL, open(ArielIntent.SetSettingsTab(SettingsTab.GENERAL)))
+        assertFalse(vm.state.value.shareAddress.focusInput)
+
+        vm.onIntent(ArielIntent.GoHome)
+        assertEquals(SettingsTab.SERVER, open(ArielIntent.OpenSnsSettings))
+        assertTrue(vm.state.value.snsSettings.reveal)
+        assertEquals(SettingsTab.GENERAL, open(navigate))
+    }
+
+    @Test
     fun approvedStartsOnLobbyAndSynchronizes() = vmTest {
         backend.bundles = listOf(bundle("b1"), bundle("b2"))
         val vm = approvedVm()

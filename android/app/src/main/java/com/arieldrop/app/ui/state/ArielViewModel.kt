@@ -343,7 +343,15 @@ class ArielViewModel(
             }
             ArielIntent.OpenSnsSettings -> {
                 navigate(ScreenRoute.SETTINGS)
-                updateSnsSettings { it.copy(reveal = true) }
+                if (_state.value.route == ScreenRoute.SETTINGS) {
+                    selectSettingsTab(SettingsTab.SERVER)
+                    updateSnsSettings { it.copy(reveal = true) }
+                }
+            }
+            is ArielIntent.SetSettingsTab -> {
+                selectSettingsTab(intent.tab)
+                // A later visit to the server tab must not pull up the keyboard again.
+                updateShareAddress { it.copy(focusInput = false) }
             }
             ArielIntent.SnsSettingsRevealed -> updateSnsSettings { it.copy(reveal = false) }
             is ArielIntent.OpenSnsLogin -> {
@@ -670,7 +678,10 @@ class ArielViewModel(
             ArielIntent.CloseShareAddressNotice -> updateShares { it.copy(needsAddress = false) }
             ArielIntent.OpenShareAddressSettings -> {
                 navigate(ScreenRoute.SETTINGS)
-                updateShareAddress { it.copy(pickedTab = ShareAddressMode.CUSTOM, focusInput = true) }
+                if (_state.value.route == ScreenRoute.SETTINGS) {
+                    selectSettingsTab(SettingsTab.SERVER)
+                    updateShareAddress { it.copy(pickedTab = ShareAddressMode.CUSTOM, focusInput = true) }
+                }
             }
             is ArielIntent.SetShareAddressTab -> setShareAddressTab(intent.tab)
             is ArielIntent.ShareAddressInputChanged -> {
@@ -759,6 +770,10 @@ class ArielViewModel(
                 ),
             )
         }
+    }
+
+    private fun selectSettingsTab(tab: SettingsTab) = _state.update {
+        it.copy(settings = it.settings.copy(selectedTab = tab))
     }
 
     private fun updateUploadSns(change: (SnsPickUiState) -> SnsPickUiState) = _state.update {
@@ -1361,7 +1376,11 @@ class ArielViewModel(
             goHome()
             return
         }
+        // Until the server approves the device, only the lobby and the connection screen are open.
+        if (route != ScreenRoute.CONNECTION && _state.value.deviceStatus != DeviceStatus.APPROVED) return
         clearStatusDialogueRevert()
+        // Settings start on the general tab. Whoever wants the server tab picks it afterwards.
+        if (route == ScreenRoute.SETTINGS) selectSettingsTab(SettingsTab.GENERAL)
         if (route == ScreenRoute.INBOX) {
             _state.update {
                 it.copy(transferTab = if (it.pendingTransferCount > 0) TransferTab.RECEIVE else TransferTab.SHARE)
@@ -1382,11 +1401,7 @@ class ArielViewModel(
                             "자동 수신 켜 두면 내가 알아서 바로 받아 둘게요."
                         },
                     )
-                    ScreenRoute.INBOX -> if (it.deviceStatus == DeviceStatus.APPROVED) {
-                        TransfersLoadingLine
-                    } else {
-                        transferDialogue(TransferTab.SHARE, SharesUiState(), DirectInboxUiState())
-                    }
+                    ScreenRoute.INBOX -> TransfersLoadingLine
                     else -> it.dialogue
                 },
                 errorMessage = null,
@@ -1410,34 +1425,27 @@ class ArielViewModel(
             )
         }
         setRoute(route)
-        if (route == ScreenRoute.DOWNLOAD && _state.value.deviceStatus == DeviceStatus.APPROVED) {
-            loadData(allowStorageHighLine = false)
-            // The share button needs it to know what to open.
-            loadShareAddress()
-        } else if (route == ScreenRoute.UPLOAD) {
-            loadTagsForUpload()
-        } else if (route == ScreenRoute.SETTINGS && _state.value.deviceStatus == DeviceStatus.APPROVED) {
-            loadData(allowStorageHighLine = false, quiet = true)
-            loadSnsSessions()
-            loadShareAddress(onFailure = { message ->
-                updateShareAddress { if (it.address == null) it.copy(errorMessage = message) else it }
-            })
-        } else if (route == ScreenRoute.DIRECT_TRANSFER && _state.value.deviceStatus == DeviceStatus.APPROVED) {
-            refreshDirectTargets()
-        } else if (route == ScreenRoute.INBOX) {
-            if (_state.value.deviceStatus == DeviceStatus.APPROVED) {
+        // Past the check above, every screen but the connection screen belongs to an approved device.
+        when (route) {
+            ScreenRoute.DOWNLOAD -> {
+                loadData(allowStorageHighLine = false)
+                // The share button needs it to know what to open.
+                loadShareAddress()
+            }
+            ScreenRoute.UPLOAD -> loadTagsForUpload()
+            ScreenRoute.SETTINGS -> {
+                loadData(allowStorageHighLine = false, quiet = true)
+                loadSnsSessions()
+                loadShareAddress(onFailure = { message ->
+                    updateShareAddress { if (it.address == null) it.copy(errorMessage = message) else it }
+                })
+            }
+            ScreenRoute.DIRECT_TRANSFER -> refreshDirectTargets()
+            ScreenRoute.INBOX -> {
                 loadShares(isRefresh = false)
                 loadDirectTransferInbox(isRefresh = false)
-            } else {
-                _state.update {
-                    it.copy(
-                        directInbox = DirectInboxUiState(
-                            effectiveSaveLocationLabel = resolveEffectiveDirectReceiveLocationLabel(),
-                        ),
-                        shares = SharesUiState(),
-                    )
-                }
             }
+            else -> Unit
         }
     }
 

@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -80,6 +81,7 @@ import androidx.core.view.WindowCompat
 import androidx.test.core.app.ApplicationProvider
 import com.arieldrop.app.GetMultipleMediaContentContract
 import com.arieldrop.app.MainActivity
+import com.arieldrop.app.core.model.AppReleaseDto
 import com.arieldrop.app.core.model.ArielExpression
 import com.arieldrop.app.core.model.BundleDto
 import com.arieldrop.app.core.model.BundleSearchCategory
@@ -103,6 +105,7 @@ import com.arieldrop.app.ui.components.ThumbnailByteCache
 import com.arieldrop.app.ui.components.decodeSampledUriBitmapLegacy
 import com.arieldrop.app.ui.components.isPotentiallyAnimatedImage
 import com.arieldrop.app.ui.state.ActiveDownload
+import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.BundleEditUiState
@@ -111,6 +114,7 @@ import com.arieldrop.app.ui.state.DirectReceiveUiState
 import com.arieldrop.app.ui.state.DirectTransferPhase
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.SettingsTab
 import com.arieldrop.app.ui.state.SettingsUiState
 import com.arieldrop.app.ui.state.StorageAlert
 import com.arieldrop.app.ui.state.StorageFormUiState
@@ -1024,6 +1028,8 @@ class ArielScreenRenderTest {
             assignableBytes = 78 * gb,
         ),
         selectedStorageId = "s2",
+        // The storages lie on the server tab of the settings.
+        settings = SettingsUiState(selectedTab = SettingsTab.SERVER),
     )
 
     private fun assertVerticallyCentered(tag: String, otherTag: String) {
@@ -1149,7 +1155,7 @@ class ArielScreenRenderTest {
     }
 
     @Test
-    fun settingsListTheStoragesAboveTheUpdate() {
+    fun settingsListTheStoragesFirstOnTheServerTab() {
         val (_, intents) = renderChanging(storagesState(ScreenRoute.SETTINGS))
         composeRule.onNodeWithTag("settings_storage_card").performScrollTo()
         val card = bounds("settings_storage_card")
@@ -1157,8 +1163,9 @@ class ArielScreenRenderTest {
         assertEquals(card.bottom.value + 12f, shareCard.top.value, 0.5f)
         val snsCard = bounds("settings_sns_card")
         assertEquals(shareCard.bottom.value + 12f, snsCard.top.value, 0.5f)
-        assertEquals(snsCard.bottom.value + 12f, bounds("settings_update_card").top.value, 0.5f)
-        assertEquals(bounds("settings_video_card").bottom.value + 12f, card.top.value, 0.5f)
+        assertTrue("$card", card.top >= bounds("settings_tab_server").bottom)
+        composeRule.onNodeWithTag("settings_update_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_video_card").assertDoesNotExist()
         composeRule.onNodeWithTag("server_free").assertTextEquals("서버 용량", "158 GB", "남음")
         composeRule.onNodeWithTag("server_assignable").assertTextEquals("배정 가능", "78 GB")
         val gauge = bounds("server_gauge_assigned")
@@ -1273,7 +1280,10 @@ class ArielScreenRenderTest {
 
     @Test
     fun settingsWithoutStorageListSayWhy() {
-        val missing = baseState(ScreenRoute.SETTINGS).copy(storages = emptyList())
+        val missing = baseState(ScreenRoute.SETTINGS).copy(
+            storages = emptyList(),
+            settings = SettingsUiState(selectedTab = SettingsTab.SERVER),
+        )
         val (state, _) = renderChanging(missing.copy(isLoadingData = true))
         composeRule.onNodeWithTag("settings_storage_card").assertExists()
         composeRule.onNodeWithTag("settings_storage_error").assertDoesNotExist()
@@ -1288,6 +1298,133 @@ class ArielScreenRenderTest {
         state.value = storagesState(ScreenRoute.SETTINGS).copy(deviceStatus = DeviceStatus.PENDING)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_storage_card").assertDoesNotExist()
+    }
+
+    @Test
+    fun settingsAreSplitIntoAGeneralAndAServerTab() {
+        val general = storagesState(ScreenRoute.SETTINGS).copy(settings = SettingsUiState())
+        val (state, intents) = renderChanging(general)
+        val generalCards = listOf("settings_direct_card", "settings_video_card", "settings_update_card")
+        val serverCards = listOf("settings_storage_card", "settings_share_card", "settings_sns_card")
+
+        composeRule.onNodeWithTag("settings_tab_general").assertIsSelected().assertTextEquals("일반")
+        composeRule.onNodeWithTag("settings_tab_server").assertTextEquals("서버")
+        generalCards.forEach { composeRule.onNodeWithTag(it).assertExists() }
+        serverCards.forEach { composeRule.onNodeWithTag(it).assertDoesNotExist() }
+        val generalTab = bounds("settings_tab_general")
+        val serverTab = bounds("settings_tab_server")
+        assertEquals(38f, generalTab.height.value, 0.5f)
+        assertEquals(16f, generalTab.left.value, 0.5f)
+        assertEquals(8f, (serverTab.left - generalTab.right).value, 0.5f)
+        assertEquals(generalTab.width.value, serverTab.width.value, 0.5f)
+        assertEquals(composeRule.onRoot().getBoundsInRoot().right.value - 16f, serverTab.right.value, 0.5f)
+        capture("settings_tab_general")
+
+        composeRule.onNodeWithTag("settings_tab_server").performClick()
+        assertEquals(listOf<ArielIntent>(ArielIntent.SetSettingsTab(SettingsTab.SERVER)), intents)
+        state.value = general.copy(settings = SettingsUiState(selectedTab = SettingsTab.SERVER))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_tab_server").assertIsSelected()
+        serverCards.forEach { composeRule.onNodeWithTag(it).assertExists() }
+        generalCards.forEach { composeRule.onNodeWithTag(it).assertDoesNotExist() }
+        composeRule.onNodeWithTag("settings_sns_card").performScrollTo()
+        assertEquals("The tabs do not scroll", serverTab.top.value, bounds("settings_tab_server").top.value, 0.5f)
+        capture("settings_tab_server")
+    }
+
+    // Locked lobby
+
+    private val lockedLines = mapOf(
+        DeviceStatus.UNREGISTERED to "내 도움이 필요해요? 그럼 먼저 서버에 연결해둬요.",
+        DeviceStatus.PENDING to "어라, 아직 통과가 안 됐네요. 먼저 기기 승인부터 해 둬요.",
+        DeviceStatus.REVOKED to "차단된 기기인데요. ...내가 아는 당신 맞나요?",
+    )
+
+    private val lockedTags = listOf(
+        "upload_tile", "download_tile", "lobby_direct_button", "lobby_inbox_button", "lobby_settings_button",
+    )
+
+    /** Has something for every badge of the lobby. */
+    private fun badgedLobby(status: DeviceStatus) = storagesState(ScreenRoute.LOBBY).copy(
+        deviceStatus = status,
+        pendingIncomingTransfers = listOf(
+            DirectTransferDto(
+                id = "tr-1",
+                senderName = "Galaxy Tab S9",
+                targetDeviceId = "device-1",
+                totalSize = 1024L,
+                fileCount = 1,
+                createdAt = 1L,
+                expiresAt = 2L,
+            ),
+        ),
+        appUpdate = AppUpdateUiState(
+            currentVersionCode = 1,
+            availableRelease = AppReleaseDto(
+                versionCode = 2,
+                versionName = "9.9.9",
+                fileName = "ariel.apk",
+                size = 1L,
+                sha256 = "0".repeat(64),
+                changelog = "",
+                publishedAt = 1L,
+            ),
+        ),
+    )
+
+    private val badgeTags = listOf("download_count_badge", "lobby_inbox_badge", "settings_update_badge")
+
+    private fun assertLocked() {
+        lockedTags.forEach { composeRule.onNodeWithTag(it).assertIsNotEnabled() }
+        composeRule.onNodeWithTag("storage_bar").assertHasNoClickAction()
+        badgeTags.forEach { composeRule.onNodeWithTag(it, useUnmergedTree = true).assertDoesNotExist() }
+    }
+
+    @Test
+    fun unapprovedLobbyOnlyOpensTheConnectionScreen() {
+        val (state, intents) = renderChanging(badgedLobby(DeviceStatus.APPROVED))
+        lockedTags.forEach { composeRule.onNodeWithTag(it).assertIsEnabled() }
+        composeRule.onNodeWithTag("storage_bar").assertHasClickAction()
+        badgeTags.forEach { composeRule.onNodeWithTag(it, useUnmergedTree = true).assertExists() }
+
+        for ((status, text) in lockedLines) {
+            state.value = badgedLobby(status)
+            composeRule.waitForIdle()
+            assertLocked()
+            composeRule.onNodeWithTag("speech_bubble_text", useUnmergedTree = true).assertTextEquals(text)
+            intents.clear()
+            (lockedTags + listOf("storage_bar", "speech_bubble", "ariel_standing")).forEach {
+                composeRule.onNodeWithTag(it).performClick()
+            }
+            composeRule.mainClock.advanceTimeBy(30_000)
+            assertEquals("$status", emptyList<ArielIntent>(), intents)
+            composeRule.onNodeWithTag("header_connection_button").assertIsEnabled().performClick()
+            assertEquals(listOf<ArielIntent>(ArielIntent.Navigate(ScreenRoute.CONNECTION)), intents)
+            capture("lobby_locked_${status.name.lowercase()}")
+        }
+
+        // Once approved, the dialogue rotates again.
+        intents.clear()
+        state.value = badgedLobby(DeviceStatus.APPROVED)
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(10_100)
+        assertTrue("$intents", ArielIntent.AutoRotateLobbyDialogue in intents)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w915dp-h412dp-land-xxhdpi")
+    fun unapprovedLandscapeLobbyIsLocked() {
+        render(badgedLobby(DeviceStatus.PENDING))
+        assertLocked()
+        capture("lobby_locked_landscape")
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h450dp-xxhdpi")
+    fun unapprovedShortWindowLobbyIsLocked() {
+        render(badgedLobby(DeviceStatus.REVOKED))
+        assertLocked()
     }
 
     // Download

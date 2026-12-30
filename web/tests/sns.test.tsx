@@ -553,12 +553,31 @@ describe('SNS card of the web settings', () => {
         onChanged={vi.fn()}
       />,
     );
+    fireEvent.click(screen.getByTestId('settings-tab-server'));
     await screen.findByTestId('sns-status-x');
   };
   const input = async (label: string, value: string) =>
     act(async () => {
       fireEvent.input(screen.getByLabelText(label), { target: { value } });
     });
+
+  it('sorts the cards into two tabs below the title', async () => {
+    await renderSettings();
+    const tabs = within(screen.getByRole('tablist')).getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['일반', '서버']);
+    expect(screen.getByRole('tablist')).not.toHaveClass('cols-3');
+    expect(screen.getByTestId('settings-tab-server')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('storage-settings-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('web-video-card')).toBeNull();
+    const body = () => document.querySelector('.desk-panel-body')!;
+    expect(body()).not.toContainElement(screen.getByRole('tablist'));
+
+    body().scrollTop = 90;
+    await click('settings-tab-general');
+    expect(body().scrollTop).toBe(0);
+    expect(body().children).toHaveLength(1);
+    expect(body()).toContainElement(screen.getByTestId('web-video-card'));
+  });
 
   it('comes last, saves typed cookies and removes a login', async () => {
     replies['PUT /api/v1/sns/sessions/x'] = () => ({ body: { x: ON, pixiv: OFF } });

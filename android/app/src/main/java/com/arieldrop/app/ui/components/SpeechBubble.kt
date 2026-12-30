@@ -77,6 +77,7 @@ fun SpeechBubble(
     maxWidth: Dp = Dp.Infinity,
     maxHeight: Dp = Dp.Infinity,
     verticalPadding: Dp = if (variant == SpeechBubbleVariant.LOBBY) 14.dp else 11.dp,
+    enabled: Boolean = true,
 ) {
     val lobby = variant == SpeechBubbleVariant.LOBBY
     val shape = RoundedCornerShape(if (lobby) 18.dp else 16.dp)
@@ -106,7 +107,7 @@ fun SpeechBubble(
             .clip(shape)
             .background(ArielColors.BubbleSurface)
             .border(1.dp, borderColor, shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(
                 horizontal = if (lobby) 17.dp else 15.dp,
                 vertical = verticalPadding,

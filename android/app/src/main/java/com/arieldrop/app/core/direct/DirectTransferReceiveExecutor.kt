@@ -9,10 +9,13 @@ import com.arieldrop.app.core.contracts.DevicePreferencesStore
 import com.arieldrop.app.core.contracts.DownloadDestination
 import com.arieldrop.app.core.model.ArielApiException
 import com.arieldrop.app.core.model.DirectTransferStatus
+import com.arieldrop.app.core.model.SavedFileRef
 import com.arieldrop.app.core.model.SavedFileResult
+import com.arieldrop.app.core.model.SavedLocation
 import com.arieldrop.app.core.model.TransferProgress
 import com.arieldrop.app.core.model.VerifiedFileHash
 import com.arieldrop.app.core.storage.DownloadFilenameHelper
+import com.arieldrop.app.core.storage.openableMimeType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +30,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 interface DirectFileSaver {
     val locationDescription: String
+
+    /** The picked folder the files go to. Null for `Download/ArielDrop`. */
+    val folderTreeUri: Uri? get() = null
+
     suspend fun saveFile(
         suggestedFileName: String,
         mimeType: String,
@@ -69,6 +76,8 @@ class SafFolderDirectFileSaver(
 ) : DirectFileSaver {
     private val appContext = context.applicationContext ?: context
 
+    override val folderTreeUri: Uri get() = treeUri
+
     override suspend fun saveFile(
         suggestedFileName: String,
         mimeType: String,
@@ -102,7 +111,12 @@ class SafFolderDirectFileSaver(
                     out.flush()
                 }
             }
-            SavedFileResult(created.name ?: uniqueName, locationDescription)
+            val savedName = created.name ?: uniqueName
+            SavedFileResult(
+                fileName = savedName,
+                locationLabel = locationDescription,
+                savedFile = SavedFileRef(created.uri, openableMimeType(savedName, resolvedMime)),
+            )
         } catch (failure: Throwable) {
             runCatching { created.delete() }
             throw failure
@@ -138,6 +152,8 @@ sealed interface DirectTransferReceiveResult {
         val fileCount: Int,
         val savedNames: List<String>,
         val alreadyCompleted: Boolean = false,
+        val firstFile: SavedFileRef? = null,
+        val folderTreeUri: Uri? = null,
     ) : DirectTransferReceiveResult
 
     data class AlreadyFinished(
@@ -203,6 +219,7 @@ class DirectTransferReceiveExecutor(
             val resolvedSender = preferencesStore.getPendingAckSenderName(transferId)
                 ?.takeIf { it.isNotBlank() }
                 ?: fallbackSenderName
+            val location = preferencesStore.getPendingAckSavedLocation(transferId)
             return try {
                 val ack = backendClient.ackDirectTransfer(serverUrl, deviceId, transferId, pendingAck)
                 preferencesStore.clearPendingAck(transferId)
@@ -212,6 +229,10 @@ class DirectTransferReceiveExecutor(
                     fileCount = pendingAck.size,
                     savedNames = emptyList(),
                     alreadyCompleted = ack.alreadyCompleted,
+                    firstFile = location?.fileUri?.let {
+                        SavedFileRef(Uri.parse(it), location.mimeType?.takeIf { mime -> mime.isNotBlank() } ?: "application/octet-stream")
+                    },
+                    folderTreeUri = location?.folderTreeUri?.let(Uri::parse),
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -315,6 +336,7 @@ class DirectTransferReceiveExecutor(
         }
 
         val savedNames = mutableListOf<String>()
+        var firstFile: SavedFileRef? = null
         try {
             for ((file, cachedFile) in verifiedDownloads) {
                 currentCoroutineContext().ensureActive()
@@ -323,6 +345,7 @@ class DirectTransferReceiveExecutor(
                     mimeType = file.mimeType,
                     sourceFile = cachedFile,
                 )
+                if (savedNames.isEmpty()) firstFile = saved.savedFile
                 savedNames += saved.fileName
             }
         } catch (e: CancellationException) {
@@ -336,6 +359,10 @@ class DirectTransferReceiveExecutor(
         // Persist pending ACK before sending so a retry after an ACK network error never duplicates saved files.
         preferencesStore.savePendingAckVerifiedFiles(transfer.id, verifiedHashes)
         preferencesStore.savePendingAckSenderName(transfer.id, transfer.senderName)
+        preferencesStore.savePendingAckSavedLocation(
+            transfer.id,
+            SavedLocation(firstFile?.uri?.toString(), firstFile?.mimeType, saver.folderTreeUri?.toString()),
+        )
         cleanupDirectory(tempDir)
 
         return try {
@@ -347,6 +374,8 @@ class DirectTransferReceiveExecutor(
                 fileCount = savedNames.size,
                 savedNames = savedNames,
                 alreadyCompleted = ack.alreadyCompleted,
+                firstFile = firstFile,
+                folderTreeUri = saver.folderTreeUri,
             )
         } catch (e: CancellationException) {
             throw e

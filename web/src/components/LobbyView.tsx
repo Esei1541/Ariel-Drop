@@ -15,12 +15,16 @@ interface LobbyViewProps {
   inboxPendingCount?: number;
   /** Desktop app: a new version can be installed. */
   updateAvailable?: boolean;
+  /** Desktop app without an approval: nothing but the connection screen opens. */
+  locked?: boolean;
   onNavigate: (view: Exclude<ActiveView, 'lobby'>) => void;
 }
 
 const ROYAL_FILIGREE = 'rgba(252,232,178,0.85)';
 const PEARL_FILIGREE = 'rgba(212,165,74,0.72)';
 const RECT_FILIGREE = 'rgba(212,165,74,0.52)';
+
+const lockedClass = (locked: boolean) => (locked ? 'lobby-locked' : '');
 
 function PcTileGlow({ color }: { color: string }) {
   return (
@@ -41,6 +45,7 @@ function PcRectButton({
   iconStrokeWidth,
   caption,
   title,
+  locked,
   onClick,
 }: {
   testId: string;
@@ -48,10 +53,17 @@ function PcRectButton({
   iconStrokeWidth?: number;
   caption: string;
   title: string;
+  locked: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" className="pc-rect-btn" data-testid={testId} onClick={onClick}>
+    <button
+      type="button"
+      className={`pc-rect-btn ${lockedClass(locked)}`}
+      data-testid={testId}
+      disabled={locked}
+      onClick={onClick}
+    >
       <Filigree stroke={RECT_FILIGREE} />
       <span className="pc-rect-icon-card">
         <Icon name={icon} size={22} strokeWidth={iconStrokeWidth} />
@@ -82,6 +94,7 @@ export function PcLobbyPanel({
   unseenCount,
   inboxPendingCount = 0,
   updateAvailable = false,
+  locked = false,
   onNavigate,
 }: Omit<LobbyViewProps, 'storages' | 'storage' | 'onPickStorage'>) {
   return (
@@ -89,8 +102,9 @@ export function PcLobbyPanel({
       <div className="pc-major-grid">
         <button
           type="button"
-          className="pc-major-tile tile-royal"
+          className={`pc-major-tile tile-royal ${lockedClass(locked)}`}
           data-testid="pc-nav-upload"
+          disabled={locked}
           onClick={() => onNavigate('upload')}
         >
           <Filigree stroke={ROYAL_FILIGREE} />
@@ -102,8 +116,9 @@ export function PcLobbyPanel({
         <div className="relative">
           <button
             type="button"
-            className="pc-major-tile tile-pearl"
+            className={`pc-major-tile tile-pearl ${lockedClass(locked)}`}
             data-testid="pc-nav-download"
+            disabled={locked}
             onClick={() => onNavigate('download')}
           >
             <Filigree stroke={PEARL_FILIGREE} />
@@ -112,7 +127,7 @@ export function PcLobbyPanel({
             <span className="caption text-[#9e6d17]">DOWNLOAD</span>
             <span className="title">다운로드</span>
           </button>
-          <UnseenBadge count={unseenCount} testId="pc-download-badge" />
+          {!locked && <UnseenBadge count={unseenCount} testId="pc-download-badge" />}
         </div>
       </div>
 
@@ -123,6 +138,7 @@ export function PcLobbyPanel({
             icon="send"
             caption="DIRECT"
             title="직접 전송"
+            locked={locked}
             onClick={() => onNavigate('direct')}
           />
         </div>
@@ -132,9 +148,10 @@ export function PcLobbyPanel({
             icon="arrowLeftRight"
             caption="TRANSFER"
             title="전송 목록"
+            locked={locked}
             onClick={() => onNavigate('transfers')}
           />
-          {inboxPendingCount > 0 && (
+          {!locked && inboxPendingCount > 0 && (
             <span
               className="badge-rose badge-float pc-rect-count pointer-events-none"
               aria-label={`아직 안 받은 전송 ${inboxPendingCount}건`}
@@ -150,9 +167,10 @@ export function PcLobbyPanel({
             icon="settings"
             caption="SETTINGS"
             title="설정"
+            locked={locked}
             onClick={() => onNavigate('settings')}
           />
-          {updateAvailable && (
+          {!locked && updateAvailable && (
             <span
               className="desk-update-dot"
               aria-label="새 업데이트 있음"
@@ -175,6 +193,7 @@ export function SideActionButton({
   badgeLabel,
   badgeTestId = 'pc-pending-badge',
   updateAvailable = false,
+  locked = false,
   onClick,
 }: {
   testId: string;
@@ -186,15 +205,22 @@ export function SideActionButton({
   badgeLabel?: string;
   badgeTestId?: string;
   updateAvailable?: boolean;
+  locked?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" className="side-action-btn" data-testid={testId} onClick={onClick}>
+    <button
+      type="button"
+      className={`side-action-btn ${lockedClass(locked)}`}
+      data-testid={testId}
+      disabled={locked}
+      onClick={onClick}
+    >
       <span className="side-action-circle">
         <span className="side-action-icon-wrap">
           <Icon name={icon} size={iconSize} />
         </span>
-        {pendingCount > 0 && (
+        {!locked && pendingCount > 0 && (
           <span
             className="side-action-count-badge badge-rose"
             aria-label={badgeLabel ?? `승인 대기 ${pendingCount}건`}
@@ -203,7 +229,7 @@ export function SideActionButton({
             {pendingCount}
           </span>
         )}
-        {updateAvailable && (
+        {!locked && updateAvailable && (
           <span
             className="side-action-update-dot"
             aria-label="새 업데이트 있음"
@@ -243,12 +269,16 @@ export function MobileLobbyTop({
   storages,
   storage,
   onPickStorage,
+  locked = false,
   onNavigate,
   showPrivate = true,
 }: LobbyViewProps & { showPrivate?: boolean }) {
   return (
     <div className="contents" data-testid="mobile-lobby-top">
-      <div className="mobile-lobby-storage relative z-10 flex items-center gap-[10px] px-4">
+      <div
+        className={`mobile-lobby-storage relative z-10 flex items-center gap-[10px] px-4 ${lockedClass(locked)}`}
+        aria-disabled={locked || undefined}
+      >
         {showPrivate && <PrivatePill testId="mobile-private-badge" />}
         <div className="min-w-0 flex-1">
           <StorageCard
@@ -256,15 +286,16 @@ export function MobileLobbyTop({
             testId="mobile-storage-gauge"
             storages={storages}
             storage={storage}
-            onPick={onPickStorage}
+            onPick={locked ? undefined : onPickStorage}
           />
         </div>
       </div>
       <div className="mobile-lobby-grid relative z-10 grid grid-cols-2 gap-3 px-4 pt-[14px]">
         <button
           type="button"
-          className="menu-tile compact tile-royal"
+          className={`menu-tile compact tile-royal ${lockedClass(locked)}`}
           data-testid="mobile-nav-upload"
+          disabled={locked}
           onClick={() => onNavigate('upload')}
         >
           <Filigree stroke={ROYAL_FILIGREE} />
@@ -275,8 +306,9 @@ export function MobileLobbyTop({
         <div className="relative">
           <button
             type="button"
-            className="menu-tile compact tile-pearl"
+            className={`menu-tile compact tile-pearl ${lockedClass(locked)}`}
             data-testid="mobile-nav-download"
+            disabled={locked}
             onClick={() => onNavigate('download')}
           >
             <Filigree stroke={PEARL_FILIGREE} />
@@ -284,7 +316,7 @@ export function MobileLobbyTop({
             <span className="caption">DOWNLOAD</span>
             <span className="title">다운로드</span>
           </button>
-          <UnseenBadge count={unseenCount} testId="mobile-download-badge" />
+          {!locked && <UnseenBadge count={unseenCount} testId="mobile-download-badge" />}
         </div>
       </div>
       <div className="mobile-secondary-row">
@@ -294,6 +326,7 @@ export function MobileLobbyTop({
           iconStrokeWidth={1.8}
           caption="DIRECT"
           title="직접 전송"
+          locked={locked}
           onClick={() => onNavigate('direct')}
         />
       </div>

@@ -39,7 +39,14 @@ enum class DirectTransferPhase {
     FAILED,
 }
 
+/** The two groups of the settings screen. */
+enum class SettingsTab(val label: String) {
+    GENERAL("일반"),
+    SERVER("서버"),
+}
+
 data class SettingsUiState(
+    val selectedTab: SettingsTab = SettingsTab.GENERAL,
     val directReceiveEnabled: Boolean = false,
     val saveFolderTreeUri: String? = null,
     val saveFolderLabel: String? = null,
@@ -225,6 +232,14 @@ data class AppUpdateUiState(
 
     val showLobbyBanner: Boolean
         get() = hasUpdate && (!bannerDismissed || isDownloading)
+}
+
+/** What Ariel says on the lobby while the device may not use the server. Null once it is approved. */
+internal fun lockedLobbyText(status: DeviceStatus): String? = when (status) {
+    DeviceStatus.UNREGISTERED -> "내 도움이 필요해요? 그럼 먼저 서버에 연결해둬요."
+    DeviceStatus.PENDING -> "어라, 아직 통과가 안 됐네요. 먼저 기기 승인부터 해 둬요."
+    DeviceStatus.REVOKED -> "차단된 기기인데요. ...내가 아는 당신 맞나요?"
+    DeviceStatus.APPROVED -> null
 }
 
 data class ArielUiState(
@@ -569,6 +584,7 @@ sealed interface ArielIntent {
     data class RemoveDirectSnsFile(val key: String) : ArielIntent
 
     data object OpenSnsSettings : ArielIntent
+    data class SetSettingsTab(val tab: SettingsTab) : ArielIntent
     data object SnsSettingsRevealed : ArielIntent
     data class OpenSnsLogin(val provider: SnsLoginProvider) : ArielIntent
     /** The login window closed after it tried to save a session. */

@@ -78,6 +78,18 @@ pub fn smoke_clipboard(image: Option<Picture>, paths: Option<Vec<PathBuf>>, text
     *CLIPBOARD.lock().unwrap() = Some(content);
 }
 
+/// Address the browser in front shows for the next shortcut. The inner nothing stands for no browser.
+static BROWSER_URL: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+pub fn take_browser_url() -> Option<Option<String>> {
+    BROWSER_URL.lock().unwrap().take()
+}
+
+#[tauri::command]
+pub fn smoke_browser_url(url: Option<String>) {
+    *BROWSER_URL.lock().unwrap() = Some(url);
+}
+
 /// Answer to the next question for a place to save, on systems that do not let a script press its buttons.
 static ANSWER: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
 
@@ -162,6 +174,18 @@ pub async fn smoke_quick_send(app: AppHandle) {
 #[tauri::command]
 pub async fn smoke_quick_save(app: AppHandle) {
     crate::shortcut::run_quick_save(&app).await;
+}
+
+/// Triggers the global shortcut that sends the media of the page in the browser.
+#[tauri::command]
+pub async fn smoke_quick_browser_send(app: AppHandle) {
+    crate::shortcut::run_browser_send(&app).await;
+}
+
+/// Triggers the global shortcut that saves the media of the page in the browser.
+#[tauri::command]
+pub async fn smoke_quick_browser_save(app: AppHandle) {
+    crate::shortcut::run_browser_save(&app).await;
 }
 
 /// Simulates clicking an OS notification banner by its recorded id.

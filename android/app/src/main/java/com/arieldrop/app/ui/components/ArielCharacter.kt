@@ -98,6 +98,7 @@ fun ArielStandingCharacter(
     expression: ArielExpression,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val context = LocalContext.current.applicationContext
     LaunchedEffect(context) {
@@ -138,6 +139,7 @@ fun ArielStandingCharacter(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                enabled = enabled,
                 role = Role.Button,
                 onClick = onTap,
             ),

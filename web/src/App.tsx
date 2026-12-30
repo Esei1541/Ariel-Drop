@@ -75,6 +75,13 @@ const WEB_SETTINGS_LINE: DialogueEntry = {
   text: '딱히 바쁜 건 없지만, 용건이 있으면 말해요.',
 };
 
+/** What Ariel says in the lobby of the desktop app until the server approved this computer. */
+const LOCKED_LOBBY_LINES: Record<Exclude<DesktopState['status'], 'APPROVED'>, DialogueEntry> = {
+  UNREGISTERED: { expr: 'default', text: '내 도움이 필요해요? 그럼 먼저 서버에 연결해둬요.' },
+  PENDING: { expr: 'default', text: '어라, 아직 통과가 안 됐네요. 먼저 기기 승인부터 해 둬요.' },
+  REVOKED: { expr: 'default', text: '차단된 기기인데요. ...내가 아는 당신 맞나요?' },
+};
+
 const DESKTOP_VIEWS: Record<string, ActiveView> = {
   '/connection': 'connection',
   '/receive': 'receive',
@@ -96,6 +103,17 @@ const KEPT_ON_FOCUS = new Set<ActiveView>([
   'receive',
   'transfers',
 ]);
+
+/** Whether a screen has to stay shut because the server did not approve this computer. */
+function isShut(view: ActiveView, state: DesktopState | null): boolean {
+  return (
+    isDesktop &&
+    state !== null &&
+    state.status !== 'APPROVED' &&
+    view !== 'lobby' &&
+    view !== 'connection'
+  );
+}
 
 function isDownloadOrEdit(view: ActiveView): boolean {
   return view === 'download' || view === 'edit';
@@ -148,6 +166,7 @@ export function App() {
   desktopRef.current = desktopState;
   /** The desktop app can only ask for shared files once the server approved this computer. */
   const canLoad = !isDesktop || desktopState?.status === 'APPROVED';
+  const locked = desktopState !== null && !canLoad;
   const serverUrl = desktopState?.serverUrl;
   const [receiveId, setReceiveId] = useState<string | null>(null);
   /** Transfers the receive screen already showed. */
@@ -317,7 +336,7 @@ export function App() {
   );
 
   useEffect(() => {
-    if (activeView !== 'lobby') return;
+    if (activeView !== 'lobby' || locked) return;
     let timer: number | null = null;
 
     const schedule = () => {
@@ -358,7 +377,7 @@ export function App() {
       if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeView, dialogueTimerEpoch]);
+  }, [activeView, dialogueTimerEpoch, locked]);
 
   const showStorages = useCallback((next: StorageListResponse) => {
     storagesRef.current = next;
@@ -764,6 +783,10 @@ export function App() {
         view = 'lobby';
         window.history.replaceState({ view: 'lobby', index: nextIndex }, '', '/');
       }
+      if (isShut(view, desktopRef.current)) {
+        view = 'lobby';
+        window.history.replaceState({ view: 'lobby', index: nextIndex }, '', '/');
+      }
       const leavingDirectToDownload =
         activeViewRef.current === 'direct' &&
         directSourceBundleRef.current !== null &&
@@ -824,6 +847,7 @@ export function App() {
   const navigateTo = useCallback(
     (nextView: ActiveView) => {
       if (nextView === activeView || directSendingRef.current) return;
+      if (isShut(nextView, desktopRef.current)) return;
       clearStatusRevert();
       const stayingInDownloadFlow = isDownloadOrEdit(activeView) && isDownloadOrEdit(nextView);
       if (!stayingInDownloadFlow) returnLobbyOnBackRef.current = false;
@@ -1196,11 +1220,22 @@ export function App() {
       const nextMode = latestExternalModeRef.current ?? (externalDirect ? 'direct' : 'upload');
       navigateTo(nextMode === 'direct' ? 'direct' : 'upload');
     }
-    // Without an approval there is nothing to do but connect.
-    if (deviceStatus === 'REVOKED' || (previous === undefined && deviceStatus !== 'APPROVED')) {
+    // Without an approval there is nothing to do but connect. A screen that shuts leads to the lobby.
+    if (
+      !isShut(activeView, desktopRef.current) &&
+      (deviceStatus === 'REVOKED' || (previous === undefined && deviceStatus !== 'APPROVED'))
+    ) {
       navigateTo('connection');
     }
-  }, [deviceStatus, navigateTo, triggerDialogue]);
+  }, [activeView, deviceStatus, navigateTo, triggerDialogue]);
+
+  // However a screen was opened, it does not stay open once the approval is missing.
+  useEffect(() => {
+    if (!locked || !isShut(activeView, desktopRef.current)) return;
+    // The server refuses what is still being sent.
+    directSendingRef.current = false;
+    navigateTo('lobby');
+  }, [activeView, locked, navigateTo]);
 
   // The app reaching the server again brings back what the missing connection left stale.
   const online = desktopState?.online;
@@ -1323,6 +1358,15 @@ export function App() {
     <UnapprovedCard onOpenConnection={openConnection} />
   );
 
+  const lockedLine =
+    desktopState !== null && desktopState.status !== 'APPROVED' && activeView === 'lobby'
+      ? LOCKED_LOBBY_LINES[desktopState.online ? desktopState.status : 'UNREGISTERED']
+      : null;
+  const character = {
+    dialogue: lockedLine ?? dialogue,
+    onTapCharacter: lockedLine === null ? tapAmbient : undefined,
+  };
+
   const isDirect = activeView === 'direct';
   const goHome = () => navigateTo('lobby');
   const openShareSettings = () => {
@@ -1358,6 +1402,7 @@ export function App() {
             storage={storage}
             onPickStorage={activeView === 'lobby' ? pickStorage : undefined}
             onGoHome={goHome}
+            locked={locked}
             status={
               isDesktop ? (
                 <DesktopStatusPill state={desktopState} onOpen={openConnection} />
@@ -1368,7 +1413,7 @@ export function App() {
 
         <main className={isMobile || isDirect ? 'contents' : 'pc-body'}>
           {!isMobile && !isDirect && (
-            <PcCharacterStage dialogue={dialogue} onTapCharacter={tapAmbient} />
+            <PcCharacterStage {...character} />
           )}
 
           <VideoSettingsContext value={openVideoSettings}>
@@ -1391,23 +1436,25 @@ export function App() {
                       storages={storageItems}
                       storage={storage}
                       onPickStorage={pickStorage}
+                      locked={locked}
                       onNavigate={navigateTo}
                       showPrivate={!isDesktop}
                     />
                     <MobileLobbyCharacter
-                      dialogue={dialogue}
-                      onTapCharacter={tapAmbient}
+                      {...character}
                       onOpenTransfers={() => navigateTo('transfers')}
                       onOpenSettings={() => navigateTo('settings')}
-                      inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
-                      updateAvailable={canLoad && Boolean(desktopState?.update.release)}
+                      inboxPendingCount={desktopState?.pending.length ?? 0}
+                      updateAvailable={Boolean(desktopState?.update.release)}
+                      locked={locked}
                     />
                   </>
                 ) : (
                   <PcLobbyPanel
                     unseenCount={storage?.unseenCount ?? 0}
-                    inboxPendingCount={canLoad ? (desktopState?.pending.length ?? 0) : 0}
-                    updateAvailable={canLoad && Boolean(desktopState?.update.release)}
+                    inboxPendingCount={desktopState?.pending.length ?? 0}
+                    updateAvailable={Boolean(desktopState?.update.release)}
+                    locked={locked}
                     onNavigate={navigateTo}
                   />
                 ))}
@@ -1449,7 +1496,7 @@ export function App() {
                 />
               )}
 
-              {activeView === 'direct' && (
+              {canLoad && activeView === 'direct' && (
                 <DirectTransferPanel
                   key={directSourceBundle ? `bundle:${directSourceBundle.id}` : 'direct-lobby'}
                   onBackHome={handleDirectBack}
@@ -1561,7 +1608,7 @@ export function App() {
         <PcLobbyCorner pendingCount={pendingCount} onOpenDevices={() => navigateTo('devices')} />
       )}
       {isMobile && activeView !== 'lobby' && !isDirect && (
-        <MobilePortraitDock dialogue={dialogue} onTapCharacter={tapAmbient} />
+        <MobilePortraitDock {...character} />
       )}
     </div>
   );

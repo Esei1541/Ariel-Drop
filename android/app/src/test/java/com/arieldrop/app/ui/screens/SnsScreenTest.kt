@@ -26,9 +26,12 @@ import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
 import com.arieldrop.app.ui.state.DirectTransferUiState
 import com.arieldrop.app.ui.state.ScreenRoute
+import com.arieldrop.app.ui.state.SettingsTab
+import com.arieldrop.app.ui.state.SettingsUiState
 import com.arieldrop.app.ui.state.SnsPickUiState
 import com.arieldrop.app.ui.state.SnsSettingsUiState
 import com.arieldrop.app.ui.state.SnsStagedItem
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,7 +40,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -89,9 +91,10 @@ class SnsScreenTest {
     private fun bounds(tag: String) = composeRule.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
 
     @Test
-    fun theSettingsCardStandsAboveTheUpdateAndOffersLoginOrDisconnect() {
+    fun theSettingsCardStandsLastOnTheServerTabAndOffersLoginOrDisconnect() {
         render(
             state(ScreenRoute.SETTINGS).copy(
+                settings = SettingsUiState(selectedTab = SettingsTab.SERVER),
                 snsSettings = SnsSettingsUiState(
                     sessions = SnsSessionsResponse(
                         x = SnsProviderSessionDto(true, "user_42", 1_796_000_000_000L),
@@ -99,8 +102,8 @@ class SnsScreenTest {
                 ),
             ),
         )
-        composeRule.onNodeWithTag("settings_update_card").performScrollTo()
-        assertEquals(bounds("settings_sns_card").bottom.value + 12f, bounds("settings_update_card").top.value, 0.5f)
+        composeRule.onNodeWithTag("settings_sns_card").performScrollTo()
+        composeRule.onNodeWithTag("settings_update_card").assertDoesNotExist()
         assertEquals(bounds("settings_share_card").bottom.value + 12f, bounds("settings_sns_card").top.value, 0.5f)
         composeRule.onNodeWithTag("settings_sns_card").performScrollTo()
         capture("sns-settings")

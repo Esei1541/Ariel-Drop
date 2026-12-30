@@ -7,5 +7,7 @@
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>현재 보고 있는 웹브라우저 탭의 주소를 읽어 SNS 미디어를 저장하거나 전송하기 위해 브라우저 제어 권한이 필요합니다.</string>
 </dict>
 </plist>

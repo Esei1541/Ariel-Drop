@@ -15,9 +15,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +36,7 @@ import com.arieldrop.app.ui.components.verticalEdgeFade
 import com.arieldrop.app.ui.state.AppUpdateUiState
 import com.arieldrop.app.ui.state.ArielIntent
 import com.arieldrop.app.ui.state.ArielUiState
+import com.arieldrop.app.ui.state.SettingsTab
 import com.arieldrop.app.ui.state.SettingsUiState
 import com.arieldrop.app.ui.theme.ArielButton
 import com.arieldrop.app.ui.theme.ArielButtonStyle
@@ -57,30 +60,67 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val busy = state.isRegistering || state.isRenamingDevice || state.isRefreshing
+    val tab = state.settings.selectedTab
     InnerScreen(title = "설정", state = state, onIntent = onIntent, modifier = modifier) { bodyModifier ->
-        val scrollState = rememberScrollState()
-        Column(
-            modifier = bodyModifier
-                .verticalEdgeFade(scrollState)
-                .verticalScroll(scrollState)
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            DirectReceiveCard(state.settings, onIntent)
-            VideoStreamingCard(state.settings, onIntent)
-            if (state.deviceStatus == DeviceStatus.APPROVED) {
-                StorageSettingsCard(state, onIntent)
-                ShareAddressCard(state.shareAddress, onIntent)
-                SnsMediaSettingsCard(state.snsSettings, onIntent)
+        Column(bodyModifier) {
+            SettingsTabs(tab, onIntent)
+            // Each tab starts at its top.
+            val scrollState = key(tab) { rememberScrollState() }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalEdgeFade(scrollState)
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (tab) {
+                    SettingsTab.GENERAL -> {
+                        DirectReceiveCard(state.settings, onIntent)
+                        VideoStreamingCard(state.settings, onIntent)
+                        AppUpdateCard(
+                            update = state.appUpdate,
+                            canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
+                            onIntent = onIntent,
+                        )
+                    }
+                    SettingsTab.SERVER -> if (state.deviceStatus == DeviceStatus.APPROVED) {
+                        StorageSettingsCard(state, onIntent)
+                        ShareAddressCard(state.shareAddress, onIntent)
+                        SnsMediaSettingsCard(state.snsSettings, onIntent)
+                    }
+                }
             }
-            AppUpdateCard(
-                update = state.appUpdate,
-                canCheck = state.deviceStatus == DeviceStatus.APPROVED && !busy,
-                onIntent = onIntent,
-            )
         }
     }
     StorageAlertDialog(state, onIntent)
+}
+
+/** Design `.settings-tabs`: two equal tabs that stay above the scrolling cards. */
+@Composable
+private fun SettingsTabs(selected: SettingsTab, onIntent: (ArielIntent) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsTab.entries.forEach { tab ->
+            FilterTab(
+                text = tab.label,
+                active = tab == selected,
+                onClick = { onIntent(ArielIntent.SetSettingsTab(tab)) },
+                role = Role.Tab,
+                height = 38.dp,
+                fontSize = 13.5f,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("settings_tab_${tab.name.lowercase()}"),
+            )
+        }
+    }
 }
 
 @Composable

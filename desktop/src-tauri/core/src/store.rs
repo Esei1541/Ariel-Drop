@@ -35,8 +35,10 @@ pub struct SavedReceipt {
     pub path: PathBuf,
 }
 
-pub const DEFAULT_QUICK_SEND_SHORTCUT: &str = "CommandOrControl+Shift+Alt+D";
-pub const DEFAULT_QUICK_SAVE_SHORTCUT: &str = "CommandOrControl+Shift+Alt+S";
+pub const DEFAULT_QUICK_SEND_SHORTCUT: &str = "CommandOrControl+Alt+O";
+pub const DEFAULT_QUICK_SAVE_SHORTCUT: &str = "CommandOrControl+Alt+P";
+pub const DEFAULT_QUICK_BROWSER_SEND_SHORTCUT: &str = "CommandOrControl+Alt+G";
+pub const DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT: &str = "CommandOrControl+Alt+Y";
 
 fn default_quick_send_shortcut() -> String {
     DEFAULT_QUICK_SEND_SHORTCUT.to_owned()
@@ -46,7 +48,16 @@ fn default_quick_save_shortcut() -> String {
     DEFAULT_QUICK_SAVE_SHORTCUT.to_owned()
 }
 
-/// Global shortcut settings for sending clipboard items or saving copied SNS media.
+fn default_quick_browser_send_shortcut() -> String {
+    DEFAULT_QUICK_BROWSER_SEND_SHORTCUT.to_owned()
+}
+
+fn default_quick_browser_save_shortcut() -> String {
+    DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT.to_owned()
+}
+
+/// Global shortcut settings for the clipboard and for the page open in the browser: each can be sent to
+/// the target device or have its SNS media saved here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickSendSettings {
@@ -56,6 +67,10 @@ pub struct QuickSendSettings {
     pub shortcut: String,
     #[serde(default = "default_quick_save_shortcut")]
     pub save_shortcut: String,
+    #[serde(default = "default_quick_browser_send_shortcut")]
+    pub browser_send_shortcut: String,
+    #[serde(default = "default_quick_browser_save_shortcut")]
+    pub browser_save_shortcut: String,
     #[serde(default)]
     pub target_device_id: Option<String>,
     #[serde(default)]
@@ -68,6 +83,8 @@ impl Default for QuickSendSettings {
             enabled: false,
             shortcut: default_quick_send_shortcut(),
             save_shortcut: default_quick_save_shortcut(),
+            browser_send_shortcut: default_quick_browser_send_shortcut(),
+            browser_save_shortcut: default_quick_browser_save_shortcut(),
             target_device_id: None,
             target_device_name: None,
         }
@@ -89,7 +106,7 @@ pub struct Saved {
     pub partial_downloads: BTreeSet<PathBuf>,
     /// Files already saved of transfers the server still holds, by transfer and file id.
     pub receipts: BTreeMap<String, BTreeMap<String, SavedReceipt>>,
-    /// Global shortcut clipboard direct transfer settings.
+    /// Global shortcut settings.
     pub quick_send: QuickSendSettings,
 }
 
@@ -130,4 +147,49 @@ pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restores_browser_shortcuts_missing_from_an_older_state() {
+        let saved: Saved = serde_json::from_str(
+            r#"{
+                "server_url": "https://example.com",
+                "quick_send": {
+                    "enabled": true,
+                    "shortcut": "CommandOrControl+Shift+Alt+D",
+                    "saveShortcut": "CommandOrControl+Shift+Alt+S",
+                    "targetDeviceId": "device-1",
+                    "targetDeviceName": "내 폰"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            saved.quick_send,
+            QuickSendSettings {
+                enabled: true,
+                shortcut: "CommandOrControl+Shift+Alt+D".into(),
+                save_shortcut: "CommandOrControl+Shift+Alt+S".into(),
+                browser_send_shortcut: "CommandOrControl+Alt+G".into(),
+                browser_save_shortcut: "CommandOrControl+Alt+Y".into(),
+                target_device_id: Some("device-1".into()),
+                target_device_name: Some("내 폰".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn uses_the_default_shortcuts_without_saved_settings() {
+        let saved: Saved = serde_json::from_str("{}").unwrap();
+        assert_eq!(saved.quick_send, serde_json::from_str("{}").unwrap());
+        let json = serde_json::to_value(&saved.quick_send).unwrap();
+        assert_eq!(json["shortcut"], "CommandOrControl+Alt+O");
+        assert_eq!(json["saveShortcut"], "CommandOrControl+Alt+P");
+        assert_eq!(json["browserSendShortcut"], "CommandOrControl+Alt+G");
+        assert_eq!(json["browserSaveShortcut"], "CommandOrControl+Alt+Y");
+    }
 }

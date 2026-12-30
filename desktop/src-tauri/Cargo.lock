@@ -114,6 +114,7 @@ dependencies = [
  "tokio",
  "uuid",
  "whoami",
+ "windows",
  "windows-sys 0.60.2",
 ]
 

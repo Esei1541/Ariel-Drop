@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -17,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import com.arieldrop.app.MainActivity
 import com.arieldrop.app.R
+import com.arieldrop.app.core.model.SavedFileRef
 import com.arieldrop.app.ui.components.formatBytes
 
 object DirectTransferNotifier {
@@ -213,19 +215,21 @@ object DirectTransferNotifier {
         transferId: String,
         senderName: String,
         fileCount: Int,
+        firstFile: SavedFileRef? = null,
+        folderTreeUri: Uri? = null,
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            (transferId.hashCode() and 0x0FFFFFFF) + 3,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        // A tap opens the first file, else the folder, and only then the app.
+        val folderIntent = SavedFileIntents.folder(context, folderTreeUri)
+        val openIntent = firstFile?.let { SavedFileIntents.file(context, it) }
+            ?: folderIntent
+            ?: Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        val baseRequestCode = (transferId.hashCode() and 0x0FFFFFFF)
+        val openPending = SavedFileIntents.pendingIntent(context, baseRequestCode + 3, openIntent)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_notification)
@@ -234,6 +238,12 @@ object DirectTransferNotifier {
             .setContentText("${senderName.ifBlank { "다른 기기" }}에서 보낸 파일 ${fileCount}개를 저장했어요.")
             .setAutoCancel(true)
             .setContentIntent(openPending)
+            .apply {
+                if (fileCount > 1 && folderIntent != null) {
+                    val folderPending = SavedFileIntents.pendingIntent(context, baseRequestCode + 5, folderIntent)
+                    addAction(0, SavedFileIntents.OPEN_FOLDER_LABEL, folderPending)
+                }
+            }
             .build()
 
         safeNotify(context, notificationIdFor(transferId), notification)

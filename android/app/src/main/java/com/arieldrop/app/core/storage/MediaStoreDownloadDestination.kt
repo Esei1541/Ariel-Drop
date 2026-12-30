@@ -10,7 +10,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import com.arieldrop.app.core.contracts.DownloadDestination
+import com.arieldrop.app.core.model.SavedFileRef
 import com.arieldrop.app.core.model.SavedFileResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -100,7 +102,11 @@ class MediaStoreDownloadDestination internal constructor(
 
         // MediaStore가 이름 충돌을 피해 이름을 바꿀 수 있으므로 최종 이름을 다시 읽는다.
         val finalName = queryDisplayName(resolver, uri) ?: fileName
-        return SavedFileResult(finalName, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER_NAME/$finalName")
+        return SavedFileResult(
+            fileName = finalName,
+            locationLabel = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER_NAME/$finalName",
+            savedFile = SavedFileRef(uri, openableMimeType(finalName, mimeType)),
+        )
     }
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? = try {
@@ -139,7 +145,15 @@ class MediaStoreDownloadDestination internal constructor(
         }
 
         MediaScannerConnection.scanFile(appContext, arrayOf(target.absolutePath), arrayOf(mimeType), null)
-        return SavedFileResult(target.name, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER_NAME/${target.name}")
+        // A file that cannot be shared is still saved, it just cannot be opened from a notification.
+        val shareUri = runCatching {
+            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", target)
+        }.getOrNull()
+        return SavedFileResult(
+            fileName = target.name,
+            locationLabel = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER_NAME/${target.name}",
+            savedFile = shareUri?.let { SavedFileRef(it, openableMimeType(target.name, mimeType)) },
+        )
     }
 
     private fun reserveUniqueFile(directory: File, fileName: String): File {

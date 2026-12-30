@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +25,7 @@ object SnsSaveNotifier {
     private const val ACCENT_COLOR = 0xFFBE8925.toInt()
     private const val RESULT_BASE_ID = 61_000
     private const val PROGRESS_BASE_ID = 71_000
+    private const val FOLDER_REQUEST_BASE_ID = 81_000
 
     private fun offset(url: String): Int = (url.hashCode() and 0x7FFFFFFF) % 10_000
 
@@ -67,29 +67,35 @@ object SnsSaveNotifier {
 
     fun showCompleted(context: Context, url: String, result: SnsSaveResult.Saved) {
         val text = "${result.serviceLabel} 미디어 ${result.count}개를 저장했어요 (${result.location})"
-        showResult(context, url, "미디어 저장 완료", text, openSettings = false)
+        // A tap opens the first file, else the folder, and only then the app.
+        val folderIntent = SavedFileIntents.folder(context, result.folderTreeUri)
+        val open = result.firstFile?.let { SavedFileIntents.file(context, it) }
+            ?: folderIntent
+            ?: appIntent(context)
+        val notification = builder(context, "미디어 저장 완료", text)
+            .setAutoCancel(true)
+            .setContentIntent(SavedFileIntents.pendingIntent(context, resultIdFor(url), open))
+        if (result.count > 1 && folderIntent != null) {
+            val folderPending =
+                SavedFileIntents.pendingIntent(context, FOLDER_REQUEST_BASE_ID + offset(url), folderIntent)
+            notification.addAction(0, SavedFileIntents.OPEN_FOLDER_LABEL, folderPending)
+        }
+        notify(context, resultIdFor(url), notification.build())
     }
 
     fun showFailed(context: Context, url: String, message: String, openSettings: Boolean) {
-        showResult(context, url, "미디어 저장 실패", message, openSettings)
-    }
-
-    private fun showResult(context: Context, url: String, title: String, text: String, openSettings: Boolean) {
-        val open = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (openSettings) putExtra(EXTRA_OPEN_SNS_SETTINGS, true)
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            resultIdFor(url),
-            open,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = appIntent(context)
+        if (openSettings) open.putExtra(EXTRA_OPEN_SNS_SETTINGS, true)
+        val pending = SavedFileIntents.pendingIntent(context, resultIdFor(url), open)
         notify(
             context,
             resultIdFor(url),
-            builder(context, title, text).setAutoCancel(true).setContentIntent(pending).build(),
+            builder(context, "미디어 저장 실패", message).setAutoCancel(true).setContentIntent(pending).build(),
         )
+    }
+
+    private fun appIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
     fun notify(context: Context, id: Int, notification: Notification) {

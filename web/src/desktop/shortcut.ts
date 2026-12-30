@@ -1,7 +1,9 @@
 /** Keyboard shortcut capture and display helpers for the desktop global shortcut setting. */
 
-export const DEFAULT_QUICK_SEND_SHORTCUT = 'CommandOrControl+Shift+Alt+D';
-export const DEFAULT_QUICK_SAVE_SHORTCUT = 'CommandOrControl+Shift+Alt+S';
+export const DEFAULT_QUICK_SEND_SHORTCUT = 'CommandOrControl+Alt+O';
+export const DEFAULT_QUICK_SAVE_SHORTCUT = 'CommandOrControl+Alt+P';
+export const DEFAULT_QUICK_BROWSER_SEND_SHORTCUT = 'CommandOrControl+Alt+G';
+export const DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT = 'CommandOrControl+Alt+Y';
 
 const MODIFIER_CODES = new Set([
   'ControlLeft',
@@ -110,4 +112,15 @@ export function formatShortcutLabel(
       }
     })
     .join(' + ');
+}
+
+/** Whether two accelerators are the same keys, however their modifiers are named and ordered. */
+export function isSameShortcut(
+  first: string,
+  second: string,
+  platform: 'windows' | 'macos' | 'other' = 'other',
+): boolean {
+  const keys = (accelerator: string) =>
+    formatShortcutLabel(accelerator, platform).toUpperCase().split(' + ').sort().join('+');
+  return keys(first) === keys(second);
 }

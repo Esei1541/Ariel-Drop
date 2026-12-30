@@ -6,8 +6,17 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -20,13 +29,8 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 
 class RecordingMediaProvider : ContentProvider() {
     val inserted = mutableListOf<ContentValues>()
@@ -272,6 +276,25 @@ class DownloadSaverTest {
         assertEquals("keep", File(directory, "file.bin").readText())
     }
 
+    @Test
+    fun legacySaveInTheDownloadsCanBeOpenedByOtherApps() = runBlocking {
+        shadowOf(MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("jpg", "image/jpeg")
+        // FileProvider keeps the storage roots of the first use, which were those of an earlier test.
+        val cache = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
+        (cache.get(null) as MutableMap<*, *>).clear()
+        // Where the public downloads of a device are. Robolectric puts them outside of the external storage.
+        @Suppress("DEPRECATION")
+        val directory = File(Environment.getExternalStorageDirectory(), "Download/ArielDrop")
+
+        val result = legacy(directory).saveStream("a.jpg", "application/octet-stream", 1L, stream("x")) {}
+
+        val file = result.savedFile!!
+        assertEquals("content", file.uri.scheme)
+        assertEquals("com.arieldrop.app.fileprovider", file.uri.authority)
+        assertEquals("a.jpg", file.uri.lastPathSegment)
+        assertEquals("image/jpeg", file.mimeType)
+    }
+
     // API 29 이상 MediaStore 경로
 
     @Test
@@ -291,6 +314,9 @@ class DownloadSaverTest {
         assertTrue(provider.deleted.isEmpty())
         assertEquals("bytes", output.toString("UTF-8"))
         assertEquals("photo (1).png", result.fileName)
+        assertEquals("image/png", result.savedFile?.mimeType)
+        assertEquals("content", result.savedFile?.uri?.scheme)
+        assertEquals("media", result.savedFile?.uri?.authority)
     }
 
     @Test

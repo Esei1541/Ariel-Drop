@@ -1,7 +1,9 @@
 package com.arieldrop.app.core.direct
 
+import android.net.Uri
 import com.arieldrop.app.core.contracts.ArielBackendClient
 import com.arieldrop.app.core.model.ArielApiException
+import com.arieldrop.app.core.model.SavedFileRef
 import com.arieldrop.app.core.network.snsErrorMessage
 import com.arieldrop.app.core.sns.SnsService
 import com.arieldrop.app.core.sns.SnsUrlParser
@@ -15,7 +17,13 @@ import java.io.IOException
 import java.util.UUID
 
 sealed interface SnsSaveResult {
-    data class Saved(val serviceLabel: String, val count: Int, val location: String) : SnsSaveResult
+    data class Saved(
+        val serviceLabel: String,
+        val count: Int,
+        val location: String,
+        val firstFile: SavedFileRef? = null,
+        val folderTreeUri: Uri? = null,
+    ) : SnsSaveResult
 
     data class Failed(
         val message: String,
@@ -43,6 +51,7 @@ class SnsMediaSaveExecutor(
         var jobId: String? = null
         var total = 0
         var saved = 0
+        var firstFile: SavedFileRef? = null
         var isSaving = false
         return try {
             val job = backendClient.extractSnsMedia(serverUrl, deviceId, url)
@@ -65,11 +74,12 @@ class SnsMediaSaveExecutor(
             isSaving = true
             for ((file, cached) in downloads) {
                 currentCoroutineContext().ensureActive()
-                saver.saveFile(file.originalName, file.mimeType, cached)
+                val result = saver.saveFile(file.originalName, file.mimeType, cached)
+                if (saved == 0) firstFile = result.savedFile
                 cached.delete()
                 saved++
             }
-            SnsSaveResult.Saved(serviceLabel, saved, saver.locationDescription)
+            SnsSaveResult.Saved(serviceLabel, saved, saver.locationDescription, firstFile, saver.folderTreeUri)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

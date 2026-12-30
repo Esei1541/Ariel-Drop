@@ -240,6 +240,24 @@ const openUpload = async () => {
   await home();
   await click('[data-testid=pc-nav-upload]');
 };
+/** Opens a tab of the settings, `general`, `shortcuts` or `server`, from the lobby or any other screen. */
+const openSettings = async (tab) => {
+  await inPage(`document.querySelector('[data-testid=panel-back-home-btn]')?.click()`);
+  await click('[data-testid=pc-nav-settings]');
+  const button = `[data-testid=settings-tab-${tab}]`;
+  await until('the tabs of the settings', () => inPage(`return document.querySelector('${button}') !== null`));
+  await click(button);
+  await until(`the tab ${tab}`, () =>
+    inPage(`return document.querySelector('${button}').getAttribute('aria-selected') === 'true'`),
+  );
+};
+/** What the shortcuts for the page in the browser do, for the address that page would have. */
+const BROWSER_SHORTCUTS = ['smoke_quick_browser_save', 'smoke_quick_browser_send'];
+async function pressBrowserShortcut(name, url) {
+  await command('smoke_browser_url', { url });
+  await command(name);
+  return command('smoke_notifications');
+}
 const { identifier } = JSON.parse(fs.readFileSync(path.join(HERE, '../src-tauri/tauri.conf.json'), 'utf8'));
 /** Where the app keeps pasted pictures until the page lets go of them. */
 const PASTED = path.join(HOME, '.local/share', identifier, 'clipboard');
@@ -263,18 +281,44 @@ const finished = (kind) =>
     return last?.kind === kind && !last.running && last;
   });
 const start = Date.now();
+/** The backend of the tests answers for this one itself, see `server.mjs`. */
+const POST = 'https://bsky.app/profile/artist.example/post/two';
+
+/** Looks at the lobby from the connection screen and comes back. Without an approval none of its buttons work. */
+async function checkLobby(locked) {
+  await home();
+  const buttons = await until('the lobby', () =>
+    inPage(`const buttons = [...document.querySelectorAll('[data-testid=pc-lobby-panel] [data-testid^=pc-nav-]')];
+      if (${locked}) for (const button of buttons) button.click();
+      return buttons.length > 0 && buttons.map((button) =>
+        [button.dataset.testid, button.classList.contains('lobby-locked') && button.disabled]);`),
+  );
+  const names = ['upload', 'download', 'direct', 'transfers', 'settings'];
+  assert.deepEqual(buttons, names.map((name) => [`pc-nav-${name}`, locked]));
+  await sleep(200);
+  assert.equal(await inPage('return window.location.pathname'), '/');
+  if (locked) screenshot('lobby-locked');
+  await click('[data-testid=desk-status-pill]');
+  await until('the connection screen', () =>
+    inPage(`return document.querySelector('[data-testid=desk-connection-panel]') !== null`),
+  );
+}
 
 await step('register and get approved', async () => {
   await until('the first screen', async () => (await text()).includes('먼저 연결할 서버 주소를 입력하세요'), 60);
+  await checkLobby(true);
+  for (const name of BROWSER_SHORTCUTS) assert.deepEqual(await pressBrowserShortcut(name, POST), []);
   await fill('서버 주소', proxy.url);
   await clickText('기기 등록');
   await until('the registration', async () => (await state()).status === 'PENDING');
+  await checkLobby(true);
   const [device] = (await api('/api/v1/admin/devices')).items;
   await api(`/api/v1/admin/devices/${device.id}/approve`, {
     method: 'POST',
     headers: { 'X-Ariel-Admin': '1' },
   });
   await until('the approval', async () => (await state()).status === 'APPROVED');
+  await checkLobby(false);
 });
 
 await step('upload files from disk', async () => {
@@ -407,9 +451,6 @@ await step('paste copied files and upload them', async () => {
   assert.equal(sha256(fs.readFileSync(path.join(WORK, name))), sha256(content));
 });
 
-/** The backend of the tests answers for this one itself, see `server.mjs`. */
-const POST = 'https://bsky.app/profile/artist.example/post/two';
-
 await step('paste a link to a post, upload its media and keep the connection when a login is missing', async () => {
   const cards = () =>
     inPage(`return [...document.querySelectorAll('[data-testid^=upload-file-block-] img')].map((img) => [img.alt, img.naturalWidth > 0, img.src])`);
@@ -454,8 +495,7 @@ await step('paste a link to a post, upload its media and keep the connection whe
 await step('log in to X and Pixiv in a window that knows nothing of the app', async () => {
   const statusOf = (id) => inPage(`return document.querySelector('[data-testid=sns-status-${id}]')?.textContent`);
   const connected = async (id) => (await api('/api/v1/sns/sessions'))[id];
-  await home();
-  await click('[data-testid=pc-nav-settings]');
+  await openSettings('server');
   await until('the card', async () => (await statusOf('x')) === '미연결');
 
   // Closed before the login: nothing happens.
@@ -632,8 +672,7 @@ await step('add a storage, use it, move a bundle there and delete it', async () 
   };
   const inStorage = async (id) =>
     (await api(`/api/v1/bundles?storageId=${id}`)).items.map(({ title }) => title);
-  await home();
-  await click('[data-testid=pc-nav-settings]');
+  await openSettings('server');
   await until('the storages', () => inPage(`return document.querySelector('[data-testid=storage-server]') !== null`));
   await click('[data-testid=storage-add-btn]');
   await typeInto('[data-testid=storage-name-input]', '업무');
@@ -667,8 +706,7 @@ await step('add a storage, use it, move a bundle there and delete it', async () 
   assert.deepEqual(await inStorage(work), []);
   await until('the empty list', async () => (await text()).includes('저장된 파일 묶음이 없어요'));
 
-  await home();
-  await click('[data-testid=pc-nav-settings]');
+  await openSettings('server');
   await click(`[data-testid="storage-delete-${work}"]`);
   await until('the question', async () => (await text()).includes("'업무' 스토리지를 삭제할까요?"));
   await click('[data-testid=alert-confirm-btn]');
@@ -724,7 +762,9 @@ await step('share a bundle, find its link in the transfer list and close it', as
   await until('the question for an address', async () => (await text()).includes('외부 공유 주소를 먼저 정해 주세요'));
   screenshot('share-no-address');
   await click('[data-testid=alert-confirm-btn]');
+  // The question leads to the tab that has the field.
   await until('the domain field', () => has('[data-testid=share-address-input]'));
+  assert.ok(await has('[data-testid=settings-tab-server][aria-selected=true]'));
   await typeInto('[data-testid=share-address-input]', domain);
   await click('[data-testid=share-address-save]');
   await until('the failed check', () => has('[data-testid=share-address-keep]'));
@@ -761,8 +801,7 @@ await step('share a bundle, find its link in the transfer list and close it', as
 });
 
 await step('settings SYSTEM kicker, open save folder, and download bundle direct transfer', async () => {
-  await home();
-  await click('[data-testid=pc-nav-settings]');
+  await openSettings('general');
   await until('the system kicker', () =>
     inPage(`return document.querySelector('[data-testid=desk-system-card] .section-kicker')?.textContent === 'SYSTEM'`),
   );
@@ -959,8 +998,7 @@ await step('stream a video through the app', async () => {
   await command('forget_files', { ids: [picked.id] });
   assert.equal((await fetchIn(localHttp)).status, 404);
 
-  await home();
-  await click('[data-testid=pc-nav-settings]');
+  await openSettings('general');
   await until('the video settings', () =>
     inPage(`return document.querySelector('[data-testid=desk-video-card]')?.textContent.includes('VIDEO STREAMING')`),
   );
@@ -1119,6 +1157,56 @@ await step('switch to mobile layout when resized to portrait', async () => {
   await until('landscape pc lobby', () => has('[data-testid=pc-lobby-panel]'));
 });
 
+const SHORTCUTS = {
+  shortcut: 'CommandOrControl+Alt+O',
+  saveShortcut: 'CommandOrControl+Alt+P',
+  browserSendShortcut: 'CommandOrControl+Alt+G',
+  browserSaveShortcut: 'CommandOrControl+Alt+Y',
+};
+
+await step('change a shortcut while the shortcuts are off', async () => {
+  const savedShortcuts = async () => {
+    const { enabled, shortcut, saveShortcut, browserSendShortcut, browserSaveShortcut } = (await state()).quickSend;
+    return { enabled, shortcut, saveShortcut, browserSendShortcut, browserSaveShortcut };
+  };
+  assert.deepEqual(await savedShortcuts(), { enabled: false, ...SHORTCUTS });
+  await openSettings('shortcuts');
+  screenshot('settings-shortcuts');
+  const button = '[data-testid=desk-browser-save-record]';
+  await click(button);
+  await until('the wait for a key', () =>
+    inPage(`return document.querySelector('${button}').textContent.trim() === '입력 대기'`),
+  );
+  await inPage(`window.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'k', code: 'KeyK', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }))`);
+  const changed = { enabled: false, ...SHORTCUTS, browserSaveShortcut: 'CommandOrControl+Alt+K' };
+  await until('the new shortcut', async () =>
+    (await savedShortcuts()).browserSaveShortcut === changed.browserSaveShortcut,
+  );
+  assert.deepEqual(await savedShortcuts(), changed);
+  await until('the new shortcut on the screen', () =>
+    inPage(`return document.querySelector('[data-testid=desk-browser-save-shortcut]').textContent === 'Ctrl + Alt + K'`),
+  );
+  const file = JSON.parse(fs.readFileSync(path.join(HOME, '.local/share', identifier, 'state.json'), 'utf8'));
+  assert.equal(file.quick_send.browserSaveShortcut, changed.browserSaveShortcut);
+
+  // None of the four may be the same as another one, whether they are on or not.
+  const target = { enabled: false, targetDeviceId: null, targetDeviceName: null };
+  const names = Object.keys(SHORTCUTS);
+  for (const [index, name] of names.entries()) {
+    for (const other of names.slice(index + 1)) {
+      await assert.rejects(
+        command('set_quick_send', { ...target, ...SHORTCUTS, [other]: SHORTCUTS[name] }),
+        /다르게 설정해 주세요/,
+      );
+    }
+  }
+  assert.deepEqual(await savedShortcuts(), changed);
+  await command('set_quick_send', { ...target, ...SHORTCUTS });
+  assert.deepEqual(await savedShortcuts(), { enabled: false, ...SHORTCUTS });
+  await home();
+});
+
 await step('receive external context-menu intake and run global shortcut clipboard quick send', async () => {
   const f1 = path.join(WORK, '우클릭1.txt');
   const f2 = path.join(WORK, '우클릭2.txt');
@@ -1177,8 +1265,8 @@ await step('receive external context-menu intake and run global shortcut clipboa
   await assert.rejects(
     command('set_quick_send', {
       enabled: false,
-      shortcut: 'CommandOrControl+Shift+Alt+D',
-      saveShortcut: 'CommandOrControl+Shift+Alt+D',
+      ...SHORTCUTS,
+      browserSendShortcut: SHORTCUTS.shortcut,
       targetDeviceId: peerId,
       targetDeviceName: '테스트 폰',
     }),
@@ -1188,8 +1276,7 @@ await step('receive external context-menu intake and run global shortcut clipboa
   // Configure quick-send target in Settings (disabled OS hotkey registration under headless Xvfb is safe).
   await command('set_quick_send', {
     enabled: false,
-    shortcut: 'CommandOrControl+Shift+Alt+D',
-    saveShortcut: 'CommandOrControl+Shift+Alt+S',
+    ...SHORTCUTS,
     targetDeviceId: peerId,
     targetDeviceName: '테스트 폰',
   });
@@ -1279,7 +1366,46 @@ await step('receive external context-menu intake and run global shortcut clipboa
     assert.ok(notices.at(-1).body.includes(reason), `unexpected save notices: ${JSON.stringify(notices)}`);
   }
 
-  // 8) Auto-received direct transfer completion notice also opens the save folder on banner click.
+  // 8) The shortcuts for the page in the browser stay silent unless that page is a post.
+  const savedBefore = fs.readdirSync(saveDir);
+  const pendingBeforePage = (await api('/api/v1/direct-transfers/storage')).pendingCount;
+  for (const url of [null, 'https://example.com/hello', 'https://bsky.app/profile/artist.example', 'about:blank']) {
+    for (const name of BROWSER_SHORTCUTS) {
+      assert.deepEqual(await pressBrowserShortcut(name, url), [], `${name} is not silent for ${url}`);
+    }
+  }
+  assert.deepEqual(fs.readdirSync(saveDir), savedBefore);
+
+  const pageSaved = await pressBrowserShortcut('smoke_quick_browser_save', POST);
+  assert.deepEqual(
+    pageSaved.map((n) => [n.title, n.body]),
+    [
+      ['SNS 미디어 저장', 'Bluesky 미디어를 불러와 저장하는 중...'],
+      ['SNS 미디어 저장 완료', 'Bluesky 미디어 2개를 저장했어요.'],
+    ],
+  );
+  const pageFiles = fs.readdirSync(saveDir).filter((name) => !savedBefore.includes(name));
+  assert.equal(pageFiles.length, 2, `unexpected saved files: ${JSON.stringify(pageFiles)}`);
+  for (const name of pageFiles) assert.equal(sha256(fs.readFileSync(path.join(saveDir, name))), sha256(picture));
+  await command('smoke_click_notification', { id: pageSaved.at(-1).id });
+  assert.deepEqual(await command('smoke_opened_folders'), [saveDir]);
+  assert.equal((await api('/api/v1/direct-transfers/storage')).pendingCount, pendingBeforePage);
+
+  // An address bar leaves out the scheme.
+  const pageSent = await pressBrowserShortcut('smoke_quick_browser_send', POST.replace('https://', ''));
+  assert.deepEqual(
+    pageSent.map((n) => [n.title, n.body]),
+    [
+      ['현재 페이지 직접 전송', 'Bluesky 미디어를 불러와 테스트 폰으로 보내는 중...'],
+      ['현재 페이지 직접 전송 완료', 'Bluesky 미디어 2개를 테스트 폰으로 보냈어요'],
+    ],
+  );
+  assert.equal((await api('/api/v1/direct-transfers/storage')).pendingCount, pendingBeforePage + 1);
+  const pageFailed = await pressBrowserShortcut('smoke_quick_browser_send', POST.replace('two', 'none'));
+  assert.equal(pageFailed.at(-1).title, '현재 페이지 직접 전송 실패');
+  assert.ok(pageFailed.at(-1).body.includes('가져올 이미지나 영상이 없어요'));
+
+  // 9) Auto-received direct transfer completion notice also opens the save folder on banner click.
   await command('set_auto_receive', { enabled: true });
   await command('smoke_notifications');
   await command('smoke_opened_folders');

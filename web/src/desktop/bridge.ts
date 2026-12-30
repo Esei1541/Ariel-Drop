@@ -54,8 +54,13 @@ export interface DesktopOsMenu {
 
 export interface DesktopQuickSend {
   enabled: boolean;
+  /** Sends what the clipboard holds to the target device. */
   shortcut: string;
+  /** Saves the media of a copied link on this computer. */
   saveShortcut: string;
+  /** The same two for the page that is open in the browser. */
+  browserSendShortcut: string;
+  browserSaveShortcut: string;
   targetDeviceId: string | null;
   targetDeviceName: string | null;
 }

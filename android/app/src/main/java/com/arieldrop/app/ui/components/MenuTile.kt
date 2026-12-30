@@ -104,6 +104,7 @@ fun MenuTileSurface(
     filigreeColor: Color,
     modifier: Modifier = Modifier,
     showGlow: Boolean = true,
+    enabled: Boolean = true,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -126,7 +127,7 @@ fun MenuTileSurface(
                     drawCornerGlow(if (royal) RoyalLine.copy(alpha = 0.22f) else PearlLine.copy(alpha = 0.18f))
                 }
             }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 17.dp),
         horizontalAlignment = horizontalAlignment,
         verticalArrangement = Arrangement.Center,
@@ -141,6 +142,7 @@ fun LobbyMenuTile(
     royal: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val textColor = if (royal) ArielColors.OnRoyal else ArielColors.Ink
     MenuTileSurface(
@@ -148,6 +150,7 @@ fun LobbyMenuTile(
         onClick = onClick,
         filigreeColor = if (royal) RoyalLine.copy(alpha = 0.85f) else PearlLine.copy(alpha = 0.72f),
         modifier = modifier,
+        enabled = enabled,
     ) {
         TransferIcon(
             color = if (royal) ArielColors.OnRoyal else ArielColors.GoldDeep,
@@ -177,12 +180,14 @@ fun LobbyWideTile(
     onClick: () -> Unit,
     scale: Float,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     MenuTileSurface(
         royal = royal,
         onClick = onClick,
         filigreeColor = if (royal) RoyalLine.copy(alpha = 0.85f) else PearlLine.copy(alpha = 0.72f),
         modifier = modifier,
+        enabled = enabled,
     ) {
         Column(Modifier.padding(vertical = maxOf(28.dp * scale, 12.dp)).fillMaxHeight()) {
             TransferIcon(
@@ -228,6 +233,7 @@ fun LobbyRectButton(
     modifier: Modifier = Modifier,
     scale: Float = 1f,
     minHeight: Dp = 54.dp * scale,
+    enabled: Boolean = true,
 ) {
     val shape = RoundedCornerShape(12.dp * scale)
     val cardShape = RoundedCornerShape(9.dp * scale)
@@ -246,7 +252,7 @@ fun LobbyRectButton(
                     size = 9.5.dp * scale,
                 )
             }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(start = 13.dp * scale, end = 14.dp * scale),
         horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
         verticalAlignment = Alignment.CenterVertically,

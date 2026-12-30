@@ -23,5 +23,8 @@ pub use media_proxy::{start as start_media_proxy, LocalFiles};
 pub use names::sanitize as sanitize_name;
 pub use receive::Transfer;
 pub use sns::{error_message as sns_error_message, find_link as find_sns_link, SnsLink, SnsProvider};
-pub use store::{QuickSendSettings, DEFAULT_QUICK_SAVE_SHORTCUT, DEFAULT_QUICK_SEND_SHORTCUT};
+pub use store::{
+    QuickSendSettings, DEFAULT_QUICK_BROWSER_SAVE_SHORTCUT, DEFAULT_QUICK_BROWSER_SEND_SHORTCUT,
+    DEFAULT_QUICK_SAVE_SHORTCUT, DEFAULT_QUICK_SEND_SHORTCUT,
+};
 pub use update::DesktopRelease;

@@ -735,7 +735,7 @@ class DirectTransferViewModelTest {
         vm.onIntent(ArielIntent.Navigate(ScreenRoute.INBOX))
         runCurrent()
 
-        assertEquals(ScreenRoute.INBOX, vm.state.value.route)
+        assertEquals("An unapproved device does not get there", ScreenRoute.CONNECTION, vm.state.value.route)
         assertEquals(0, backend.inboxCalls)
         assertTrue(vm.state.value.directInbox.pending.isEmpty())
         assertTrue(vm.state.value.directInbox.history.isEmpty())
